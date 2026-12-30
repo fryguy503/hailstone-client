@@ -1,7 +1,8 @@
 #pragma once
 
-// The client's commands that work its windows (/layoutprofiles, /chatmanager, /abilitybook, /finditem and /advi,
-// /filter, /note, /copylayout, /chattabs, /xtarget, /hotbutton): run where the windows are, the window's ClientApp or a headless box's
+// The client's commands that work its windows (/layoutprofiles, /chatmanager, /clickcast, /keydiagnostics, /abilitybook,
+// /finditem and /advi, /filter, /note, /copylayout, /chattabs, /xtarget, /hotbutton):
+// run where the windows are, the window's ClientApp or a headless box's
 // BoxLogin (docs/research/headless-boxes.md "Commands": every line runs in the box while one is shown).
 
 #include <string>

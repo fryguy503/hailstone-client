@@ -28,7 +28,6 @@ inline constexpr float kGroundShadeStrength = 1.0f;
 
 // One shade as the shaders take it (shaders/ground_shade.vert).
 struct GroundShadeInstance {
-    glm::vec4 rect{0.0f};  // clip x, y from (xy) to (zw)
     glm::vec4 feet{0.0f};  // view space, w the radius
     glm::vec4 shape{0.0f}; // x the height, y the strength
 };

@@ -528,64 +528,6 @@ TEST_CASE("login scene gate: a failed first scene is remembered") {
     CHECK(gate.step(other, true, 14.25) == app::LoginSceneStep::Prepare);
 }
 
-TEST_CASE("login hold gate: holds only for a normal start and releases on every reason") {
-    auto normal = [] {
-        app::LoginHoldWish w;
-        w.normal_start = true;
-        w.option_on = true;
-        w.has_look = true;
-        return w;
-    };
-    {
-        app::LoginHoldGate gate;
-        CHECK(gate.holding(normal(), 0.0));
-        CHECK(gate.release() == app::LoginHoldRelease::None);
-        CHECK(gate.holding(normal(), 1.0));
-        CHECK_FALSE(gate.holding(normal(), app::kLoginHoldTimeoutSeconds));
-        CHECK(gate.release() == app::LoginHoldRelease::Timeout);
-        CHECK_FALSE(gate.holding(normal(), 0.0));
-    }
-    {
-        app::LoginHoldGate gate;
-        CHECK(gate.holding(normal(), 0.0));
-        auto shown = normal();
-        shown.scene_shown = app::login_scene_complete(false, true);
-        CHECK(gate.holding(shown, 0.1)); // the picture was still over the scene
-        shown.scene_shown = app::login_scene_complete(true, false);
-        CHECK(gate.holding(shown, 0.2)); // the scene went again
-        shown.scene_shown = app::login_scene_complete(true, true);
-        CHECK_FALSE(gate.holding(shown, 0.3));
-        CHECK(gate.release() == app::LoginHoldRelease::SceneShown);
-    }
-    {
-        app::LoginHoldGate gate;
-        CHECK(gate.holding(normal(), 0.0));
-        auto failed = normal();
-        failed.scene_failed = true;
-        CHECK_FALSE(gate.holding(failed, 0.1));
-        CHECK(gate.release() == app::LoginHoldRelease::SceneFailed);
-    }
-    {
-        app::LoginHoldGate gate;
-        CHECK(gate.holding(normal(), 0.0));
-        auto lost = normal();
-        lost.device_lost = true;
-        CHECK_FALSE(gate.holding(lost, 0.1));
-        CHECK(gate.release() == app::LoginHoldRelease::DeviceLost);
-    }
-    const auto not_held = [&](auto change) {
-        app::LoginHoldGate gate;
-        auto w = normal();
-        change(w);
-        CHECK_FALSE(gate.holding(w, 0.0));
-        CHECK(gate.release() == app::LoginHoldRelease::NotWanted);
-    };
-    not_held([](auto& w) { w.normal_start = false; });
-    not_held([](auto& w) { w.option_on = false; });
-    not_held([](auto& w) { w.has_look = false; });
-    not_held([](auto& w) { w.setup = true; });
-}
-
 TEST_CASE("login scene gate: another scene drops, waits and prepares like another server") {
     auto wish = full_wish();
     wish.scene = "";

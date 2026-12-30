@@ -138,6 +138,7 @@ local MORE = {
   { "Video Modes", "Display size and refresh rate", "VideoModesWindow" },
   { "Load Skin", "Change the user interface", "LoadskinWnd" },
   { "Copy Layout", "Another character's window layout", "LayoutCopyWindow" },
+  { "Settings Profiles", "Save, copy, share or import settings", nil, function() API.chat.Submit(1, "/settingsprofiles") end },
   { "Layout Profiles", "Save and switch your setups", "LayoutProfilesWindow", nil,
     function() return API.layoutProfiles and API.layoutProfiles.List end },
   { "Notes", "Your own notes (/note)", "PlayerNotesWindow" },

@@ -59,9 +59,7 @@ if(APPLE)
     set(metal_default ON)
   endif()
   option(HAILSTONE_RENDER_METAL "Build the native Metal scene renderer (macOS 14+)" ${metal_default})
-  if(HAILSTONE_RENDER_METAL)
-    enable_language(OBJCXX)
-  endif()
+  enable_language(OBJCXX) # AVSpeechSynthesizer also runs with the Vulkan renderer.
 endif()
 
 # The build's options and settings were NMSC_* up to 0.6. One still set (on the command line, or in an older build
@@ -183,6 +181,9 @@ add_library(hailstone_runtime SHARED
   src/assets/eqg.cpp
   src/assets/eqg_character.cpp
   src/assets/eqg_zone.cpp
+  src/core/zip_read.cpp
+  src/assets/native_zone.cpp
+  src/assets/native_character.cpp
   src/assets/flora.cpp
   src/assets/client_scene.cpp
   src/assets/gltf_mesh.cpp
@@ -202,12 +203,14 @@ add_library(hailstone_runtime SHARED
   src/assets/spell_effects.cpp
   src/assets/texture.cpp
   src/assets/texture_overrides.cpp
+  src/assets/cloth_sheet.cpp
   src/assets/wld.cpp
   src/assets/wld_detail.cpp
   src/assets/wld_particles.cpp
   src/assets/wld_zone.cpp
   src/assets/zone_fires.cpp
   src/assets/zone_flora.cpp
+  src/assets/night_swarms.cpp
   src/assets/zone_hooks.cpp
   src/core/addon_dependency.cpp
   src/core/addon_manifest.cpp
@@ -312,12 +315,14 @@ add_library(hailstone_runtime SHARED
   src/render/depth_tiles.cpp
   src/render/flora_rules.cpp
   src/render/flora_selection.cpp
+  src/render/night_life.cpp
   src/render/fx_geometry.cpp
   src/render/gpu_cache_protocol.cpp
   src/render/gpu_requirements.cpp
   src/render/gpu_share_link.cpp
   src/render/horizon.cpp
   src/render/horizon_scenery.cpp
+  src/render/lawn_tile.cpp
   src/render/leaf_sheets.cpp
   src/render/light_grid.cpp
   src/render/object_build.cpp
@@ -342,6 +347,7 @@ add_library(hailstone_runtime SHARED
   src/render/weather_look.cpp
   src/render/zone_fog.cpp
   src/render/far_reach.cpp
+  src/render/far_skip.cpp
   src/render/zone_build.cpp
   src/render/zone_draw_plan.cpp
   src/render/cloth_room.cpp
@@ -395,7 +401,10 @@ set(HAILSTONE_VULKAN_SOURCES
   src/render/world_decal_renderer.cpp
   src/render/world_geometry_renderer.cpp
   src/render/zone_renderer.cpp
+  src/render/zone_plain_build.cpp
   src/render/depth_tiles_pass.cpp
+  src/render/lawn_cull_pass.cpp
+  src/render/vulkan/frame_dump.cpp
   src/render/zone_visibility.cpp
   src/ui/imgui_vk_textures.cpp
   ${imgui_vulkan_backend}
@@ -407,7 +416,6 @@ add_library(hailstone_engine STATIC
   src/core/jpeg_write.cpp
   src/core/vp8_encode.cpp
   src/core/webm_write.cpp
-  src/core/zip_read.cpp
   src/core/addon_index.cpp
   src/core/server_index.cpp
   src/core/changelog.cpp
@@ -459,6 +467,7 @@ add_library(hailstone_engine STATIC
   src/plugin/native_plugins.cpp
   src/plugin/native_nameplates.cpp
   src/plugin/world_geometry.cpp
+  src/plugin/plugin_cache.cpp
   src/plugin/plugin_tcp.cpp
   src/plugin/ui_bridge.cpp
   src/plugin/lua_value.cpp
@@ -573,6 +582,7 @@ add_library(hailstone_engine STATIC
   src/net/actor_bus.cpp
   src/net/actor_mesh.cpp
   src/game/social.cpp
+  src/game/pings.cpp
   src/game/server_ext.cpp
   src/game/server_ext_chain.cpp
   src/game/chat_text.cpp
@@ -598,6 +608,7 @@ add_library(hailstone_engine STATIC
   src/game/item_compare.cpp
   src/game/item_display.cpp
   src/game/augments.cpp
+  src/game/camp_warning.cpp
   src/game/spell_display.cpp
   src/game/spell_slot_colors.cpp
   src/game/targeting.cpp
@@ -623,6 +634,7 @@ add_library(hailstone_engine STATIC
   src/core/asset_folder_choice.cpp
   src/core/character_files.cpp
   src/core/box_sets.cpp
+  src/core/mq_login_db.cpp
   src/core/box_status.cpp
   src/core/character_copy.cpp
   src/core/character_import_source.cpp
@@ -635,12 +647,14 @@ add_library(hailstone_engine STATIC
   src/platform/precise_sleep.cpp
   src/platform/private_file.cpp
   src/platform/read_only_directory.cpp
+  src/ui/cursor_locator.cpp
   src/ui/font_faces.cpp
   src/ui/imgui_layer.cpp
   src/ui/imgui_renderer.cpp
   src/ui/web_textures.cpp
   src/ui/asset_picker.cpp
   src/ui/dev_screens.cpp
+  src/ui/mq_import.cpp
   src/ui/screen_pictures.cpp
   src/ui/spell_windows.cpp
   src/app/spell_ui.cpp
@@ -678,6 +692,7 @@ add_library(hailstone_engine STATIC
   src/app/addon_dependency_gate.cpp
   src/app/addon_fetch.cpp
   src/app/addon_hosted.cpp
+  src/app/addon_cfg.cpp
   src/app/addon_install.cpp
   src/app/addon_manager.cpp
   src/app/addon_manual_remove.cpp
@@ -692,6 +707,7 @@ add_library(hailstone_engine STATIC
   src/app/perf_ui.cpp
   src/app/shared_memory_options.cpp
   src/app/fast_camp_option.cpp
+  src/app/camp_prompt.cpp
   src/app/qol_policy.cpp
   src/app/frame_bench.cpp
   src/app/perf_gather.cpp
@@ -699,12 +715,19 @@ add_library(hailstone_engine STATIC
   src/app/view_tour.cpp
   src/app/stats_ui.cpp
   src/app/actions_ui.cpp
+  src/app/click_casting.cpp
   src/app/character_keys.cpp
   src/app/character_look_model.cpp
   src/app/actions_ui_hotbar_bindings.cpp
+  src/app/hotbutton_diagnostics.cpp
+  src/app/key_diagnostics.cpp
   src/app/actions_ui_sets.cpp
   src/app/actions_ui_import.cpp
   src/app/character_import_ui.cpp
+  src/app/settings_profile_fields.cpp
+  src/app/settings_profile_session.cpp
+  src/app/settings_profile_store.cpp
+  src/app/settings_profiles_ui.cpp
   src/app/group_ui.cpp
   src/app/social_ui.cpp
   src/ui/social_windows.cpp
@@ -726,9 +749,12 @@ add_library(hailstone_engine STATIC
   src/assets/gltf_character.cpp
   src/assets/legacy_particles.cpp
   src/platform/window.cpp
+  src/platform/stream_window.cpp
+  src/platform/pumped_work.cpp
   src/platform/mouse_capture.cpp
   src/platform/open_folder.cpp
   src/platform/folder_dialog.cpp
+  src/platform/file_dialog.cpp
   src/platform/open_folder_dialog.cpp
   src/platform/http_get.cpp
   src/platform/curl_dl.cpp
@@ -820,6 +846,7 @@ add_library(hailstone_engine STATIC
   src/game/ability_book.cpp
   src/game/training.cpp
   src/game/guild_notes.cpp
+  src/game/recent_teammates.cpp
   src/game/guild_ranks.cpp
   src/game/real_estate.cpp
   src/game/housing_layout.cpp
@@ -868,6 +895,7 @@ add_library(hailstone_engine STATIC
   src/game/nameplate_style.cpp
   src/game/qol_options.cpp
   src/game/accessibility.cpp
+  src/game/chat_speech.cpp
   src/game/option_commands.cpp
   src/game/output_file.cpp
   src/ui/lua/lua_host.cpp
@@ -909,6 +937,7 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_menu.cpp
   src/app/spawn_interaction.cpp
   src/app/lua_ui_social.cpp
+  src/app/recent_teammates_ui.cpp
   src/app/lua_ui_realestate.cpp
   src/app/lua_ui_progress.cpp
   src/app/lua_ui_rewards.cpp
@@ -928,11 +957,15 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_chat_bubbles.cpp
   src/app/chat_tab_bar.cpp
   src/app/chat_bubble_feed.cpp
+  src/app/chat_speech_routing.cpp
   src/app/chat_bubble_renderer.cpp
+  src/app/group_indicator_options.cpp
+  src/app/group_indicators.cpp
   src/app/chat_tabs_command.cpp
   src/app/lua_ui_spellbook.cpp
   src/app/lua_ui_abilities.cpp
   src/app/lua_ui_abilitybook.cpp
+  src/app/lua_ui_key_diagnostics.cpp
   src/app/lua_ui_inventory_manager.cpp
   src/app/lua_ui_button_state.cpp
   src/app/lua_ui_socialedit.cpp
@@ -1000,14 +1033,18 @@ add_library(hailstone_engine STATIC
   src/app/actor_emitters.cpp
   src/app/actor_glows.cpp
   src/app/drawn_actors.cpp
+  src/app/camera_obstruction.cpp
+  src/render/camera_fade.cpp
   src/app/spell_particles.cpp
   src/app/spell_bolts.cpp
   src/app/zone_particles.cpp
   src/app/zone_ahead.cpp
   src/app/zone_prepare.cpp
   src/app/switch_particles.cpp
+  src/app/night_life.cpp
   src/audio/codec_impl.cpp
   src/platform/audio_device.cpp
+  src/platform/chat_speech.cpp
 )
 # Third-party single-header implementations: their own warnings are not ours.
 if(MSVC)
@@ -1200,9 +1237,12 @@ set_property(SOURCE src/app/updater.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              HAILSTONE_PROJECT_PAGE="${HAILSTONE_PROJECT_PAGE}")
 target_link_libraries(hailstone_engine PUBLIC SDL3::SDL3 Vulkan::Headers volk::volk_headers GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB)
 if(WIN32)
-  target_link_libraries(hailstone_engine PUBLIC ws2_32 advapi32 dbghelp winhttp ole32 shell32)
+  target_link_libraries(hailstone_engine PUBLIC ws2_32 advapi32 dbghelp winhttp ole32 sapi shell32)
 elseif(APPLE)
-  target_link_libraries(hailstone_engine PUBLIC "-framework Security" "-framework CoreFoundation")
+  set_source_files_properties(src/platform/chat_speech.cpp PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+  set_target_properties(hailstone_engine PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON OBJCXX_EXTENSIONS OFF)
+  target_link_libraries(hailstone_engine PUBLIC "-framework Security" "-framework CoreFoundation"
+                                               "-framework AVFoundation" "-framework Foundation")
 else()
   target_link_libraries(hailstone_engine PUBLIC ${CMAKE_DL_LIBS}) # libsecret, opened when first used (platform/credentials.h)
 endif()
@@ -1293,12 +1333,14 @@ hailstone_add_shaders(hailstone_shaders
   shaders/bloom_up.frag
   shaders/fsr_easu.frag
   shaders/fsr_rcas.frag
+  shaders/upscale_bilinear.frag
   shaders/temporal_prep.frag
   shaders/taa_resolve.frag
   shaders/fg_scatter.comp
   shaders/fg_fill.comp
   shaders/zone_visibility.comp
   shaders/depth_tiles.comp
+  shaders/lawn_cull.comp
   shaders/zone_lamps.comp
   shaders/ray_lighting.comp
   shaders/cloud_noise.comp
@@ -1320,6 +1362,16 @@ foreach(stage zone.vert zone.frag post.frag)
   hailstone_add_shader_variant(hailstone_steady_${stage_target}_shader steady_${stage} shaders/${stage} -DHAILSTONE_FAR_STEADY=1)
   add_dependencies(hailstone_engine hailstone_steady_${stage_target}_shader)
 endforeach()
+# The zone's plain surfaces (render/zone_plain_build.h): the opaque and light-pass builds with them fixed on.
+hailstone_add_shader_variant(hailstone_plain_zone_shader plain_zone.frag shaders/zone.frag -DHAILSTONE_ZONE_PLAIN=1)
+hailstone_add_shader_variant(hailstone_steady_plain_zone_shader steady_plain_zone.frag shaders/zone.frag
+                             -DHAILSTONE_FAR_STEADY=1 -DHAILSTONE_ZONE_PLAIN=1)
+hailstone_add_shader_variant(hailstone_plain_zone_light_shader plain_zone_light.frag shaders/zone.frag
+                             -DHAILSTONE_ZONE_LIGHT=1 -DHAILSTONE_ZONE_PLAIN=1)
+hailstone_add_shader_variant(hailstone_classic_zone_shader classic_zone.frag shaders/zone.frag
+                             -DHAILSTONE_ZONE_CLASSIC=1)
+add_dependencies(hailstone_engine hailstone_plain_zone_shader hailstone_steady_plain_zone_shader
+                 hailstone_plain_zone_light_shader hailstone_classic_zone_shader)
 # The solid characters and objects of a tile-based GPU (DeviceCaps::tile_memory): no discard and no sample mask.
 hailstone_add_shader_variant(hailstone_actor_solid_shader actor_solid.frag shaders/actor.frag -DHAILSTONE_SOLID=1)
 hailstone_add_shader_variant(hailstone_object_solid_shader object_solid.frag shaders/object.frag -DHAILSTONE_SOLID=1
@@ -1402,9 +1454,12 @@ endif()
 
 add_executable(hailstone src/app/main.cpp src/app/client_app.cpp src/app/client_app_ui.cpp src/app/client_app_draw.cpp src/app/target_ring.cpp src/app/client_app_input.cpp src/app/client_app_testdrive.cpp src/app/client_app_pick.cpp src/app/client_app_iso.cpp src/app/client_app_items.cpp src/app/client_app_player.cpp src/app/client_app_zone.cpp src/app/client_app_device.cpp src/app/client_app_pregame.cpp src/app/client_app_options.cpp src/app/client_app_commands.cpp src/app/client_app_info.cpp src/app/client_app_web.cpp src/app/client_app_login.cpp src/app/client_app_login_scene.cpp src/app/client_app_gamepad.cpp src/app/client_app_bugreport.cpp src/app/client_app_update.cpp src/app/client_app_addons.cpp src/app/client_app_server_index.cpp src/app/client_app_addon_upscaler.cpp src/app/client_app_perf_gather.cpp src/app/input_script.cpp src/app/model_viewer.cpp src/app/model_viewer_vulkan.cpp src/app/portable_model.cpp src/app/model_batch.cpp src/app/model_batch_spells.cpp ${HAILSTONE_WIN_MANIFEST} ${HAILSTONE_WIN_CLIENT_RESOURCES})
 target_sources(hailstone PRIVATE src/app/client_app_chat_bubbles.cpp
+  src/app/client_app_stream.cpp
+  src/app/client_app_pings.cpp src/app/ping_art.cpp
   src/app/client_app_vulkan.cpp src/app/client_app_portable.cpp
   src/app/zone_viewer.cpp src/app/zone_viewer_vulkan.cpp)
 target_sources(hailstone PRIVATE src/app/client_app_import.cpp)
+target_sources(hailstone PRIVATE src/app/client_app_profiles.cpp)
 target_compile_options(hailstone PRIVATE ${HAILSTONE_WARNINGS})
 # Windows: a Release (or MinSizeRel) client is a GUI program, so no console window opens beside it; main() stays the
 # entry point. Other builds keep the console for the log. Errors that stop a start are shown in a dialog either way
@@ -1430,6 +1485,9 @@ if(NOT EMSCRIPTEN)
   # A box: one character played without a window or GPU (docs/research/headless-boxes.md), beside the client.
   add_executable(hailstone_box src/app/box_main.cpp ${HAILSTONE_WIN_MANIFEST})
   target_compile_options(hailstone_box PRIVATE ${HAILSTONE_WARNINGS})
+  if(MSVC)
+    target_link_options(hailstone_box PRIVATE $<$<CONFIG:Release,MinSizeRel>:/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup>)
+  endif()
   if(HAILSTONE_CLANG_TIDY)
     set_target_properties(hailstone_box PROPERTIES CXX_CLANG_TIDY "${HAILSTONE_TIDY_COMMAND}")
   endif()
@@ -1446,6 +1504,9 @@ target_link_libraries(hailstone_runtime PRIVATE imgui hailstone_bcdec hailstone_
   GPUOpen::VulkanMemoryAllocator glm::glm ZLIB::ZLIB)
 if(MSVC)
   target_compile_definitions(hailstone_runtime PRIVATE _CRT_SECURE_NO_WARNINGS)
+  # A DLL can export 65535 symbols, and WINDOWS_EXPORT_ALL_SYMBOLS below exports every function in the objects. Leave
+  # out the inline and template functions their own file never uses (LNK1189 without this).
+  target_compile_options(hailstone_runtime PRIVATE /Zc:inline)
 endif()
 if(WIN32)
   target_link_libraries(hailstone_runtime PRIVATE ws2_32 advapi32 dbghelp winhttp ole32 shell32)
@@ -1543,6 +1604,7 @@ if(APPLE)
 endif()
 
 set(volk_probes
+    tests/stream_readback_test.cpp
     tests/vulkan_render_test.cpp tests/far_depth_test.cpp tests/renderer_lifecycle_test.cpp tests/visibility_probe_test.cpp
     tests/vulkan_failure_test.cpp tests/vulkan_swapchain_test.cpp src/render/tsnc_probe.cpp src/render/visibility_probe.cpp
     src/platform/gpu_external_memory_export.cpp tools/gpu_share_probe.cpp tools/gpu_asset_probe.cpp
@@ -1881,6 +1943,10 @@ if(HAILSTONE_BUILD_TESTS)
     tests/portable_sky_test.cpp
     tests/portable_weather_test.cpp
     tests/vulkan_render_test.cpp
+    tests/stream_readback_test.cpp
+    tests/stream_session_test.cpp
+    tests/stream_window_test.cpp
+    tests/stream_options_test.cpp
     tests/far_depth_test.cpp
     tests/vulkan_swapchain_test.cpp
     tests/vulkan_failure_test.cpp
@@ -1902,6 +1968,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/screen_pictures_test.cpp
     tests/window_icon_test.cpp
     tests/window_mode_test.cpp
+    tests/pumped_work_test.cpp
     tests/jpeg_write_test.cpp
     tests/vp8_encode_test.cpp
     tests/webm_write_test.cpp
@@ -1931,12 +1998,15 @@ if(HAILSTONE_BUILD_TESTS)
     tests/login_launch_test.cpp
     tests/box_app_test.cpp
     tests/login_scene_test.cpp
+    tests/login_cover_test.cpp
+    tests/input_swallow_test.cpp
     tests/login_scene_reach_test.cpp
     tests/login_token_session_test.cpp
     tests/gpu_fallbacks_test.cpp
     tests/heap_ranges_test.cpp
     tests/overlay_sight_test.cpp
     tests/zone_light_pass_test.cpp
+    tests/zone_plain_build_test.cpp
     tests/debug_labels_test.cpp
     tests/gpu_requirements_test.cpp
     tests/graphics_tier_test.cpp
@@ -1970,6 +2040,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/actor_packs_test.cpp
     tests/hsbox_command_test.cpp
     tests/box_sets_test.cpp
+    tests/mq_import_test.cpp
     tests/loop_wake_test.cpp
     tests/forwarding_test.cpp
     tests/box_chat_layout_test.cpp
@@ -1988,6 +2059,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/lua_social_test.cpp
     tests/code_syntax_test.cpp
     tests/native_plugins_test.cpp
+    tests/plugin_cache_test.cpp
     tests/plugin_consent_test.cpp
     tests/plugin_ui_sandbox_test.cpp
     tests/lighting_test.cpp
@@ -2001,6 +2073,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/sun_shadow_need_test.cpp
     tests/actor_animate_test.cpp
     tests/head_look_test.cpp
+    tests/camera_obstruction_test.cpp
     tests/actor_parts_test.cpp
     tests/actor_surface_table_test.cpp
     tests/bone_history_test.cpp
@@ -2008,6 +2081,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/depth_tiles_test.cpp
     tests/ground_layers_test.cpp
     tests/ground_levels_test.cpp
+    tests/depth_snapshot_test.cpp
     tests/ground_shade_test.cpp
     tests/shadow_chunks_test.cpp
     tests/wrap_math_test.cpp
@@ -2036,6 +2110,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/profile_test.cpp
     tests/gpu_memory_test.cpp
     tests/pass_counts_test.cpp
+    tests/vulkan_frame_dump_test.cpp
     tests/precise_sleep_test.cpp
     tests/scene_lanes_test.cpp
     tests/animation_track_test.cpp
@@ -2056,6 +2131,10 @@ if(HAILSTONE_BUILD_TESTS)
     tests/character_import_transaction_test.cpp
     tests/character_import_test.cpp
     tests/character_import_ui_test.cpp
+    tests/settings_profile_fields_test.cpp
+    tests/settings_profile_session_test.cpp
+    tests/settings_profile_store_test.cpp
+    tests/settings_profiles_ui_test.cpp
     tests/character_look_test.cpp
     tests/clipped_rows_test.cpp
     tests/actions_ui_import_test.cpp
@@ -2067,6 +2146,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/file_writer_test.cpp
     tests/client_flags_test.cpp
     tests/close_camp_test.cpp
+    tests/camp_warning_test.cpp
+    tests/camp_prompt_test.cpp
     tests/font_faces_test.cpp
     tests/imgui_ini_test.cpp
     tests/process_test.cpp
@@ -2075,6 +2156,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/ground_refine_test.cpp
     tests/mesh_tangents_test.cpp
     tests/zone_flora_test.cpp
+    tests/night_life_test.cpp
+    tests/lawn_tile_test.cpp
     tests/zone_ahead_test.cpp
     tests/zone_prepare_test.cpp
     tests/client_info_commands_test.cpp
@@ -2180,14 +2263,19 @@ if(HAILSTONE_BUILD_TESTS)
     tests/chat_bubble_manager_test.cpp
     tests/chat_bubble_renderer_test.cpp
     tests/chat_bubbles_settings_test.cpp
+    tests/group_indicators_test.cpp
     tests/hot_button_drag_test.cpp
     tests/ui_keyboard_capture_test.cpp
+    tests/hotbutton_diagnostics_test.cpp
+    tests/key_diagnostics_test.cpp
     tests/inventory_hot_button_test.cpp
     tests/item_inspect_click_test.cpp
     tests/bag_windows_test.cpp
     tests/pet_hot_buttons_test.cpp
     tests/lua_slot_info_test.cpp
     tests/social_editor_test.cpp
+    tests/pings_test.cpp
+    tests/ping_control_test.cpp
     tests/app_frame_work_test.cpp
     tests/frame_bench_test.cpp
     tests/perf_gather_test.cpp
@@ -2224,6 +2312,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/chat_ui_test.cpp
     tests/chat_tabs_command_test.cpp
     tests/inventory_bandolier_ui_test.cpp
+    tests/inventory_doll_art_test.cpp
     tests/inventory_server_labels_ui_test.cpp
     tests/trade_ui_test.cpp
     tests/lua_scripts_test.cpp
@@ -2258,6 +2347,9 @@ if(HAILSTONE_BUILD_TESTS)
     tests/qol_policy_test.cpp
     tests/map_pick_test.cpp
     tests/accessibility_test.cpp
+    tests/chat_speech_test.cpp
+    tests/chat_speech_platform_test.cpp
+    tests/chat_speech_routing_test.cpp
     tests/nameplate_canvas_api_test.cpp
     tests/lua_nameplate_lifetime_test.cpp
     tests/nameplate_canvas_painter_test.cpp
@@ -2387,6 +2479,10 @@ if(HAILSTONE_BUILD_TESTS)
     tests/addons_screen_test.cpp
     tests/social_test.cpp
     tests/friends_who_test.cpp
+    tests/recent_teammates_test.cpp
+    tests/recent_teammates_ui_test.cpp
+    tests/modern_recent_teammates_test.cpp
+    tests/gamepad_recent_teammates_test.cpp
     tests/options_social_test.cpp
     tests/player_market_test.cpp
     tests/spawn_rename_test.cpp
@@ -2413,6 +2509,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/temporal_test.cpp
     tests/smaa_test.cpp
     tests/far_steady_test.cpp
+    tests/far_skip_test.cpp
     tests/anti_aliasing_option_test.cpp
     tests/graphics_apply_test.cpp
     tests/upscaler_provider_test.cpp
@@ -2521,6 +2618,8 @@ if(HAILSTONE_BUILD_TESTS)
     tests/pack_seal_test.cpp
     tests/animation_pack_install_test.cpp
     tests/gltf_mesh_test.cpp
+    tests/native_zone_test.cpp
+    tests/native_character_test.cpp
     tests/client_scene_test.cpp
     tests/actor_glows_test.cpp
     tests/drawn_actors_test.cpp
@@ -2531,6 +2630,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/leaf_sheets_test.cpp
     tests/addon_tool_test.cpp
     tests/addon_upscaler_test.cpp
+    tests/addon_cfg_test.cpp
     tests/addon_hosted_test.cpp
     tests/addon_switch_test.cpp
     tests/addon_manual_remove_test.cpp

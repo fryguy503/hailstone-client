@@ -1456,6 +1456,7 @@ plus `cooldown` (0..1 of the recast left) on the slot readers while a recast run
 | ClassNamesRevision | () → int | Changes whenever ClassName's answers may have | — |
 | Money | () → pp, gp, sp, cp | Carried coin | — |
 | Label | (eqType) → text [, r, g, b] | Text a game label with that EQType shows | — |
+| AssistMismatch | ([source [, previousName]]) → name \| nil | Main assist target to show when off assist. Sources are auto, raid, raid1, raid2, raid3 and group. See [Assist mismatch](ui-api.md#assist-mismatch). | — |
 | Gauge | (eqType) → fraction\|nil, text, value [, r, g, b] | EQType gauge: fraction 0..1, raw value (0..1000 or special negatives), tint for special values | — |
 | AltCurrencies | ([showMissing]) → {{name, count, icon, maxStack}} | Alternate currencies in the InventoryWindow list's order | — |
 | UiTexture | (file) → tex, w, h \| nil | Texture from uifiles/default | — |
@@ -1560,7 +1561,7 @@ send a request. `OpenTask` changes the journal selection and visibility, not tas
 | HotButtonFace | (name, child) → {color={r,g,b}, lua, running, enabled, cooldown, overlay, tooltip} \| nil | A social's face extras | — |
 | HotButtonChecked | (name, child) → bool | Drawn pressed (a pet command that is on) | — |
 | HotButtonState | (name, child [, y0, y1]) → {checked, left, cooldown, top, color, tint} \| nil | Check and cool-down state | — |
-| HotButtonInfo | (name, child [, into [, y0, y1]]) → t | HotButton + Face + State in one table (kind, label, tex…, social, color, lua, running, enabled, faceCooldown, overlay, tooltip, state, checked, left, cooldown, top, tint, iconAlpha). `unavailable` is true for a Slam binding the current form cannot use. `stackCount` is the carried total for a stackable item link, the current stack for an inventory-slot shortcut, or nil. `into` as GemInfo's | — |
+| HotButtonInfo | (name, child [, into [, y0, y1]]) → t | HotButton + Face + State in one table (kind, label, tex…, social, color, lua, running, enabled, socialSlot, faceCooldown, overlay, tooltip, state, checked, left, cooldown, top, tint, iconAlpha). `unavailable` is true for a Slam binding the current form cannot use. `stackCount` is the carried total for a stackable item link, the current stack for an inventory-slot shortcut, or nil. `into` as GemInfo's | — |
 | ClickHotButton | (name, child [, "left"\|"right"\|"rightheld" [, x, y]]) → ok | Use the button, or open its menu (at x, y) | actions |
 | PickUp | (window, child [, row]) → ok | Drag from a child: its hotbutton goes on the cursor | actions |
 | PressButtonFrom | (window, child [, row]) → ok | Run the hotbutton a drag would make (a pad's "use"). Not for hot bars | actions |
@@ -1699,11 +1700,12 @@ achievement and reward-selection APIs.
 
 | Function | Args → returns | What | Cap |
 |---|---|---|---|
-| SpellBook | () → {{slot, id, name, icon, level, mana, endurance, castTime, recastTime, recoveryTime, range, aeRange, duration, beneficial, targetType, skill, skillName, category, categoryName, subcategory, subcategoryName, resist, gem}} | Every scribed spell | — |
+| SpellBook | () → {{slot, id, name, icon, level, mana, endurance, castTime, recastTime, recoveryTime, range, aeRange, duration, beneficial, targetType, skill, skillName, category, categoryName, subcategory, subcategoryName, resist, deletable, gem}} | Every scribed spell | — |
 | SpellBookState | () → {open, sitting, sittingOrMounted, gems, usableGems, memorizing={gem,spell}, settingSet, scribing, cursorSpell, holdingScroll, swapSlot} | Book state. `sittingOrMounted` reports whether the posture permits memorizing or scribing. | — |
 | SpellIcon | (icon) → tex,u0,v0,u1,v1 \| nil | Spell icon cell | — |
 | SpellBookClick | (slot) → ok | Stock book click: scribe, or spell to cursor | actions |
-| SpellBookSwap | (slot) → — | Quick right click: pick up or swap book slots | actions |
+| SpellBookSwap | (slot) → — | Quick right click: pick up or swap book slots; nothing is sent while a swap or delete is unanswered (the pick stays) | actions |
+| SpellBookDelete | (slot, spellId) → ok | Ask the server to delete that spell from the book slot; false when nothing was sent (refused, including while a swap or delete is unanswered, or not sent) | actions |
 | SpellBookMemorize | (slot, gem) → — | Memorize into an empty gem (0-based) | actions |
 | ShowSpell | (id [, temporary]) → — | Open the spell display window | commands |
 | SpellDetails | (id) → title, stml \| nil | Spell display text | — |
@@ -1728,7 +1730,7 @@ achievement and reward-selection APIs.
 
 | Function | Args → returns | What | Cap |
 |---|---|---|---|
-| ChatWindows | ([into]) → {{slot, title, windowTitle, main, tells, tab, select, tellsIn, tabs={{slot, title, unread, tell, scrollbar, flash, flashColor, highlighted}}}} | Shown chat windows. `into` is refilled in place (its records are reused at the next call) | — |
+| ChatWindows | ([into]) → {{slot, title, windowTitle, main, tells, tab, select, tellsIn, lastMessage, tabs={{slot, title, unread, tell, scrollbar, flash, flashColor, highlighted}}}} | Shown chat windows. `lastMessage` gives the latest live message sequence across the window's tabs (initially 0). `into` is refilled in place (its records are reused at the next call) | — |
 | ChatText | (slot [, version [, names [, stamps [, incremental]]]]) → version [, lines [, reset, count]] | STML lines of the tab that is up. The incremental form gives only the new lines | — |
 | ChatInfo | (slot) → font, active, default, scrollbar, here | Tab font, active, default channel, scrollbar, Always Chat Here | — |
 | ChatSubmit | (slot, text) → — | Send a typed line (goes through the command filter, so the caller's caps apply). Plugin code's line stays out of the input history and does not activate the window | — |
@@ -1833,6 +1835,7 @@ achievement and reward-selection APIs.
 | GameTime | () → hour, minute \| nothing | Game clock; nothing in Luclin's zones and the Plane of Time, where the time cannot be told | — |
 | MapAutoZ | ([on [, above [, below]]]) → on, above, below | Auto Z setting (get or set) | commands |
 | MapAutoZHide | ([hide]) → hide | Hide what Auto Z would fade (get or set, default false) | commands |
+| MapBreadcrumbTrail | ([on]) → on | Show a fading trail of recent movement on the zone map and minimap (get or set, default false) | commands |
 | AtlasIndex | () → {pages={{file,title,parent}}, zones={{zone,name,page,x0,y0,x1,y1,id,expansion,allowed}}} | Atlas index | — |
 | AtlasPageData | (file) → {width, height, background, bgw, bgh, images, labels, links, errors} \| nil | One atlas page | — |
 | AtlasTexture | (file) → tex, w, h \| nil | Atlas picture | — |

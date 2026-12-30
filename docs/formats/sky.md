@@ -203,3 +203,10 @@ is the hour tables' dark blue-black.
 - The camera's region type picks the region fog.
 
 Example: `--zone qeynos2 --sky 1 --time 18.5 --pos 114 678 40 --look 90 5`.
+
+## Native worlds
+
+An outdoor `.hszone` selects the renderer's built-in atmosphere and a generated untextured dome for classic
+rendering. Neither requires a sky archive or a cloud definition file. With volumetric clouds disabled, this
+sky stays clear. The viewer takes its sky and fog defaults from the zone. In play, the server supplies the
+sky selection, time and fog as usual.

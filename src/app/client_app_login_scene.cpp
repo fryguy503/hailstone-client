@@ -33,6 +33,24 @@ namespace hailstone::app::client_internal {
 namespace {
 
 constexpr float kCollisionProbe = 1000.0f;
+// The login cover's colours: an even, nearly black picture (#07090d), and its dimmed "Loading..." text.
+constexpr int kCoverRed = 7, kCoverGreen = 9, kCoverBlue = 13;
+constexpr int kLoadingRed = 139, kLoadingGreen = 147, kLoadingBlue = 163;
+
+const char* login_cover_end_text(LoginCoverEnd why) {
+    switch (why) {
+    case LoginCoverEnd::NotWanted: return "not a normal start";
+    case LoginCoverEnd::NoRoom: return "no room for the scene";
+    case LoginCoverEnd::SceneShown: return "scene ready";
+    case LoginCoverEnd::SceneFailed: return "scene failed";
+    case LoginCoverEnd::DeviceLost: return "device lost";
+    case LoginCoverEnd::Skipped: return "skipped";
+    case LoginCoverEnd::Timeout: return "timeout";
+    case LoginCoverEnd::LeftLogin: return "left the login screen";
+    case LoginCoverEnd::None: break;
+    }
+    return "shown";
+}
 
 std::string row_key(const SavedCharacter& character, std::string_view look) {
     return character.name + "/" + std::to_string(character.level) + "/" + std::string(look);
@@ -265,7 +283,7 @@ void ClientApp::step_login_scene_load(const LoginSceneWish& wish) {
         log::warn("login scene: {}", e.what());
         login_scene_gate_.loaded(false); // before the drop, which turns the gate off
         drop_login_scene();
-        login_scene_failed_ = true; // after the drop, which resets it: the first-frame hold releases on this
+        login_scene_failed_ = true; // after the drop, which resets it: the login cover ends on this at once
         return;
     }
     const float ms = std::chrono::duration<float, std::milli>(Clock::now() - began).count();
@@ -377,37 +395,44 @@ void ClientApp::update_login_camera() {
     m->display_heading = m->heading;
 }
 
-void ClientApp::update_login_hold(const LoginSceneWish& wish) {
-    if (!login_window_hidden_) return;
-    LoginHoldWish hold;
-    hold.normal_start = login_hold_available_;
-    hold.option_on = wish.on;
-    hold.has_look = wish.has_look;
-    hold.setup = wish.setup;
-    // Known before the frame is presented, so the window shows with it: a hidden window's frames may never be.
-    hold.scene_shown = login_scene_complete(login_scene_in_ui_, login_scene_shown_);
-    hold.scene_failed = login_scene_failed_ || login_scene_gate_.failed(wish);
-    hold.device_lost = display_.device_lost();
-    const double since_start = std::chrono::duration<double>(Clock::now() - process_start()).count();
-    if (login_hold_.holding(hold, since_start)) return;
-    release_login_hold(login_hold_.release());
+void ClientApp::update_login_cover(const LoginSceneWish& wish) {
+    const double now = login_cover_now();
+    if (!login_cover_.holding() && login_cover_.cover_alpha(now) <= 0.0f) return;
+    LoginCoverWish cover;
+    cover.normal_start = login_startup_.cover;
+    cover.option_on = wish.on;
+    cover.has_look = wish.has_look;
+    cover.setup = wish.setup;
+    cover.area = login_view_.scene_area.has_value();
+    cover.scene_shown = login_scene_complete(login_scene_in_ui_, login_scene_shown_);
+    cover.scene_failed = login_scene_failed_ || login_scene_gate_.failed(wish);
+    cover.device_lost = display_.device_lost();
+    cover.skipped = window_.take_blocked_press();
+    const bool was_holding = login_cover_.holding();
+    login_cover_.update(cover, now);
+    if (was_holding && !login_cover_.holding()) {
+        window_.set_input_blocked(false);
+        const double since_start = now - std::chrono::duration<double>(process_start().time_since_epoch()).count();
+        log::info("login screen: showing ({}) after {:.2f} s", login_cover_end_text(login_cover_.end()), since_start);
+    }
+    const float alpha = login_cover_.cover_alpha(now);
+    if (alpha <= 0.0f) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* list = ImGui::GetForegroundDrawList();
+    list->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
+                        IM_COL32(kCoverRed, kCoverGreen, kCoverBlue, static_cast<int>(alpha * 255.0f)));
+    const float text_alpha = login_cover_.text_alpha(now);
+    if (text_alpha <= 0.0f) return;
+    const char* text = "Loading...";
+    const ImVec2 size = ImGui::CalcTextSize(text);
+    const ImVec2 pos(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f);
+    list->AddText(pos, IM_COL32(kLoadingRed, kLoadingGreen, kLoadingBlue, static_cast<int>(text_alpha * 255.0f)),
+                  text);
 }
 
-void ClientApp::release_login_hold(LoginHoldRelease why) {
-    if (!login_window_hidden_) return;
-    if (!window_.show()) return;
-    login_window_hidden_ = false;
-    const char* text = "shown";
-    switch (why) {
-    case LoginHoldRelease::SceneShown: text = "scene ready"; break;
-    case LoginHoldRelease::SceneFailed: text = "scene failed"; break;
-    case LoginHoldRelease::DeviceLost: text = "device lost"; break;
-    case LoginHoldRelease::Timeout: text = "timeout"; break;
-    case LoginHoldRelease::NotWanted: text = "not a normal start"; break;
-    case LoginHoldRelease::LeftLogin: text = "left the login screen"; break;
-    case LoginHoldRelease::None: break;
-    }
-    log::info("login screen: showing the window ({})", text);
+void ClientApp::stop_login_cover(LoginCoverEnd why) {
+    login_cover_.stop(why);
+    window_.set_input_blocked(false);
 }
 
 void ClientApp::update_login_scene() {
@@ -426,7 +451,7 @@ void ClientApp::update_login_scene() {
         login_scene_look_row_ = -2;
         login_scene_look_text_.clear();
         login_scene_look_.reset();
-        update_login_hold(wish);
+        update_login_cover(wish);
         return;
     }
     wish.setup = login_view_.first_start || login_view_.transient;
@@ -484,7 +509,7 @@ void ClientApp::update_login_scene() {
     login_view_.scene = login_scene_shown_;
     login_view_.scene_note = login_scene_gate_.note(wish);
     login_view_.scene_side = login_scene_gate_.side(wish);
-    update_login_hold(wish);
+    update_login_cover(wish);
     if (!login_scene_shown_ || !wish.picked || !login_scene_look_) return;
     if (!model_player()) return;
     dress_login_scene(quick[static_cast<std::size_t>(row)].character);

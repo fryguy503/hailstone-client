@@ -102,7 +102,7 @@ hs=setmetatable({InGame=function() return 4 end,CursorSlot=33,
  gamepad=setmetatable({connected=function() return true end},{__index=function() return noop end})},
  {__index=function() return noop end})
 local API=TEST_UI_API_ATTACH(hs)
-assert(API.version.major==1 and API.version.minor==33)
+assert(API.version.major==1 and API.version.minor==36)
 assert(API.Supports('session') and API.Supports('session','InGame'))
 assert(not API.Supports('session','UiReady') and not API.Supports('invented'))
 assert(API.Supports('inventory','CursorSlot') and API.inventory.CursorSlot==33)
@@ -149,6 +149,106 @@ TEST_CASE("UI scripts: every script compiles, window names are unique") {
     }
     lua_close(L);
     CHECK(scripts > 150);
+}
+
+TEST_CASE("Gamepad UI: Pet layouts preserve the slot editor, command states and dismissal guard") {
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+    auto* L = lua.get();
+    REQUIRE(L);
+    luaL_openlibs(L);
+    const auto vitals = slurp(ui_dir() / "gamepad/lib/vitals.lua");
+    REQUIRE(luaL_loadbuffer(L, vitals.data(), vitals.size(), "lib/vitals.lua") == LUA_OK);
+    lua_setglobal(L, "loadVitals");
+    const auto pet = slurp(ui_dir() / "gamepad/lib/pet.lua");
+    REQUIRE(luaL_loadbuffer(L, pet.data(), pet.size(), "lib/pet.lua") == LUA_OK);
+    lua_setglobal(L, "loadPet");
+    const int rc = luaL_dostring(L, R"lua(
+local settings, petId = {}, 104
+local seen, pressed, focus, clicked, sent, assigned, buffs, width
+local function noop() end
+local function yes() return true end
+local function pos() return 0, 0 end
+ui = {GetSetting=function(k,default) return settings[k] or default end, SetSetting=function(k,v) settings[k]=v end,
+  GetWindowPos=pos, SetCursorPos=noop, GetCursorScreenPos=pos, SameLine=noop, CalcTextSize=pos}
+GPSTATE = {petOpen=true, openBuffs=function(page,from) buffs=page..'/'..from end}
+hs = {UI = {
+  character={Gauge=function(i) return .8, i==16 and 'Frostfang' or 'Giant', 800 end,
+    GaugeValues=function() return nil,nil,80 end},
+  windows={Text=function(_,id) return id=='Pet8_Button' and 'leave' or id=='Pet9_Button' and 'hold' or 'guard' end,
+    ChildShown=yes, ChildGauge=function() return .9, 'Companion' end,
+    ChildState=function(_,id) return id~='PetCommand_hold', id=='PetCommand_follow', petId end,
+    ClickChild=function(_,id,button) sent=id..'/'..button end},
+  cursor={HoldingButton=function() return false end, PickUp=function(_,id) assigned=id return id=='PetCommand_attack' end},
+  buffs={Slot=noop}
+}}
+local vitals = loadVitals()
+local libs = {
+  ['lib/vitals.lua']=vitals, ['lib/pad.lua']={},
+  ['lib/assign.lua']={settled=yes,start=function(_,pickup) return pickup() end},
+  ['lib/window.lua']={shown=yes,begin=function(_,opts) width=opts.w return true end,area=function() return 0,0,width,800 end,
+    pressed=function(key) return pressed==key end,finish=function() return pressed=='b' end,
+    confirm=function(s)
+      if not s.confirm then return false end
+      if pressed=='yes' then s.confirm[2]() s.confirm=nil end
+      return true
+    end,
+    back=function(close,s) if close and s.confirm then s.confirm=nil return false end return close end},
+  ['lib/theme.lua']={C={},px=function(n) return n end,fit=function(text) return text end,
+    rect=noop,bar=noop,font=noop,unfont=noop,heading=noop,textIn=noop,draw=noop,
+    button=function(id,label,w,h,opts)
+      seen[id]={label=label,on=opts.primary,off=opts.disabled}
+      return clicked==id and not opts.disabled, focus==id, 0,0,w,h
+    end}
+}
+dofile=function(file) return assert(libs[file], file) end
+local P = loadPet()
+local function frame(button,key)
+  pressed,focus,clicked,seen,sent = key,button,not key and button,{},nil
+  P.window()
+  return sent
+end
+local function cycle(label)
+  local rows={}
+  vitals.addOptions(rows)
+  for _,r in ipairs(rows) do
+    if r[1]=='Pet layout' then assert(r[2]==label) r[3](1) return end
+  end
+  error('Missing pet layout option')
+end
+assert(frame('##Pet0_Button')=='Pet0_Button/left' and seen['##Pet13_Button'])
+cycle('Stock')
+assert(frame('##PetCommand_attack')=='PetCommand_attack/left')
+assert(seen['##PetCommand_back'].label=='Back off' and seen['##PetCommand_follow'].on and not seen['##Pet2HPGauge'])
+assert(frame('##PetCommand_hold')==nil and seen['##PetCommand_hold'].off)
+local fullWidth=width
+frame('##PetCommand_attack','x')
+assert(assigned=='PetCommand_attack')
+frame('##PetCommand_follow','x')
+assert(frame('##Pet1_Button','y')=='Pet1_Button/rightdown')
+frame(nil,'b')
+frame(nil,'y')
+assert(frame('##Pet9_Button')==nil and seen['##Pet9_Button'].off)
+assert(frame('##Pet8_Button')==nil)
+frame(nil,'b')
+frame(nil,'b')
+cycle('Commands')
+assert(frame('##PetCommand_back')=='PetCommand_back/left' and width<fullWidth and not seen['##PetCommand_sit'])
+frame('##PetCommand_more')
+assert(frame('##PetCommand_leave')==nil and seen['##PetCommand_sit'])
+petId=105
+assert(frame(nil,'yes')==nil, 'a replacement pet must not be dismissed')
+frame('##PetCommand_leave')
+assert(frame(nil,'yes')=='PetCommand_leave/left')
+cycle('Compact')
+assert(frame('##Pet2HPGauge')=='Pet2HPGauge/left' and seen['##Pet3HPGauge'])
+frame(nil,'rb')
+assert(buffs=='pet/pet' and not GPSTATE.petOpen)
+cycle('Pack view')
+assert(vitals.petLayout()=='Stock')
+settings['pet.layout']='unknown'
+assert(vitals.petLayout()=='Stock')
+)lua");
+    CHECK_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(L, -1)));
 }
 
 TEST_CASE("Gamepad UI: the pad helper uses versioned members and explicit optional support") {

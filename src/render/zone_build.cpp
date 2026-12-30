@@ -139,7 +139,7 @@ GpuInstance make_instance(const glm::mat4& m, const glm::vec4& tint) {
 std::unordered_set<const assets::Placement*> duplicate_props(const assets::Zone& zone) {
     using Prop = const assets::Placement*;
     std::unordered_set<Prop> duplicates;
-    if (!zone.from_eqg || zone.terrain.empty() || !zone.terrain.front().heightmap_terrain) return duplicates;
+    if (!(zone.from_eqg || zone.native_world) || zone.terrain.empty() || !zone.terrain.front().heightmap_terrain) return duplicates;
     auto hash = [](Prop p) {
         auto h = std::hash<std::string>{}(p->actor);
         for (int c = 0; c < 4; ++c)
@@ -171,8 +171,8 @@ std::unordered_set<const assets::Placement*> duplicate_props(const assets::Zone&
 // Each material of an instanced mesh has a separate draw and culling boxes. Keep small props in the zone's
 // merged batches. Require a saving of 128 KiB per model and 8 KiB per potential placement/part chunk, ignoring
 // any further savings in the shadow indices.
-bool share_static_prop(const std::string& actor, const assets::Mesh& mesh,
-                       std::span<const assets::Placement* const> placements) {
+bool share_prop(const std::string& actor, const assets::Mesh& mesh,
+                std::span<const assets::Placement* const> placements, bool tree) {
     if (placements.size() < 4 || mesh.parts.empty() || mesh.heightmap_terrain || mesh.sway_heights) return false;
     // Keep the original batching threshold. Using the packed stride expands previously shared
     // meshes (notably in Plane of Knowledge), increasing both index storage and shadow work.
@@ -181,7 +181,7 @@ bool share_static_prop(const std::string& actor, const assets::Mesh& mesh,
     const auto cost = placements.size() * sizeof(GpuInstance);
     const auto saved = bytes * (placements.size() - 1);
     if (saved < cost + 128 * 1024 || (saved - cost) / placements.size() / mesh.parts.size() < 8192) return false;
-    if (is_plant(actor, mesh) || !mesh.cloth.empty()) return false;
+    if ((!tree && is_plant(actor, mesh)) || !mesh.cloth.empty()) return false;
     // A missing WLD normal becomes world up in the expanded path. Putting that fallback in the model
     // would tilt it with the placement.
     for (const auto& v : mesh.vertices) {
@@ -192,7 +192,8 @@ bool share_static_prop(const std::string& actor, const assets::Mesh& mesh,
         if (part.material >= mesh.materials.size() || part.lod_near != 0 || part.lod_far != 0) return false;
         const auto& m = mesh.materials[part.material];
         if ((m.blend != assets::BlendMode::Opaque && m.blend != assets::BlendMode::Masked) ||
-            m.eqg_shader != assets::EqgShader::None || m.frames.size() != 1 || m.animation ||
+            (m.eqg_shader != assets::EqgShader::None && !(tree && m.eqg_shader == assets::EqgShader::Alpha)) ||
+            m.frames.size() != 1 || m.animation ||
             assets::flame_material_hue(m) != assets::FlameHue::None) return false;
     }
     // A placement's colors replace the model's per vertex. Never substitute an average tint or move a plant's
@@ -201,6 +202,8 @@ bool share_static_prop(const std::string& actor, const assets::Mesh& mesh,
     if (!colors.empty() && colors.size() != mesh.vertices.size()) return false;
     for (const auto* p : placements) {
         if (p->vertex_colors != colors) return false;
+        if (tree && (p->transform[2].z <= 0 || std::abs(p->transform[2].x) > 1e-4f ||
+                     std::abs(p->transform[2].y) > 1e-4f)) return false;
         const glm::mat3 m(p->transform);
         const float scale2 = glm::dot(m[0], m[0]);
         if (!std::isfinite(scale2) || !(glm::determinant(m) > 1e-8f)) return false;
@@ -600,8 +603,8 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     };
     std::vector<LandTri> land_tris;
     const auto& pack = assets::texture_overrides();
-    const bool classic_ground = options.classic_ground && !zone.from_eqg && pack.size() == 0;
-    const bool layer_trees = options.classic_canopy && !zone.from_eqg && pack.size() == 0;
+    const bool classic_ground = options.classic_ground && !(zone.from_eqg || zone.native_world) && pack.size() == 0;
+    const bool layer_trees = options.classic_canopy && !(zone.from_eqg || zone.native_world) && pack.size() == 0;
     std::unordered_map<const assets::Mesh*, ClassicCanopy> canopies;
     std::size_t layered_crowns = 0;
     std::size_t plants = 0;
@@ -617,6 +620,7 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         bool land_trees = false; // the land's trees (Draw::land_trees)
         bool static_prop = false;
         bool replacement_cover = false;
+        TreeImpostor* tree = nullptr; // stable entry in far_trees until texture assignment
     };
     std::vector<InstancedModel> models;
     std::unordered_map<const assets::Mesh*, std::uint32_t> model_numbers; // mesh -> its number in models + 1
@@ -681,7 +685,8 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     auto append = [&](const assets::Mesh& mesh, const glm::mat4& transform, const std::vector<std::uint32_t>& colors,
                       bool region, bool plant, const std::vector<std::uint8_t>* liquid = nullptr,
                       std::uint32_t instanced = 0, const TerrainLevels* terrain = nullptr,
-                      std::span<const std::uint32_t> sources = {}) {
+                      std::span<const std::uint32_t> sources = {}, std::span<const std::uint8_t> left_out = {},
+                      LodBand tree_band = {}) {
         std::vector<ZoneGpuVertex>& out = instanced ? model_vertices : vertices;
         auto& out_by_material = instanced ? model_by_material : by_material;
         auto base = static_cast<std::uint32_t>(out.size());
@@ -796,6 +801,7 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
             if (m.eqg_shader == assets::EqgShader::Water) key.liquid = static_cast<std::uint8_t>(Liquid::Water);
             key.flame = !region && assets::flame_material_hue(m) != assets::FlameHue::None;
             key.instanced = instanced;
+            key.lod = tree_band;
             if (classic_ground && region && part.solid && m.eqg_shader == assets::EqgShader::None &&
                 m.blend == assets::BlendMode::Opaque && m.frames.size() == 1 && m.effect.textures.empty())
                 key.ground = zone_surface::ground_flags(m.frames.front());
@@ -822,6 +828,7 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
                     valid &= t[k] < mesh.vertices.size();
                 }
                 if (!valid) continue;
+                if ((part.first_index + i) / 3 < left_out.size() && left_out[(part.first_index + i) / 3]) continue;
                 auto kind = default_liquid;
                 if (classify) {
                     const std::size_t at = (part.first_index + i) / 3;
@@ -933,26 +940,55 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     assets::require_drawn_ground(zone);
     const bool refined = zone.draw_terrain.size() == zone.terrain.size() &&
                          zone.draw_terrain_source.size() == zone.terrain.size();
+    std::vector<FlagCloth> wall_cloths; // drawn with the placed ones, in place of the terrain's own triangles
     for (std::size_t mi = 0; mi < zone.terrain.size(); ++mi) {
         if (cancelled()) return false;
+        BuiltInCloths built_in = built_in_cloths(zone.terrain[mi]);
+        std::move(built_in.cloths.begin(), built_in.cloths.end(), std::back_inserter(wall_cloths));
         if (!refined) {
-            append(zone.terrain[mi], glm::mat4(1.0f), kNoColors, true, false, &terrain_liquid[mi]);
+            append(zone.terrain[mi], glm::mat4(1.0f), kNoColors, true, false, &terrain_liquid[mi], 0, nullptr, {},
+                   built_in.triangles);
             continue;
         }
         const auto& source = zone.draw_terrain_source[mi];
+        std::vector<std::uint8_t> left_out(built_in.triangles.empty() ? 0 : source.size(), 0);
+        for (std::size_t t = 0; t < left_out.size(); ++t)
+            if (source[t] < built_in.triangles.size()) left_out[t] = built_in.triangles[source[t]];
         std::vector<std::uint8_t> liquid(source.size(), 0);
         for (std::size_t t = 0; t < source.size(); ++t)
             if (source[t] < terrain_liquid[mi].size()) liquid[t] = terrain_liquid[mi][source[t]];
         if (zone.draw_terrain_levels.size() != zone.terrain.size() || zone.draw_terrain_error.size() != zone.terrain.size()) {
-            append(zone.draw_terrain[mi], glm::mat4(1.0f), kNoColors, true, false, &liquid);
+            append(zone.draw_terrain[mi], glm::mat4(1.0f), kNoColors, true, false, &liquid, 0, nullptr, {}, left_out);
             continue;
         }
         const TerrainLevels levels{zone.terrain[mi], source, zone.draw_terrain_levels[mi], zone.draw_terrain_error[mi],
                                    terrain_liquid[mi]};
-        append(zone.draw_terrain[mi], glm::mat4(1.0f), kNoColors, true, false, &liquid, 0, &levels);
+        append(zone.draw_terrain[mi], glm::mat4(1.0f), kNoColors, true, false, &liquid, 0, &levels, {}, left_out);
     }
     const auto duplicates = duplicate_props(zone);
     if (!duplicates.empty()) log::info("zone renderer: skipped {} duplicate static prop placements", duplicates.size());
+    // The two views share the source textures while the CPU draws them.
+    std::map<std::string, TreeImpostor> far_trees;
+    std::vector<std::unique_ptr<assets::Image>> decoded;
+    std::unordered_map<std::string, const assets::Image*> by_name;
+    auto lookup = [&](const assets::Material& m) -> const assets::Image* {
+        if (m.frames.empty()) return nullptr;
+        const std::string key = m.frames.front() + (m.blend == assets::BlendMode::Masked ? "#m" : "");
+        if (auto f = by_name.find(key); f != by_name.end()) return f->second;
+        const assets::Image* image = nullptr;
+        if (auto data = zone.read_file(m.frames.front())) {
+            auto decoded_image = assets::decode_texture(
+                *data, {.palette_index0_transparent = m.blend == assets::BlendMode::Masked, .wld_bmp_rows = true});
+            if (decoded_image && decoded_image->format != assets::PixelFormat::RGBA8)
+                decoded_image = assets::to_rgba8(*decoded_image); // a DDS's blocks
+            if (decoded_image && decoded_image->format == assets::PixelFormat::RGBA8 && !decoded_image->mips.empty()) {
+                decoded.push_back(std::make_unique<assets::Image>(std::move(*decoded_image)));
+                image = decoded.back().get();
+            }
+        }
+        by_name.emplace(key, image);
+        return image;
+    };
     std::map<std::string, std::vector<const assets::Placement*>> shared_props;
     if (options.instance_static_props) {
         for (const auto& p : zone.placements)
@@ -961,16 +997,62 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
             if (cancelled()) return false;
             const auto& actor = it->first;
             const auto mesh = zone.objects.find(actor);
-            if (mesh == zone.objects.end() || zone.draw_objects.contains(actor) || zone.object_animations.contains(actor) ||
-                !share_static_prop(actor, mesh->second, it->second))
+            if (mesh == zone.objects.end() || zone.draw_objects.contains(actor) || zone.object_animations.contains(actor)) {
                 it = shared_props.erase(it);
-            else
-                ++it;
+                continue;
+            }
+            const auto& source = mesh->second;
+            // Only dense, repeated EQG vegetation warrants extra texture slots. Bound the
+            // bake cost and leave replacements and per-placement lighting untouched.
+            const bool tree = (zone.from_eqg || zone.native_world) && source.materials.size() <= 4 && it->second.size() >= 128 &&
+                              source.indices.size() >= 900 && source.indices.size() <= 12000 &&
+                              far_trees.size() < 16 && pack.size() == 0 &&
+                              it->second.front()->vertex_colors.empty() && is_plant(actor, source);
+            if (!share_prop(actor, source, it->second, tree)) {
+                it = shared_props.erase(it);
+                continue;
+            }
+            if (tree) {
+                const auto name = "hs_far_tree_" + std::to_string(far_trees.size()) + ".bmp";
+                bool complete = true;
+                auto proxy = tree_impostor(source, [&](const assets::Material& m) {
+                    const auto* image = lookup(m);
+                    if (!image) complete = false;
+                    return image;
+                }, name);
+                by_name.clear();
+                decoded.clear();
+                if (!complete || !proxy || proxy->hi.z - proxy->lo.z < 24.0f) {
+                    it = shared_props.erase(it);
+                    continue;
+                }
+                // Crossed cards face the sky for lighting and lose the crown's self-shadow.
+                // Keep the top sunlit and shade the lower branches before mip generation.
+                auto& pixels = proxy->image.mips.front();
+                for (std::size_t i = 0; i < pixels.size(); i += 4) {
+                    const float down = static_cast<float>(i / 4 / proxy->image.width) / kImpostorSize;
+                    const float shade = 0.93f - 0.34f * std::min(1.0f, 1.6f * down);
+                    for (std::size_t c = i; c < i + 3; ++c) {
+                        const float channel = static_cast<float>(std::to_integer<unsigned>(pixels[c]));
+                        pixels[c] = static_cast<std::byte>(std::lround(channel * shade));
+                    }
+                }
+                far_trees.emplace(actor, std::move(*proxy));
+            }
+            ++it;
         }
     }
     std::unordered_map<const assets::Mesh*, std::optional<FlagCloth>> flags;
     std::size_t waving_flags = 0, hanging_cloths = 0;
     std::optional<ClothSurroundings> surroundings; // for the hanging ones, made for the first
+    if (!wall_cloths.empty()) surroundings.emplace(zone);
+    for (const FlagCloth& cloth : wall_cloths) {
+        // Not as terrain: the point lights of its multi-pass lighting would stand where the sway does.
+        const auto base = vertices.size();
+        append(cloth.mesh, glm::mat4(1.0f), kNoColors, false, false, nullptr, 0, nullptr, cloth.sources);
+        wave_flag(cloth, glm::mat4(1.0f), std::span(vertices).subspan(base), surroundings->room(cloth, glm::mat4(1.0f)));
+        ++hanging_cloths;
+    }
     std::size_t missing_objects = 0, replaced_objects = 0;
     std::uint32_t willow_model = 0; // the three extended trunks share a separate instance batch
     for (std::size_t pi = 0; pi < zone.placements.size(); ++pi) {
@@ -979,7 +1061,7 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         if (duplicates.contains(&p) || shared_props.contains(p.actor)) continue;
         auto it = zone.objects.find(p.actor);
         if (it == zone.objects.end()) { ++missing_objects; continue; }
-        const bool willow = !zone.from_eqg && floating_willow(zone.name, p.actor, glm::vec3(p.transform[3]));
+        const bool willow = !(zone.from_eqg || zone.native_world) && floating_willow(zone.name, p.actor, glm::vec3(p.transform[3]));
         // A replacement model (assets/model_overrides.h): the placement's baked light is one colour per vertex of the
         // game's mesh, so the replacement takes their average (its shade, not its gradient), times its own vertex
         // colours (a generated tree's shade inside its crown).
@@ -1156,9 +1238,10 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         if (willow) extend_willow_base(std::span(vertices).subspan(base), p.transform[3].z);
     }
     if (waving_flags) log::info("zone renderer: {} flags ripple in the wind", waving_flags);
-    if (hanging_cloths) log::info("zone renderer: {} banners sway in the wind", hanging_cloths);
+    if (hanging_cloths)
+        log::info("zone renderer: {} banners sway in the wind, {} of them built into the terrain", hanging_cloths,
+                  wall_cloths.size());
     if (layered_crowns) log::info("zone renderer: {} layered tree crowns", layered_crowns);
-    if (plants) log::info("zone renderer: {} plants sway in the wind", plants);
     if (missing_objects) log::warn("{} placements name objects the zone does not define", missing_objects);
     if (replaced_objects)
         log::info("zone renderer: {} placements drawn from model overrides, {} models instanced", replaced_objects,
@@ -1332,7 +1415,7 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
 
     std::string splat_rock, splat_sand; // the generated terrain's splat textures (Draw::land_splat)
     float splat_rock_density = 0.0f;
-    // Pictures made here rather than read from the zone's files (the land's trees'), by texture name.
+
     std::unordered_map<std::string, assets::Image> generated_textures;
     // The land's trees (render::horizon_trees): the zone's own commonest trees (placed plants at least
     // kLandTreeMinHeight tall and at most kLandTreeMaxHeight times the commonest's, at most kLandTreeKinds of them,
@@ -1395,26 +1478,6 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         if (chosen.size() > kLandTreeKinds) chosen.resize(kLandTreeKinds);
         // The pictures from the game's own textures (a texture pack's replacement is not read: the far trees take the
         // zone's look).
-        std::vector<std::unique_ptr<assets::Image>> decoded;
-        std::unordered_map<std::string, const assets::Image*> by_name;
-        auto lookup = [&](const assets::Material& m) -> const assets::Image* {
-            if (m.frames.empty()) return nullptr;
-            const std::string key = m.frames.front() + (m.blend == assets::BlendMode::Masked ? "#m" : "");
-            if (auto f = by_name.find(key); f != by_name.end()) return f->second;
-            const assets::Image* image = nullptr;
-            if (auto data = zone.read_file(m.frames.front())) {
-                auto decoded_image = assets::decode_texture(
-                    *data, {.palette_index0_transparent = m.blend == assets::BlendMode::Masked, .wld_bmp_rows = true});
-                if (decoded_image && decoded_image->format != assets::PixelFormat::RGBA8)
-                    decoded_image = assets::to_rgba8(*decoded_image); // a DDS's blocks
-                if (decoded_image && decoded_image->format == assets::PixelFormat::RGBA8 && !decoded_image->mips.empty()) {
-                    decoded.push_back(std::make_unique<assets::Image>(std::move(*decoded_image)));
-                    image = decoded.back().get();
-                }
-            }
-            by_name.emplace(key, image);
-            return image;
-        };
         struct Made {
             std::uint32_t number;
             glm::mat4 base; // the impostor's foot to its origin, at the median scale
@@ -1631,27 +1694,40 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         if (cancelled()) return false;
         const auto& mesh = zone.objects.at(actor);
         auto& model = models.emplace_back();
-        model.static_prop = true;
+        const auto far = far_trees.find(actor);
+        const bool tree = far != far_trees.end();
+        if (tree) {
+            model.tree = &far->second;
+            plants += placements.size() - 1; // append counts the shared mesh once
+        }
+        model.static_prop = !tree; // Keep one culling box and distance per tree.
+        const float split = tree ? std::max(1500.0f, 26.0f * (far->second.hi.z - far->second.lo.z)) : 0.0f;
+        // Use shadow priorities 1 and 2 so the closest cascades retain real branches.
+        // Pass the band separately to preserve the original mesh's wind weights.
         const auto start = model_vertices.size();
-        append(mesh, glm::mat4(1.0f), placements.front()->vertex_colors, false, false, nullptr,
-               static_cast<std::uint32_t>(models.size()));
+        append(mesh, glm::mat4(1.0f), placements.front()->vertex_colors, false, tree, nullptr,
+               static_cast<std::uint32_t>(models.size()), nullptr, {}, {}, tree ? LodBand{0, split, 1, 3} : LodBand{});
         if (pack_maps || std::any_of(mesh.materials.begin(), mesh.materials.end(),
                                      [](const auto& mat) { return !mat.effect.normal_map.empty(); })) {
             const std::span<const std::uint32_t> lists[] = {mesh.indices};
             set_tangents(std::span(model_vertices).subspan(start), lists);
         }
+        if (tree)
+            append(far->second.mesh, glm::mat4(1.0f), kNoColors, false, false, nullptr,
+                   static_cast<std::uint32_t>(models.size()), nullptr, {}, {}, LodBand{split, 1e6f, 2, 3});
         for (const auto* p : placements) {
             model.instances.push_back(make_instance(p->transform, glm::vec4(1.0f)));
             model.transforms.push_back(p->transform);
         }
         shared_placements += placements.size();
     }
+    if (plants) log::info("zone renderer: {} plants sway in the wind", plants);
     if (shared_placements)
-        log::info("zone renderer: {} placements share {} static models", shared_placements, shared_props.size());
+        log::info("zone renderer: {} placements share {} models", shared_placements, shared_props.size());
 
     steps.next("zone instances");
     // The instanced models join the geometry: their meshes' vertices and triangles at the end, their placements in the
-    // instance buffer after the identity, each model's together and by 128-unit cell (so that the neighbouring ones in
+    // instance buffer after the identity, each model's together by cell (so that the neighbouring ones in
     // view go in one call).
     prep.instances.assign(1, GpuInstance{});
     {
@@ -1665,10 +1741,11 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         for (InstancedModel& model : models) {
             struct Placed { std::int64_t cell; std::size_t at; };
             std::vector<Placed> order;
+            const float span = model.tree ? 1024.0f : 128.0f;
             for (std::size_t i = 0; i < model.instances.size(); ++i) {
                 const glm::mat4& m = model.transforms[i];
-                order.push_back({cell_key(static_cast<std::int64_t>(std::floor(m[3].x / 128.0f)),
-                                          static_cast<std::int64_t>(std::floor(m[3].y / 128.0f))),
+                order.push_back({cell_key(static_cast<std::int64_t>(std::floor(m[3].x / span)),
+                                          static_cast<std::int64_t>(std::floor(m[3].y / span))),
                                  i});
             }
             std::stable_sort(order.begin(), order.end(),
@@ -1881,13 +1958,17 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         // RegionWater and RegionLavaH both scroll a normal. Keep authored mip chains intact.
         const bool waves = d.mode == kWater && !e.textures.empty() && !e.textures.front().empty();
         if (waves) d.extra_slots[0] = slot_for(look, e.textures.front(), false, TextureUse::Data, false, true);
-        for (const auto& name : key.frames) {
-            // A missing diffuse is represented by the normal's name. Reuse its actual slot so zone.frag
-            // never mistakes a second upload of the wave directions for a separate color texture.
-            const auto slot = waves && name == e.textures.front()
-                                  ? d.extra_slots[0]
-                                  : slot_for(look, name, st.masked_texture, TextureUse::Color, !st.alpha_unused());
-            d.frame_slots.push_back(waves && !slot ? d.extra_slots[0] : slot);
+        if (d.instanced && models[d.instanced - 1].tree && d.lod.near > 0) {
+            d.frame_slots.push_back(0); // assigned after all authored textures
+        } else {
+            for (const auto& name : key.frames) {
+                // A missing diffuse is represented by the normal's name. Reuse its actual slot so zone.frag
+                // never mistakes a second upload of the wave directions for a separate color texture.
+                const auto slot = waves && name == e.textures.front()
+                                      ? d.extra_slots[0]
+                                      : slot_for(look, name, st.masked_texture, TextureUse::Color, !st.alpha_unused());
+                d.frame_slots.push_back(waves && !slot ? d.extra_slots[0] : slot);
+            }
         }
         for (std::size_t i = 0; i < e.textures.size() && i < d.extra_slots.size(); ++i) {
             // The wave normal is already bound. Only a noswap cube is used, via env_slot_for below.
@@ -1939,7 +2020,11 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         if (look.eqg_shader == assets::EqgShader::LavaH) d.surface |= kEnergy;
         if (look.eqg_shader == assets::EqgShader::AddAlpha) d.surface |= kAdditiveGlow;
         switch (d.mode) {
-        case kTerrainTile: d.extra = e.detail_scale; break;
+        case kTerrainTile:
+            d.extra = e.detail_scale;
+            // The sign of the detail layer count selects native terrain sampling (zone.frag).
+            if (zone.native_world) d.extra.w = -d.extra.w;
+            break;
         case kRegionTerrain: d.param_z = e.coverage_scale; break;
         case kWater:
             d.extra = {e.fresnel_bias, e.fresnel_power, e.uv_scale, e.reflection_amount};
@@ -1973,7 +2058,7 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
         if (d.mode == kClassic && d.pass == Pass::Opaque && d.alpha_ref <= 0 && d.liquid == Liquid::None &&
             d.instanced == 0 && !d.moving && key.frames.size() == 1 && zone_surface::natural_ground(key.frames.front()))
             d.surface |= zone_surface::kNaturalGround;
-        if ((options.classic_detail || options.classic_relief) && !zone.from_eqg && pack.size() == 0 &&
+        if ((options.classic_detail || options.classic_relief) && !(zone.from_eqg || zone.native_world) && pack.size() == 0 &&
             key.eqg == assets::EqgShader::None && d.lit && d.pass == Pass::Opaque && d.alpha_ref <= 0 &&
             d.liquid == Liquid::None && (!d.instanced || models[d.instanced - 1].static_prop) && !d.distant &&
             !d.flame && key.frames.size() == 1 && d.frame_slots.front() != 0 && d.maps == 0 &&
@@ -2017,6 +2102,29 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
     for (std::size_t i = 0; i < prep.draws.size(); ++i)
         if (const std::set<std::string>* names = draw_layer_names[i])
             for (const std::string& name : *names) prep.draws[i].layer_slots.push_back(layer_slots.at(name));
+    // No room for a picture means the original must stay visible to the horizon.
+    if (!far_trees.empty()) {
+        std::size_t pictures = 0;
+        std::set<std::uint32_t> missing;
+        for (auto& d : prep.draws) {
+            if (!d.instanced || d.lod.near == 0) continue;
+            auto& model = models[d.instanced - 1];
+            if (!model.tree) continue;
+            if (prep.images.size() >= max_images) {
+                missing.insert(d.instanced);
+                continue;
+            }
+            d.frame_slots.front() = static_cast<std::uint32_t>(prep.images.size());
+            keep_image(std::move(model.tree->image), TextureUse::Color);
+            ++pictures;
+        }
+        if (!missing.empty()) {
+            std::erase_if(prep.draws, [&](const Draw& d) { return d.lod.near > 0 && missing.contains(d.instanced); });
+            for (auto& d : prep.draws)
+                if (missing.contains(d.instanced)) d.lod = {};
+        }
+        log::info("zone renderer: {} tree models with distant views", pictures);
+    }
     // Reserve the optional contact grid only after every authored texture has a slot.
     if (classic_ground && prep.images.size() < max_images &&
         std::any_of(prep.draws.begin(), prep.draws.end(), [](const Draw& d) {
@@ -2139,6 +2247,22 @@ bool build_zone(ZoneBuild& prep, const assets::Zone& zone, const ZoneRenderOptio
                 cut.triangles += count;
                 d.box_min = i == 0 ? c.box_min : glm::min(d.box_min, c.box_min);
                 d.box_max = i == 0 ? c.box_max : glm::max(d.box_max, c.box_max);
+                if (model.tree || model.land_trees) {
+                    // Carry the root as well as the wind-expanded box for the distance test.
+                    const auto low = glm::min(c.box_min, glm::vec3(m[3]));
+                    const auto high = glm::max(c.box_max, glm::vec3(m[3]));
+                    const auto end = static_cast<std::uint32_t>(i + 1);
+                    if (d.groves.empty() ||
+                        glm::any(glm::greaterThan(glm::max(d.groves.back().high, high) -
+                                                  glm::min(d.groves.back().low, low), glm::vec3(1280.0f)))) {
+                        d.groves.push_back({low, high, end});
+                    } else {
+                        auto& group = d.groves.back();
+                        group.low = glm::min(group.low, low);
+                        group.high = glm::max(group.high, high);
+                        group.end = end;
+                    }
+                }
                 // Instances are contiguous in spatial order. Coalesce only static props, which have neither
                 // per-instance LOD selection nor moving bounds, and keep their combined box within a cell's span.
                 if (model.static_prop && i != 0) {

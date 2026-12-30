@@ -119,13 +119,14 @@ inline constexpr std::array<std::string_view, 20> kDisplayCommandHandlers = {
 // The window's own words outside the table: its client hooks (the debug ones, the performance window, a
 // screenshot, lighting, the browser, /foreground), the camera, and the import of another client's characters
 // (GameConnection::send_command's "Hailstone_camera", "Hailstone_import").
-inline constexpr std::array<std::string_view, 9> kDisplayWords = {
-    "/perf", "/screenshot", "/lighting", "/web", "/beep", "/foreground", "/camera", "/import", "/hsbox"};
+inline constexpr std::array<std::string_view, 10> kDisplayWords = {
+    "/perf", "/screenshot", "/lighting", "/web", "/beep", "/foreground", "/camera", "/import", "/hsbox",
+    "/settingsprofiles"};
 
 // Whether client handler `h` (GameConnection's client_commands) is the display's: ClientApp::client_command runs it
 // there for a box (net::box::DisplayRequest ClientCommand).
 inline bool display_client_handler(std::string_view h) {
-    return h == "Hailstone_camera" || h == "Hailstone_import" ||
+    return h == "Hailstone_camera" || h == "Hailstone_import" || h == "Hailstone_settingsprofiles" ||
            std::ranges::find(kDisplayCommandHandlers, h) != kDisplayCommandHandlers.end();
 }
 

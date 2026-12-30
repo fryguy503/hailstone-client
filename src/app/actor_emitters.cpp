@@ -127,9 +127,55 @@ std::optional<game::EmitterAttachment> ActorEmitters::attach(std::uint32_t id, s
     game::EmitterAttachment at;
     at.position = glm::vec3(m[3]);
     at.axes = glm::mat3(m);
-    at.alpha = it->second.alpha;
+    at.alpha = it->second.alpha * it->second.fade.effect(me.head, me.held_item, me.secondary);
     at.particle_scale = me.cloud ? 1.0f : heights_.pes_factor(me.model_code);
     return at;
+}
+
+void ActorEmitters::gather_attachments(const BoneWorld& bone_world) {
+    // Every attached emitter's place, from the poses as drawn this frame, read here: the actors, the bones and the
+    // objects belong to this thread. The step itself runs on a worker over the two systems and this table alone.
+    attachments_.clear();
+    auto keep = [&](const game::ParticleSystem& system) {
+        const auto& definitions = system.definitions();
+        for (const auto& e : system.emitters()) {
+            if (e.actor == 0 || e.held) continue; // held (out of view): stays where it was, its pose not asked for
+            const std::uint64_t key = attachment_key(e.actor, e.point);
+            auto [it, inserted] = attachments_.try_emplace(key, std::nullopt);
+            if (inserted) it->second = attach(e.actor, e.point, bone_world);
+            // Hailstone (not in the original): the floor a falling emitter's particles stop on, looked up on this
+            // thread; the worker's particle step only compares against it. Emitters sharing a point share the entry,
+            // so fill the floor in for a falling one even when another (not falling) made it.
+            if (it->second && it->second->position && !it->second->floor && e.definition < definitions.size() &&
+                definitions[e.definition].gravity > 0.0f)
+                it->second->floor = floor_at(key, *it->second->position);
+        }
+    };
+    keep(particles_);
+    keep(clouds_);
+}
+
+game::AttachmentFn ActorEmitters::attachment_lookup() {
+    return [this](std::uint32_t id, std::int32_t i) -> std::optional<game::EmitterAttachment> {
+        auto it = attachments_.find(attachment_key(id, i));
+        return it == attachments_.end() ? std::nullopt : it->second;
+    };
+}
+
+std::optional<float> ActorEmitters::floor_at(std::uint64_t key, const glm::vec3& p) {
+    if (!floor_) return std::nullopt;
+    if (auto it = floor_cache_.find(key); it != floor_cache_.end()) {
+        const FloorSample& s = it->second;
+        const float dx = p.x - s.at.x, dy = p.y - s.at.y;
+        if (dx * dx + dy * dy <= kFloorCacheAcross * kFloorCacheAcross && std::abs(p.z - s.at.z) <= kFloorCacheUp)
+            return s.z;
+    }
+    const auto z = floor_(p);
+    if (z) {
+        if (floor_cache_.size() > kFloorCacheMax) floor_cache_.clear();
+        floor_cache_[key] = {p, *z};
+    }
+    return z;
 }
 
 float ActorEmitters::shape_scale(std::int32_t emitter, float radius) const {
@@ -357,6 +403,7 @@ void ActorEmitters::update(float dt, std::span<const Actor> actors, const BoneWo
         lives_[ai] = &live;
         live.seen = true;
         live.alpha = a.alpha;
+        live.fade = a.fade;
         live.held = !a.in_view;
         live.mesh = a.mesh; // (the same mesh, or one at the same address: the attachments below read this one)
         const bool changed = live.incarnation != a.incarnation || live.mesh_serial != a.mesh->serial.value();
@@ -466,11 +513,9 @@ void ActorEmitters::update(float dt, std::span<const Actor> actors, const BoneWo
     clouds_.set_held(held);
     particles_.set_viewer(viewer);
     clouds_.set_viewer(viewer);
-    auto attachment = [&](std::uint32_t id, std::int32_t i) -> std::optional<game::EmitterAttachment> {
-        if (held(id)) return std::nullopt; // out of view: left where it was, its pose not asked for
-        return attach(id, i, bone_world);
-    };
     if (!async_) {
+        gather_attachments(bone_world);
+        const auto attachment = attachment_lookup();
         particles_.update(dt, attachment);
         clouds_.update(dt, attachment);
     }
@@ -509,23 +554,9 @@ void ActorEmitters::prepare() {
 void ActorEmitters::simulate_async(float dt, const BoneWorld& bone_world) {
     finish();
     if (!async_) return;
-    // Every attached emitter's place, from the poses as drawn this frame, read here: the actors, the bones and the
-    // objects belong to this thread. The step itself runs on a worker over the two systems and this table alone.
-    attachments_.clear();
-    auto keep = [&](const game::ParticleSystem& system) {
-        for (const auto& e : system.emitters())
-            if (e.actor != 0 && !e.held) { // a held one (out of view) stays where it was, its pose not asked for
-                const std::uint64_t key = attachment_key(e.actor, e.point);
-                if (!attachments_.contains(key)) attachments_.emplace(key, attach(e.actor, e.point, bone_world));
-            }
-    };
-    keep(particles_);
-    keep(clouds_);
-    auto step = [this, dt] {
-        auto attachment = [this](std::uint32_t id, std::int32_t i) -> std::optional<game::EmitterAttachment> {
-            auto it = attachments_.find(attachment_key(id, i));
-            return it == attachments_.end() ? std::nullopt : it->second;
-        };
+    gather_attachments(bone_world);
+    const auto attachment = attachment_lookup();
+    auto step = [this, dt, attachment] {
         particles_.update(dt, attachment);
         clouds_.update(dt, attachment);
     };
@@ -588,6 +619,7 @@ void ActorEmitters::clear() {
     effects_.clear();
     puffs_.clear();
     live_.clear();
+    floor_cache_.clear();
 }
 
 } // namespace hailstone::app

@@ -2194,6 +2194,33 @@ TEST_CASE("MQ commands: /keypress reads hold only after a space") {
     CHECK(h.keys.back().second == 0);
 }
 
+TEST_CASE("MQ commands: /keypress ping checks chat and command access before either edge is queued") {
+    Host h;
+    for (const auto caps : {plugin::kCapActions | plugin::kCapCommands, plugin::kCapActions | plugin::kCapChat,
+                            plugin::kCapCommands | plugin::kCapChat}) {
+        plugin::CallerScope caller(caps, "addon");
+        h.run("/keypress PiNg_WhEeL hold");
+        h.run("/keypress ping_wheel release");
+        h.run("/keypress PING_ASSIST");
+        CHECK(h.keys.empty());
+    }
+    {
+        plugin::CallerScope caller(plugin::kCapActions, "addon");
+        h.run("/keypress hot1_1"); // An ordinary action still needs only actions.
+    }
+    {
+        plugin::CallerScope caller(plugin::kCapActions | plugin::kCapChat | plugin::kCapCommands, "addon");
+        h.run("/keypress PING_WHEEL hold");
+        h.run("/keypress PING_WHEEL release");
+        h.run("/keypress ping_mana");
+    }
+    h.run("/keypress ping_wheel"); // The player's own tap.
+    const std::vector<std::pair<std::string, int>> expected{{"hot1_1", 0}, {"PING_WHEEL", 1}, {"PING_WHEEL", 2},
+                                                            {"ping_mana", 0}, {"ping_wheel", 0}};
+    CHECK(h.keys == expected);
+    CHECK(h.sent.empty());
+}
+
 TEST_CASE("MQ commands: /face takes only a finite heading or loc") {
     Host h;
     h.run("/face heading 450");

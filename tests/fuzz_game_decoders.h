@@ -11,10 +11,14 @@
 #include "game/bank_snapshot.h"
 #include "game/barter.h"
 #include "game/character_import.h"
+#include "game/group.h"
 #include "game/mercenary.h"
 #include "game/missiles.h"
+#include "game/pings.h"
+#include "game/social.h"
 #include "game/spells.h"
 #include "game/tracking.h"
+#include "game/world_state.h"
 #include "game/zoning.h"
 
 namespace hailstone::app::nameplates {
@@ -28,6 +32,31 @@ inline auto fuzz_spell_text_hit_report(std::string_view text) { return spell_tex
 
 inline auto fuzz_legacy_crest_profile(std::string_view text) {
     return app::nameplates::decode_legacy_crest_lua(text);
+}
+
+// The zone relay supplies the sender. Exercise the untrusted marker body independently.
+inline auto fuzz_ping(std::string_view text) {
+    struct Party {
+        WorldState world;
+        GroupState group;
+        RaidState raid;
+        SocialState social;
+
+        Party() {
+            world.player_id = 12;
+            auto& peer = world.spawns[88];
+            peer.id = 88;
+            peer.incarnation = 1;
+            peer.name = "Lyra";
+            group.add(peer.name, 50, false, "");
+            RaidMember member;
+            member.name = peer.name;
+            raid.add(member);
+            raid.active = true;
+        }
+    };
+    static const Party party;
+    return pings::decode("Lyra", text, 5, 9, party.world, party.group, party.raid, party.social);
 }
 
 inline auto fuzz_character_import(std::string_view text) {

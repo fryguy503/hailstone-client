@@ -26,9 +26,7 @@ constexpr std::size_t kActorLampTableBytes = std::size_t{kActorLampSlots} * size
 
 void Renderer::prepare_actor_state() {
     if (actor_vao) return;
-    GLint alignment = 1;
-    gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
-    const auto align = static_cast<std::size_t>(std::max(alignment, 1));
+    const auto align = static_cast<std::size_t>(std::max(block_alignment, 1));
     const auto round_up = [align](std::size_t size) { return (size + align - 1) / align * align; };
     actor_push_stride = round_up(sizeof(ActorPart::push));
     actor_instance_stride = round_up(kActorInstanceBytes);
@@ -118,8 +116,6 @@ void Renderer::prepare_actors(const Frame& frame) {
     const Actors* a = frame.actors;
     if (!a || !a->part_count) return;
     prepare_actor_state();
-    GLint block_limit = 0;
-    gl.GetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &block_limit);
     const auto range = [&](const ActorRange& r) { return std::uint64_t{r.first} + r.count <= a->part_count; };
     if (!a->parts || !a->bones || !a->bone_bytes || a->bone_bytes % Actors::kBoneBytes ||
         a->bone_bytes > std::uint64_t{Actors::kBoneBytes} * Actors::kMaxBones || !a->lighting ||
@@ -253,16 +249,12 @@ void Renderer::prepare_actors(const Frame& frame) {
     const auto rows = static_cast<std::uint32_t>(std::max<std::size_t>((texels + kZoneTexels - 1) / kZoneTexels, 1));
     if (rows > static_cast<std::uint32_t>(texture_limit))
         throw std::runtime_error("the characters' frame data is too large");
-    actor_frame_data.assign(std::size_t{rows} * kZoneTexels * 4, 0);
-    auto* bytes = reinterpret_cast<std::byte*>(actor_frame_data.data());
+    frame_data.assign(std::size_t{rows} * kZoneTexels * 4, 0);
+    auto* bytes = reinterpret_cast<std::byte*>(frame_data.data());
     if (constants) std::memcpy(bytes, a->lamp_constants, constants);
     if (shadows) std::memcpy(bytes + shadows_at, a->lamp_shadows, shadows);
     actor_lamp_shadows_at = static_cast<std::uint32_t>(shadows_at / 16);
-    gl.ActiveTexture(GL_TEXTURE0 + kZoneFrameUnit);
-    zone_data_texture(actor_frame, rows);
-    gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(kZoneTexels), static_cast<GLsizei>(rows),
-                     GL_RGBA_INTEGER, GL_UNSIGNED_INT, actor_frame_data.data());
-    gl.ActiveTexture(GL_TEXTURE0);
+    upload_frame(actor_frame, actor_frame_rows, rows);
     actors = a;
 }
 
@@ -311,6 +303,7 @@ void Renderer::draw_actor_parts(const ActorRange& range, ActorProgram kind) {
     std::uint32_t bound_view = ~std::uint32_t{0};
     ActorProgram used = kActorPrograms;
     const bool lamps = a.lamps != nullptr;
+    RangeState state;
     int covering = -1; // unknown for the program in use
     int staged = -1;   // its kScenePass, likewise
     for (std::uint32_t i = range.first; i < range.first + range.count; ++i) {
@@ -384,13 +377,6 @@ void Renderer::draw_actor_parts(const ActorRange& range, ActorProgram kind) {
                            static_cast<GLintptr>(base + actor_push_stride),
                            static_cast<GLsizeiptr>(kActorInstanceBytes));
 
-        if (!scene_pass || part.two_sided) {
-            gl.Disable(GL_CULL_FACE);
-        } else {
-            gl.Enable(GL_CULL_FACE);
-            // The picture is upside down for OpenGL (HAILSTONE_SHARED_VERTEX_END), which turns winding round.
-            gl.FrontFace(part.front_ccw ? GL_CW : GL_CCW);
-        }
         const bool blended = scene_pass && part.pass != 0;
         if (const int cover = scene_pass && !blended && multisample.samples > 1; cover != covering) {
             covering = cover;
@@ -400,16 +386,7 @@ void Renderer::draw_actor_parts(const ActorRange& range, ActorProgram kind) {
             staged = stage;
             gl.Uniform1i(actor_programs[used].scene_pass, stage);
         }
-        gl.DepthMask(blended ? GL_FALSE : GL_TRUE);
-        if (blended) {
-            gl.Enable(GL_BLEND);
-            // The scene's alpha is the AO's share (ao_share.glsl): both take from it what they cover.
-            const GLenum src = part.pass == 1 ? GL_SRC_ALPHA : GL_ONE;
-            const GLenum dst = part.pass == 1 ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
-            gl.BlendFuncSeparate(src, dst, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-        } else {
-            gl.Disable(GL_BLEND);
-        }
+        state.apply(gl, scene_pass && !part.two_sided, part.front_ccw != 0, !blended, staged);
         gl.DrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(part.index_count), GL_UNSIGNED_INT,
                                  reinterpret_cast<const void*>(std::uintptr_t{part.first_index} * sizeof(std::uint32_t)),
                                  1);

@@ -1,5 +1,5 @@
 -- Friends (gamepad pack): stands in for FriendsWindow (the friends key, the EQ menu's Friends/Ignore). LB / RB switch
--- between the friends and the ignore list; A picks a name, and the buttons on the right act on it: a tell (the chat
+-- between Friends, Ignore and Recent Teammates. On the first two pages, A picks a name for a tell (the chat
 -- window's keyboard with "/tell name "), /who, remove (asked first). Names are added from the target or typed on an
 -- on-screen keyboard. Every action is the stock window's own: its name box and buttons (hs.SetWindowText,
 -- hs.ClickChild), so /friends and /ignore run as they do from the classic window. Search (beside the page tabs)
@@ -9,6 +9,7 @@ local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local K = dofile("lib/keyboard.lua")
+local Recent = dofile("lib/recent_teammates.lua")
 local C = T.C
 
 local FW = "FriendsWindow"
@@ -17,7 +18,9 @@ local PAGES = {
     empty = "Your friends list is empty.", noun = "friend" },
   { title = "Ignore", list = "IgnoreList", input = "IgnoreNameInput", add = "IgnoreAddButton",
     remove = "IgnoreDeleteButton", empty = "You are not ignoring anyone.", noun = "ignored player" },
+  { title = "Recent Teammates" },
 }
+local hints = { { "lb", "Previous" }, { "rb", "Next" }, { "a", "Select" }, { "b", "Close" } }
 local page = 1
 local lists = { {}, {} } -- W.list states
 local state = {}         -- the question (W.confirm)
@@ -25,6 +28,27 @@ local kb = K.new()
 local side = {} -- W.toSide
 local needle = "" -- the Search's text (both lists)
 local kbFor = nil -- what the keyboard types: "search", or a name to add
+
+local function tabs(x0, y0)
+  local to
+  if not kb.open then
+    if W.pressed("lb") then to = page > 1 and page - 1 or #PAGES
+    elseif W.pressed("rb") then to = page % #PAGES + 1 end
+  end
+  local tw, bottom = T.px(210), y0 + T.px(48)
+  T.font(20)
+  for i, pg in ipairs(PAGES) do
+    T.rect(x0, y0, x0 + tw, bottom, i == page and C.accent or C.raised, i == page and 0.9 or 1, T.px(10))
+    T.textIn(x0, y0, x0 + tw, bottom, pg.title, i == page and C.onAccent or C.text, 0.5)
+    if i ~= page and not kb.open and T.mouseOver(x0, y0, x0 + tw, bottom) and ui.IsMouseClicked(ui.Mouse.Left) then
+      to = i
+    end
+    x0 = x0 + tw + T.px(10)
+  end
+  T.unfont()
+  if to then API.windows.SetTabPage(FW, "Subwindows", to - 1) end
+  return x0 + T.px(20)
+end
 
 -- The target's name, when there is one.
 local function targetName()
@@ -74,11 +98,27 @@ ui.window("Friends", function()
   testOpen()
   if not W.shown(FW) then
     kb.open, state.confirm, state.note = false, nil, nil
+    if page == 3 then Recent.reset() page = 1 end
     return
   end
   T.frame()
+  -- The EQ menu and /recent can change the host's tab while this window is open.
+  local nextPage = (API.windows.TabPage(FW, "Subwindows") or 0) + 1
+  local changed = nextPage ~= page
+  if changed then
+    if page == 3 then Recent.reset() end
+    page = nextPage
+    kb.open, state.confirm, state.note, side.want = false, nil, nil, nil
+  end
+  if page == 3 then
+    Recent.draw(W, K, tabs)
+    return
+  end
   local p = PAGES[page]
   local list, selected = names(p)
+  if changed then
+    if #list > 0 then lists[page].focusNext = 1 else side.want, side.at = 2, ui.GetTime() end
+  end
   local sel = selected and list[selected]
   -- the names the Search lets through (their rows, 1-based)
   local function filtered()
@@ -90,41 +130,17 @@ ui.window("Friends", function()
     return out
   end
   local shown = filtered()
-  if W.begin("Friends", { w = 1400, h = 860, title = "Friends and Ignore",
+  if W.begin("Friends", { w = 1400, h = 860, title = "Friends",
         subtitle = p.title .. " (" .. #list .. ")",
-        hints = kb.open and K.HINTS or { { "lb", "Friends" }, { "rb", "Ignore" }, { "a", "Select" }, { "b", "Close" } } }) then
-    local function switchTo(to)
-      page = to
-      API.windows.SetTabPage(FW, "Subwindows", page - 1)
-      p = PAGES[page]
-      list, selected = names(p)
-      sel = selected and list[selected]
-      shown = filtered()
-      -- (the pad's focus to the new page: its first name, else Add a name)
-      if #list > 0 then lists[page].focusNext = 1 else side.want, side.at = 2, ui.GetTime() end
-    end
-    if not kb.open and not state.confirm and (W.pressed("lb") or W.pressed("rb")) then switchTo(page == 1 and 2 or 1) end
+        hints = kb.open and K.HINTS or hints }) then
     local x0, y0, x1, y1, cw, ch = W.area()
     local wx, wy = ui.GetWindowPos()
     if state.confirm then
       W.confirm(state)
     else
-      -- the page tabs (they show which list LB / RB give)
-      local tw = T.px(200)
-      for i, pg in ipairs(PAGES) do
-        local tx = x0 + (i - 1) * (tw + T.px(10))
-        T.rect(tx, y0, tx + tw, y0 + T.px(44), i == page and C.accent or C.raised, i == page and 0.9 or 1, T.px(10))
-        T.font(20)
-        T.textIn(tx, y0, tx + tw, y0 + T.px(44), pg.title, i == page and C.onAccent or C.text, 0.5)
-        T.unfont()
-        -- (a click on a tab is LB / RB's switch; not while the keyboard is up, as LB / RB are not)
-        if i ~= page and not kb.open and T.mouseOver(tx, y0, tx + tw, y0 + T.px(44))
-            and ui.IsMouseClicked(ui.Mouse.Left) then
-          switchTo(i)
-        end
-      end
+      local searchX = tabs(x0, y0)
       if not kb.open then
-        ui.SetCursorPos(x0 + 2 * (tw + T.px(10)) + T.px(20) - wx, y0 - wy)
+        ui.SetCursorPos(searchX - wx, y0 - wy)
         T.font(18)
         if T.button("##frsearch", "Search", T.px(320), T.px(44), { sub = needle ~= "" and needle or nil,
               primary = needle ~= "", align = 0 }, pad) then

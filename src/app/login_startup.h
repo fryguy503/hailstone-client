@@ -2,8 +2,8 @@
 
 // The client's early start-up for the login screen's 3D scene: resolves a saved asset folder and the login settings
 // before the window, display and fonts are made, starts the first scene preparation at once (overlapping that
-// start-up work) and decides whether the window starts hidden for the first-frame hold (app/login_scene.h). The
-// picker path, test logins, first-start setup and boxes stay as they were.
+// start-up work) and decides whether the login cover waits for the scene (app/login_cover.h). The picker path, test
+// logins, first-start setup and boxes stay as they were.
 
 #include <chrono>
 #include <cstdint>
@@ -61,7 +61,7 @@ struct EarlyLoginStart {
     std::filesystem::path eqhost;
     bool early_prepared = false; // the first preparation is running in the prep handed to early_login_start
     std::optional<LoginAssetSettings> asset_settings;
-    bool hold = false;           // create the window hidden and hold its first visible frame for the scene
+    bool cover = false;          // show the login cover until the scene's first frame is ready
     ui::LoginView login_view;
     std::vector<std::string> scene_zones;
     std::optional<std::filesystem::path> overlay;
@@ -78,7 +78,7 @@ inline bool login_early_job_matches(const EarlyLoginStart& early, const LoginSce
            early.look_text == look;
 }
 
-// The process start clock: log times and the hold's timeout count from it.
+// The process start clock: log times count from it.
 void note_process_start(std::chrono::steady_clock::time_point when);
 std::chrono::steady_clock::time_point process_start();
 

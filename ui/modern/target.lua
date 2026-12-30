@@ -7,6 +7,8 @@ local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local buffmenu = dofile("lib/buffmenu.lua")
 local UF = dofile("lib/unit_frames.lua")
+local Assist = dofile("lib/assist_indicator.lua")
+local cues = dofile("lib/target_cues.lua")
 local T = hud.T
 local C = T.color
 local WINDOW = "TargetWindow"
@@ -53,8 +55,8 @@ local ICON, GAP, PER_ROW = 22, 3, 12
 
 -- What the frame shows this frame, read once it is known to show (hideWhen and size: hud.Window calls them first).
 local name, nameFrame, frame = "", -1, -1
-local tot, totText, totRaw, hasTot, aggro, aggroOn, top, rows
-local custom, geometry
+local hp, hpRaw, tot, totText, totRaw, hasTot, aggro, aggroOn, top, rows
+local config, custom, geometry, assistName, strip
 
 -- A name can be shared by several actors. Keep the health trail only for this selection.
 local lastTarget, meterMatches
@@ -76,7 +78,13 @@ local function read()
   if f == frame then return end
   frame = f
   readName()
+  -- Size the frame by the setting, never by the current mismatch. A server update must not move a click.
+  strip = config.showAssistMismatch and Assist.height or 0
+  assistName = name ~= "" and config.showAssistMismatch
+    and API.character.AssistMismatch(config.assistSource, assistName) or nil
   if name ~= "" then targetBuffs() else nBuffs = 0 end
+  local _
+  hp, _, hpRaw = API.character.Gauge(6)
   tot, totText, totRaw = API.character.Gauge(27, true)
   hasTot = totRaw ~= nil and totRaw ~= -1 and totText and totText ~= ""
   rows = math.ceil(nBuffs / PER_ROW)
@@ -95,7 +103,7 @@ local targetBars = { targetHP }
 
 local function customGeometry(cfg)
   local g = geometryState
-  local frac, _, raw = API.character.Gauge(6)
+  local frac, raw = hp, hpRaw
   local dead = raw == -3
   local bars, count = targetBars, 1
   targetHP.fraction, targetHP.value = dead and 0 or frac, dead and "Corpse" or nil
@@ -174,16 +182,23 @@ local function customGeometry(cfg)
   return g
 end
 
-local opts = {
+local opts
+opts = {
   managed = "Target",
   bodyOnlySize = true,
+  blankTop = function() return assistName and 0 or strip end,
   size = function()
     read()
-    if custom then
-      geometry = customGeometry(custom)
-      return custom.width, geometry.height
+    if custom then geometry = customGeometry(custom) end
+    if opts.fadeValues then
+      local showTot = hasTot and (not custom or custom.showTot ~= false)
+      local showAggro = aggroOn and (not custom or custom.showAggro ~= false)
+      UF.Watch(opts, lastTarget, name, hpRaw, assistName, showTot and totText, showTot and tot, showAggro and aggro)
+      if custom then UF.WatchEffects(opts, geometry.effects, #geometry.effects)
+      else UF.WatchEffects(opts, buffs, nBuffs) end
     end
-    return 300, top + (rows > 0 and (rows * (ICON + GAP) + 6) or 0)
+    if custom then return custom.width, geometry.height + strip end
+    return 300, top + strip + (rows > 0 and (rows * (ICON + GAP) + 6) or 0)
   end,
   hideWhen = function()
     readName()
@@ -247,6 +262,9 @@ end
 
 local function drawCustom(cfg, x, y, w, h, s)
   local g = geometry
+  local patterns, symbols = cues.options()
+  targetHP.visionTexture = patterns and "Diagonal stripes" or nil
+  targetAggro.visionTexture = patterns and "Segmented" or nil
   local tint = conColor()
   local con = cfg.showCon ~= false and tint or nil
   if con then GLOW[1], GLOW[2], GLOW[3] = con[1], con[2], con[3] end
@@ -264,6 +282,12 @@ local function drawCustom(cfg, x, y, w, h, s)
     if con then
       ui.DrawCircleFilled(nx + 5 * s, oy + 8 * s, 5 * s, con[1], con[2], con[3], 1)
       nx = nx + 15 * s
+    end
+    if symbols and g.health and g.health * 100 < cfg.lowThreshold then
+      nx = cues.symbol(nx, oy + 8 * s, s, cfg.textColor)
+    end
+    if symbols and g.mine and g.vitals.rects.aggro and g.mine >= cfg.aggroThreshold then
+      nx = cues.symbol(nx, oy + 8 * s, s, cfg.textColor, g.mine)
     end
     local headline = UF.NameText(cfg, caption, g.vitals.rects.health)
     local showDetails = g.headerText ~= ""
@@ -317,6 +341,14 @@ end
 
 local function body(x, y, w, h, s)
   read()
+  local extra = math.floor(strip * s + 0.5)
+  if assistName then
+    local clipped = Assist.Draw(x, y, w, s, assistName)
+    if clipped and config.tooltip ~= false and ui.IsWindowHovered() and ui.IsMouseHoveringRect(x, y, x + w, y + extra) then
+      ui.SetTooltip(assistName)
+    end
+  end
+  y, h = y + extra, h - extra
   if custom then return drawCustom(custom, x, y, w, h, s) end
   local con = conColor()
   local frameH = top * s
@@ -324,18 +356,23 @@ local function body(x, y, w, h, s)
   PANEL_OPTS.glow = con and GLOW or nil
   T.Panel(x, y, x + w, y + frameH, s, PANEL_OPTS)
   local pad = 10 * s
-  local frac, _, raw = API.character.Gauge(6)
+  local frac, raw = hp, hpRaw
   local caption = API.character.Label(28, true) or name
   -- Con Labels (Options > Accessibility; game/accessibility.h): the con colour in words, which the host gives the
   -- con box as its tooltip while the option is on.
   local conName = con and API.windows.ChildTooltip(WINDOW, "A_TargetBoxStaticAnimTop")
   if conName and conName ~= "" then caption = caption .. " (" .. conName .. ")" end
   local pct = API.character.Label(29) or ""
+  local patterns, symbols = cues.options()
   -- name and the con dot
   local nx = x + pad
   if con then
     ui.DrawCircleFilled(nx + 5 * s, y + pad + 8 * s, 5 * s, con[1], con[2], con[3], 1)
     nx = nx + 15 * s
+  end
+  -- The same low-health boundary as the stock Player and Group bars.
+  if symbols and raw and raw >= 0 and frac and frac < 0.25 then
+    nx = cues.symbol(nx, y + pad + 8 * s, s, C.text)
   end
   local _, nh = T.TextSize("Ag", T.font.normal)
   T.Text(nx, y + pad - 2 * s, T.Fit(caption, x + w - pad - 52 * s - nx, T.font.normal), con or C.text, T.font.normal)
@@ -344,6 +381,7 @@ local function body(x, y, w, h, s)
   local dead = raw == -3
   HP_BAR.center, HP_BAR.font = dead and "Corpse" or nil, T.font.small
   T.Bar("target.hp", x + pad, by, x + w - pad, by + 18 * s, s, dead and 0 or frac, C.hp, HP_BAR)
+  if patterns and not dead then cues.pattern(x + pad, by, x + w - pad, by + 18 * s, s, frac) end
   if T.Hit("##hp", x + pad, by, x + w - pad, by + 18 * s) then API.windows.ClickChild(WINDOW, "TargetHP", "left") end
   by = by + 22 * s
   if hasTot then
@@ -366,10 +404,13 @@ local function body(x, y, w, h, s)
     local mine = tonumber((API.character.Label(305))) or math.floor((aggro or 0) * 100 + 0.5)
     -- green while others hold it, yellow nearing, red at the top
     local col = mine > 99 and C.danger or (mine > 75 and C.endurance or C.pet) -- the game's 75 / 100 thresholds
-    T.Text(x + pad, by, "Aggro", C.muted, T.font.tiny)
-    local bx0 = x + pad + 44 * s
-    T.Bar("target.aggro", bx0, by + 2 * s, x + w - pad - 40 * s, by + 10 * s, s, math.min(1, mine / 100), col,
-      NO_TRAIL)
+    local left = x + pad
+    if symbols and mine > 75 then left = cues.symbol(left, by + 6 * s, s, C.text, mine) end
+    T.Text(left, by, "Aggro", C.muted, T.font.tiny)
+    local bx0, bx1 = left + 44 * s, x + w - pad - 40 * s
+    local share = math.min(1, mine / 100)
+    T.Bar("target.aggro", bx0, by + 2 * s, bx1, by + 10 * s, s, share, col, NO_TRAIL)
+    if patterns then cues.pattern(bx0, by + 2 * s, bx1, by + 10 * s, s, share, true) end
     T.Text(x + w - pad, by, mine .. "%", col, T.font.tiny, "right")
     local other, otherPct = API.character.Label(303) or "", API.character.Label(307) or ""
     if other ~= "" then
@@ -396,7 +437,8 @@ end
 
 ui.window("Target", function()
   if not API.session.InGame() then return end
-  custom = UF.Get("Target")
+  custom = UF.HudConfig(opts)
+  config = custom or UF.Get("Target", true)
   opts.inputs = not custom or not custom.clickThrough
   if custom and not hud.Unlocked() then
     local shown = UF.Allowed(custom)

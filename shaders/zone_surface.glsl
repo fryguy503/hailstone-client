@@ -18,6 +18,24 @@ float timber_contrast(float sample_luma, float mean_luma) {
     return clamp(delta * 0.68f, -0.13f, 0.13f) * (1.0f - smoothstep(0.26f, 0.65f, abs(delta)));
 }
 
+// One transform per world lattice point. Quarter turns preserve integer
+// texture repeats where an EQG tile resets its detail coordinates.
+vec4 terrain_transform(ivec2 corner) {
+    uint h = uint(corner.x) * 73856093u ^ uint(corner.y) * 19349663u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    float sign_axis = (h & 1u) == 0u ? 1.0f : -1.0f;
+    vec2 axis = (h & 2u) == 0u ? vec2(sign_axis, 0.0f) : vec2(0.0f, sign_axis);
+    return vec4(axis, float((h >> 2) & 32767u) / 32768.0f, float(h >> 17) / 32768.0f);
+}
+
+vec2 terrain_turn(vec4 frame, vec2 p) {
+    return vec2(frame.x * p.x - frame.y * p.y, frame.y * p.x + frame.x * p.y);
+}
+
 // Transfer weight only where two layers already meet. Pure texels
 // remain pure and non-normalized author weights retain their total.
 float terrain_transfer(float a, float b, float noise) {

@@ -32,7 +32,8 @@ local DEFAULT_ON = {}
 for _, key in ipairs({
   "InventoryWindow", "AAWindow", "AbilityBookWnd", "SpellBookWnd", "MapViewWnd", "WorldContainer",
   "InspectWnd", "SkillsWindow", "TaskWnd", "GuildManagementWnd", "FriendsWindow", "BankWnd", "BigBankWnd",
-  "ScriptsWnd", "BoxLaunchWnd", "HelpWindow", "BookWindow", "NoteWindow", "TributeBenefitWnd", "TributeTrophyWnd",
+  "ScriptsWnd", "BoxLaunchWnd", "HelpWindow", "KeyDiagnosticsWindow", "ClickCastingWindow", "BookWindow", "NoteWindow",
+  "TributeBenefitWnd", "TributeTrophyWnd",
   "LeadershipWindow", "TitleWnd", "TrackingWnd", "MailWindow", "GroupSearchWnd", "BazaarSearchWnd",
   "BarterSearchWnd",
 }) do DEFAULT_ON[key] = true end

@@ -2,9 +2,11 @@
 // frame settings (window mode, resolution, vertical sync, frame caps, field of view, UI scale).
 
 #include "app/client_app_internal.h"
+#include "app/chat_speech_routing.h"
 #include "ui/text_floor.h"
 #include <algorithm>
 #include <limits>
+#include "app/camera_fade_options.h"
 #include "app/connection_settings.h"
 #include "app/fast_camp_option.h"
 #include "app/qol_policy.h"
@@ -19,6 +21,7 @@
 #include "audio/individual_sounds.h"
 #include "core/ascii_case.h"
 #include "core/path_utf8.h"
+#include "core/ui_revision.h"
 #include "core/extensions.h"
 #include "game/appearance.h"
 #include "mq/calc.h"
@@ -64,6 +67,7 @@ platform::DisplayMode parse_resolution(const std::string& s) {
 } // namespace
 
 std::optional<int> ClientApp::video_option(std::string_view name) const {
+    if (name.starts_with("streamer_")) return stream_options_.option(name);
     if (name == "window_mode") return static_cast<int>(window_.mode());
     if (name == "resolution") {
         // The display mode the window is at: the fullscreen mode (the desktop's when none is chosen, as borderless),
@@ -213,6 +217,8 @@ bool ClientApp::set_video_option(std::string_view name, int value) {
     } else if (name == "restart_renderer") {
         // The Options window's restart, after its warning: this client closes, another starts with the new renderer.
         if (value != 0) restart_client();
+    } else if (name.starts_with("streamer_")) {
+        if (!stream_options_.set(config_, name, value)) return true;
     } else if (name == "vsync") {
         int v = std::clamp(value, 0, 2);
         config_.set("display.vsync", kVsyncModes[v]);
@@ -257,7 +263,7 @@ int ClientApp::window_background_rate(bool settling) const {
     std::optional<int> set;
     // A launch's rows survive the last child exiting. box_launching follows queued and running children.
     if (login_view_.box_launching && !box_self_written_.empty() && !box_launcher_.empty())
-        set = box_launcher_.set().background_fps;
+        set = box_launcher_.set_of(box_launcher_.find_account(box_self_written_).value_or(0)).background_fps;
     return background_rate(background_fps_, background_override_, choice_.name() == "metal", opts_.box_child, set,
                            settling);
 }
@@ -291,6 +297,7 @@ void ClientApp::apply_hero_forge_filter() {
 }
 
 void ClientApp::apply_video_options() {
+    stream_options_ = StreamOptions::load(config_, choice_.name(), opts_.box_child);
     int mode = index_of(kWindowModes, 3, config_.get_string("display.window_mode", "windowed"), 0);
     // Screenshot runs stay in a window of the size asked for.
     if (mode != 0 && opts_.screenshot.empty())
@@ -468,6 +475,10 @@ void ClientApp::apply_font_size() {
 }
 
 void ClientApp::apply_accessibility() {
+    const auto& old = game::accessibility();
+    if (old.colour_vision != accessibility_.colour_vision || old.vision_chat != accessibility_.vision_chat ||
+        old.vision_symbols != accessibility_.vision_symbols)
+        core::ui_revision::bump(core::ui_revision::Source::Chat);
     game::set_accessibility(accessibility_);
     ui_.set_min_text_size(static_cast<float>(accessibility_.min_text_size));
 }
@@ -499,6 +510,50 @@ void ClientApp::apply_light_tweaks(const LightTweaks& v) {
     set_display_option("carried_light_stacking", v.carried_light_stacking);
     set_display_option("infravision_strength", v.infravision_strength);
     set_display_option("ultravision_strength", v.ultravision_strength);
+}
+
+GrassTweaks ClientApp::grass_tweaks() const {
+    const auto percent = [](float share) { return static_cast<int>(std::lround(share * 100.0f)); };
+    GrassTweaks now = grass_fine_; // the finer ones
+    now.density = grass_density_;
+    now.full_distance = grass_full_distance_;
+    now.slope_limit = grass_slope_limit_;
+    now.slope_thickness = percent(lawn_look_.thicken);
+    now.slope_fade = grass_slope_fade_;
+    now.lean = percent(lawn_look_.lean);
+    now.fill = percent(lawn_look_.fill);
+    now.fill_angle = grass_fill_angle_;
+    now.face = percent(lawn_look_.face);
+    now.moss_height = grass_moss_height_;
+    now.fade_amount = grass_fade_amount_;
+    now.fade_length = grass_fade_length_;
+    now.density_far = grass_density_far_;
+    now.far_start = grass_far_start_;
+    now.far_end = grass_far_end_;
+    now.length = grass_length_;
+    now.length_far = grass_length_far_;
+    return now;
+}
+
+void ClientApp::apply_grass_tweaks(const GrassTweaks& v) {
+    // As apply_light_tweaks: held to each slider's range and saved as it saves it.
+    for (const auto& field : kGrassTweakFields) set_display_option(field.option, v.*field.value);
+}
+
+void ClientApp::choose_grass_tweaks(int entry) {
+    const GrassTweaks now = grass_tweaks();
+    const bool custom = grass_tweak_preset(now) == kGrassTweakPresets.size();
+    if (entry >= 0 && static_cast<std::size_t>(entry) < kGrassTweakPresets.size()) {
+        if (custom) config_.set("display.grass_custom", grass_tweaks_text(now));
+        apply_grass_tweaks(kGrassTweakPresets[static_cast<std::size_t>(entry)].values);
+        if (entry == 0) follow_default_grass(config_); // not its numbers of today
+    } else if (!custom && entry >= 0) {
+        // None kept yet: the preset stays until a slider is moved.
+        if (const auto kept = parse_grass_tweaks(config_.get("display.grass_custom").value_or(""))) {
+            apply_grass_tweaks(*kept);
+            follow_default_grass(config_, true); // the sliders the player never moved
+        }
+    }
 }
 
 RestartLogin ClientApp::restart_login() const {
@@ -546,13 +601,23 @@ bool ClientApp::restart_client() {
 }
 
 std::vector<std::string> ClientApp::option_choices(std::string_view name) const {
+    if (name == "speech_voice") {
+        speech_output_.start();
+        return speech_output_.voices();
+    }
+    if (name.starts_with("speech_")) return chat_speech_.choices(name);
     std::vector<std::string> out;
+    if (name == "cursor_hotkey") return {game::cursor_hotkey_label(accessibility_.cursor_hotkey)};
     if (name == "box_attachable") return ui::box_attachable_names(box_launch_view_);
     if (name == "renderer")
         for (const auto& entry : choice_.menu()) out.emplace_back(entry.label);
     // Light Tweaks (app/light_tweaks.h): each preset, then Custom (the sliders matching none).
     if (name == "light_tweaks") {
         for (const auto& p : kLightTweakPresets) out.emplace_back(p.name);
+        out.emplace_back("Custom");
+    }
+    if (name == "grass_tweaks") {
+        for (const auto& p : kGrassTweakPresets) out.emplace_back(p.name);
         out.emplace_back("Custom");
     }
     // Hailstone: the colour-vision modes (game/accessibility.h), in the option's order.
@@ -628,6 +693,9 @@ int ClientApp::shared_cache_disk_mib() const {
 }
 
 std::optional<int> ClientApp::option_value(std::string_view o) const {
+    if (o == "speech_voice") return speech_output_.discovering() ? -2 : chat_speech_.voice_index(speech_output_.voices());
+    if (o.starts_with("speech_")) return chat_speech_.option(o);
+    if (o == "cursor_hotkey_capture") return cursor_hotkey_.capture_status();
     // Hailstone: the boxes this window can attach to now (their names the choices; set: attach to that one). A shown
     // box's group and raid windows are the box's, so they read and set it through the display's options.
     if (o == "box_attachable") {
@@ -640,6 +708,7 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (o == "login_character") return login_view_.show_character ? 1 : 0;
     if (auto blocked = app::qol_blocked_option(server_rules(), o)) return *blocked ? 1 : 0;
     if (app::qol_allowed(server_rules(), o) == false) return 0;
+    if (auto v = group_indicator_options_.option(o)) return v;
     if (auto value = game::startup_option(config_, o)) return value;
     if (o == "hide_swarm_pet_deaths")
         return conn_ ? std::optional<int>(conn_->chat_filters().mode(game::kFilterSwarmPetDeath) == 1) : std::nullopt;
@@ -655,6 +724,7 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     if (auto d = display_option(o)) return d;
     if (auto v = video_option(o)) return v;
     if (auto i = iso_option(o)) return i;
+    if (auto value = camera_fade_option(camera_fade_settings_, o)) return value;
     // Hailstone: the shared asset cache (app/shared_memory_options.h), hailstone.ini's, and what this run started with.
     if (auto v = app::shared_memory_option(config_, o)) return v;
     if (o == "shared_memory_now") return shared_cache_started_mib_ > 0 ? 1 : 0;
@@ -749,7 +819,7 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
         if (o == "qol_map_target_line") return mq::map_target_line_on(filters) ? 1 : 0;
         if (o == "qol_map_held") return mq::map_filters_held(filters) ? 1 : 0;
     }
-    // Hailstone: colour_vision, con_labels, min_text_size, screen_effects (game/accessibility.h).
+    // Hailstone's shared presentation settings (game/accessibility.h).
     if (auto v = game::accessibility_option(accessibility_, o)) return v;
     if (o == "plate_font_face") {
         if (plate_style_.face.empty()) return 0;
@@ -783,10 +853,12 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     // player to the target as the original does (net::GameConnection::set_face_on_attack).
     if (o == "face_on_attack") return config_.get_bool("combat.face_on_attack", true) ? 1 : 0;
     if (o == "red_con_attack_guard") return config_.get_bool("combat.red_con_attack_guard", false) ? 1 : 0;
+    if (o == "temporary_item_warning") return config_.get_bool("game.temporary_item_warning", true) ? 1 : 0;
     // Hailstone: a camp logs out at once unless the server blocks it (app/fast_camp_option.h), off by default.
     if (auto v = app::fast_camp_option(config_, conn_.get(), o)) return v;
     if (o == "clip_plane") return opts_.clip_plane;
     if (o == "max_camera_distance") return static_cast<int>(std::lround(max_camera_distance_));
+    if (o == "shoulder_offset") return shoulder_offset_;
     if (o == "mouse_invert_y") return mouse_invert_y_ ? 1 : 0;
     if (o == "mouse_wheel_zoom") return mouse_wheel_zoom_ ? 1 : 0;
     if (o == "mouse_sensitivity") return mouse_sensitivity_;
@@ -839,7 +911,30 @@ std::optional<int> ClientApp::option_value(std::string_view o) const {
     return std::nullopt;
 }
 
+void ClientApp::save_chat_speech() {
+    chat_speech_.store(config_);
+    save_config_soon();
+}
+
+void ClientApp::speak_chat(std::string text) {
+    const int voice = chat_speech_.voice_index(speech_output_.voices());
+    speech_output_.speak(std::move(text), voice, chat_speech_.speed, chat_speech_.volume);
+}
+
 void ClientApp::set_option_value(std::string_view o, int v) {
+    if (o.starts_with("speech_")) {
+        if (o == "speech_test" || o == "speech_stop") {
+            speech_output_.stop();
+            if (o == "speech_test" && v) speak_chat("Chat text-to-speech is ready.");
+            return;
+        }
+        if (set_chat_speech_option(chat_speech_, speech_output_, o, v)) save_chat_speech();
+        return;
+    }
+    if (o == "cursor_hotkey_capture") {
+        cursor_hotkey_.request_capture(accessibility_.find_cursor ? v : 0);
+        return;
+    }
     if (o == "box_attachable") {
         // Attach to launch row v, when it can be attached to now (checked again here: a box's list may be a little
         // late), as the Box Set window's Attach: run at the next update_box_launch, never inside the call that asked.
@@ -860,6 +955,10 @@ void ClientApp::set_option_value(std::string_view o, int v) {
     }
     // A QoL option the server turns off keeps the player's choice for other servers; *_blocked cannot be set.
     if (app::qol_blocked_option(server_rules(), o) || app::qol_allowed(server_rules(), o) == false) return;
+    if (group_indicator_options_.set(config_, o, v)) {
+        save_config_soon();
+        return;
+    }
     if (game::set_startup_option(config_, o, v)) {
         save_config_soon();
         return;
@@ -883,6 +982,10 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         return;
     }
     if (set_display_option(o, v) || set_video_option(o, v) || set_iso_option(o, v)) return;
+    if (set_camera_fade_option(camera_fade_settings_, config_, o, v)) {
+        save_config_soon();
+        return;
+    }
     if (app::set_shared_memory_option(config_, o, v)) { // at the next start
         save_config_soon();
         return;
@@ -960,6 +1063,11 @@ void ClientApp::set_option_value(std::string_view o, int v) {
     }
     if (o == "red_con_attack_guard") {
         config_.set_bool("combat.red_con_attack_guard", v != 0);
+        save_config_soon();
+        return;
+    }
+    if (o == "temporary_item_warning") {
+        config_.set_bool("game.temporary_item_warning", v != 0);
         save_config_soon();
         return;
     }
@@ -1043,6 +1151,7 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         return;
     }
     if (game::set_accessibility_option(accessibility_, o, v)) {
+        if (!accessibility_.find_cursor || o == "cursor_hotkey") cursor_hotkey_.request_capture(0);
         game::store_accessibility(accessibility_, config_);
         save_config_soon();
         apply_accessibility();
@@ -1217,8 +1326,14 @@ void ClientApp::set_option_value(std::string_view o, int v) {
         // Hailstone: how far the mouse wheel zooms out; a camera already farther comes in to it.
         int units = std::clamp(v, kMinCameraZoomSetting, kMaxCameraZoomSetting);
         max_camera_distance_ = static_cast<float>(units);
-        camera_distance_ = std::min(camera_distance_, max_camera_distance_);
+        camera_selection_.set_zoom(std::min(camera_distance_, max_camera_distance_));
         config_.set_int("display.max_camera_distance", units);
+        save_config_soon();
+        return;
+    }
+    if (o == "shoulder_offset") {
+        apply_shoulder_offset(v);
+        config_.set_int("display.shoulder_offset", shoulder_offset_);
         save_config_soon();
         return;
     }
@@ -1260,6 +1375,11 @@ void ClientApp::detect_graphics_at_first_start() {
     config_.save(config_path_);
 }
 
+void ClientApp::apply_shoulder_offset(int value) {
+    shoulder_offset_ = std::clamp(value, 0, game::kMaxShoulderOffset);
+    if (shoulder_offset_ == 0 && game::is_shoulder_camera(camera_type_)) set_view(true);
+}
+
 void ClientApp::apply_settings() {
     find_trail_style_ = game::normalize_find_trail_style(config_.get_int("display.find_trail_style", 0));
     // display.lighting = modern (docs/graphics.md) | smooth (the classic, per pixel) | classic (the original's look);
@@ -1289,6 +1409,7 @@ void ClientApp::apply_settings() {
     head_tracking_ = config_.get_bool("display.head_tracking", true);
     npc_looks_ = config_.get_bool("display.npc_looks", true);
     target_plate_through_walls_ = config_.get_bool("display.target_plate_through_walls", false);
+    group_indicator_options_ = GroupIndicatorOptions::load(config_);
     own_name_ = config_.get_bool("display.own_name", true);
     player_menu_ = config_.get_bool("mouse.player_menu", true);
     right_click_consider_ = config_.get_bool("mouse.right_click_consider", true);
@@ -1298,9 +1419,42 @@ void ClientApp::apply_settings() {
     if (show_names_ < 0 || show_names_ > 6) show_names_ = 4;
     spell_effects_ = config_.get_bool("display.spell_effects", true);
     grass_ = config_.get_bool("display.grass", true);
+    night_life_amount_ = std::clamp(config_.get_int("display.night_life", 100), 0, render::kMaxNightLife);
     flora_reach_ = std::clamp(static_cast<float>(config_.get_int("display.flora_distance", static_cast<int>(render::kFloraReach))),
                               render::kFloraReach, render::kMaxFloraReach);
-    grass_density_ = render::grass_density_percent(config_.get_int("display.grass_density", 100));
+    // What is not saved is the Default preset's (app/grass_tweaks.h), but for a Low or Medium computer's own.
+    const bool had_grass_end = config_.get("display.grass_far_end").has_value();
+    render::complete_tier_grass(config_);
+    // Only in a character's file: hailstone.ini's mark would be copied into the files of characters not yet looked at.
+    if (!config_.character_path().empty()) keep_grass_reach(config_, had_grass_end);
+    constexpr GrassTweaks grass;
+    grass_density_ = render::grass_density_percent(config_.get_int("display.grass_density", grass.density));
+    grass_density_far_ = render::grass_far_density_percent(config_.get_int("display.grass_density_far", grass.density_far));
+    lawn_look_ = {.lean = static_cast<float>(grass.lean) / 100.0f,
+                  .thicken = static_cast<float>(grass.slope_thickness) / 100.0f,
+                  .face = static_cast<float>(grass.face) / 100.0f,
+                  .fill = static_cast<float>(grass.fill) / 100.0f};
+    for (const auto name : render::kLawnLookOptions) {
+        const auto o = render::lawn_look_option(name, lawn_look_);
+        const int percent = config_.get_int("display." + std::string(name), static_cast<int>(std::lround(*o.share * 100.0f)));
+        *o.share = std::clamp(static_cast<float>(percent) / 100.0f, o.least, o.most);
+    }
+    grass_slope_limit_ = assets::flora_slope_limit(config_.get_int("display.grass_slope_limit", grass.slope_limit));
+    grass_fade_amount_ = render::grass_fade_percent(config_.get_int("display.grass_fade_amount", grass.fade_amount));
+    grass_fade_length_ = render::grass_fade_percent(config_.get_int("display.grass_fade_length", grass.fade_length));
+    grass_slope_fade_ = render::slope_fade_distance(config_.get_int("display.grass_slope_fade", grass.slope_fade));
+    grass_moss_height_ = render::moss_grass_height(config_.get_int("display.grass_moss_height", grass.moss_height));
+    grass_length_ = render::grass_length_percent(config_.get_int("display.grass_length", grass.length));
+    grass_length_far_ = render::grass_length_percent(config_.get_int("display.grass_length_far", grass.length_far));
+    grass_fill_angle_ = render::fill_start_angle(config_.get_int("display.grass_fill_angle", grass.fill_angle));
+    grass_full_distance_ = render::grass_full_distance(config_.get_int("display.grass_full_distance", grass.full_distance));
+    grass_far_start_ = render::grass_far_start(config_.get_int("display.grass_far_start", grass.far_start));
+    grass_far_end_ = render::grass_far_end(config_.get_int("display.grass_far_end", grass.far_end));
+    for (const auto& field : kGrassFineFields)
+        grass_fine_.*field.value =
+            std::clamp(config_.get_int("display." + std::string(field.option), grass.*field.value), field.least, field.most);
+    // Saved as numbers and all of them Default's: on Default, so the next one is followed too.
+    if (any_grass_saved(config_) && grass_tweaks() == grass) follow_default_grass(config_);
     horizon_hills_ = config_.get_bool("display.horizon_hills", true);
     relief_ = config_.get_bool("display.relief", true);
     volumetric_clouds_ = config_.get_bool("display.volumetric_clouds", true);
@@ -1349,13 +1503,18 @@ void ClientApp::apply_settings() {
     apply_plate_font();
     accessibility_ = game::load_accessibility(config_);
     apply_accessibility();
+    speech_output_.stop();
+    chat_speech_.load(config_);
+    if (chat_speech_.enabled) speech_output_.start();
     actor_clip_plane_ = std::max(config_.get_int("display.actor_clip_plane", game::kDefaultActorClipPlane), 0);
     mouse_invert_y_ = config_.get_bool("mouse.invert_y", false);
     mouse_wheel_zoom_ = config_.get_bool("mouse.wheel_zoom", true);
     max_camera_distance_ = static_cast<float>(
         std::clamp(config_.get_int("display.max_camera_distance", static_cast<int>(kMaxCameraDistance)),
                    kMinCameraZoomSetting, kMaxCameraZoomSetting));
-    camera_distance_ = std::min(camera_distance_, max_camera_distance_);
+    camera_selection_.set_zoom(std::min(camera_distance_, max_camera_distance_));
+    apply_shoulder_offset(config_.get_int("display.shoulder_offset", game::kDefaultShoulderOffset));
+    camera_fade_settings_ = load_camera_fade_settings(config_);
     load_iso_settings(); // the isometric camera's (game/iso_camera.h; /camera, Options)
     mouse_sensitivity_ = std::clamp(config_.get_int("mouse.sensitivity", 10), 0, 20);
     {
@@ -1383,6 +1542,7 @@ void ClientApp::apply_connection_settings() {
 void ClientApp::use_character_settings(const std::filesystem::path& character_dir) {
     std::filesystem::path file = character_dir.empty() ? std::filesystem::path() : CharacterFiles{character_dir}.settings();
     if (file == config_.character_path()) return;
+    ui_host_.group_indicator_pins.clear();
     flush_config(); // the Options window's last change belongs to the settings being left
     // A box window's size and place are its character's (set_display_per_character): kept for the character it leaves,
     // as a quit keeps them, before it goes.

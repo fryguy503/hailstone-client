@@ -195,7 +195,7 @@ CharacterModel build_model(const MeshFile& mesh, std::string_view code,
 
 class EqgCharacterStore {
 public:
-    explicit EqgCharacterStore(GameDir game);
+    explicit EqgCharacterStore(GameDir game, bool native_world = false);
 
     // With the libraries' mutex held. Keep the last zone's sources and any still in use.
     void next_zone();
@@ -258,6 +258,9 @@ private:
     std::vector<std::pair<std::string, Source>> animation_sources(const std::string& code); // clip name, source
 
     GameDir game_;
+    bool native_world_;
+    // A native actor and its embedded PNG have the same lifetime as its model cache entry.
+    std::unordered_map<std::string, std::vector<std::byte>> atlases_;
     std::unordered_map<std::string, Source> meshes_;                   // "HNM" -> hnm.eqg / hnm.mds
     std::unordered_map<std::string, std::vector<std::pair<std::string, Source>>> animations_; // "DKM" -> ...
     std::unordered_map<std::string, std::shared_ptr<const PfsArchive>> archives_;

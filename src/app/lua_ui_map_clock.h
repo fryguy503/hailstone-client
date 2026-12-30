@@ -5,7 +5,7 @@
 
 namespace hailstone::app {
 
-// The clock the maps pace their looks at the spawns by (lua_ui_map.cpp kMapLook). A test's scope puts its own in
+// The clock for map spawn updates and breadcrumb ages. A test's scope puts its own in
 // place: `now` is what the test sets, and each read moves it on by `step` (0: it stands still).
 class ScopedMapClockForTest {
 public:

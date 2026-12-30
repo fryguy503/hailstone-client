@@ -108,7 +108,21 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
             // the opaque characters (below).
             update_flora_cover();
             portable_flora_->set_reach(flora_reach_);
-            portable_flora_->set_density(static_cast<float>(grass_density_) / 100.0f);
+            portable_flora_->set_density({static_cast<float>(grass_density_) / 100.0f, static_cast<float>(grass_density_far_) / 100.0f});
+            portable_flora_->set_lawn_look(lawn_look_);
+            portable_flora_->set_moss_height(static_cast<float>(grass_moss_height_) / 100.0f);
+            portable_flora_->set_length(static_cast<float>(grass_length_) / 100.0f, static_cast<float>(grass_length_far_) / 100.0f);
+            portable_flora_->set_slope_fade(static_cast<float>(grass_slope_fade_));
+            portable_flora_->set_fade(grass_fade());
+            portable_flora_->set_hide_covered(true);
+            portable_flora_->set_counting(perf_ui_.open());
+            portable_flora_->set_loading(zone_settling());
+            portable_flora_->set_full_distance(static_cast<float>(grass_full_distance_));
+            portable_flora_->set_far_start(static_cast<float>(grass_far_start_));
+            portable_flora_->set_far_end(static_cast<float>(grass_far_end_));
+            portable_flora_->set_tuning(lawn_tuning(grass_fine_));
+            portable_flora_->set_player(in_game ? std::optional(feet_) : std::nullopt);
+            portable_flora_->set_zoom(flora_zoom(in_game, dt), render::lawn_fill_view(-camera_.pitch, grass_fill_angle_));
             portable_flora_->set_distant(distant);
         }
         // With a module that draws them (rhi::Objects, finished below) the objects add no draws here.
@@ -128,6 +142,7 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
             portable_actors_->set_camera_view(camera_.view());
             update_head_look(in_game && !pre_game, dt);
             portable_actors_->set_head_look(head_look_targets(in_game && !pre_game));
+            portable_actors_->set_camera_fade(update_camera_fade(in_game && !pre_game, dt));
             // As Vulkan's ActorRenderer: those within the shadow clip cast, and are posed for the sun out of view.
             const bool sun = input.modern && display_.scene_options().shadow_size > 0;
             portable_actors_->set_shadow_reach(camera_.position, game::shadow_clip_distance(shadow_clip_plane_), sun);
@@ -155,6 +170,8 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
         update_scene_particles(dt, in_game, pre_game, camera_.position);
         lap.mark("attached particles step", "particles");
         if (zone_particles_) zone_particles_->append(draws, vp, camera_.view(), input.modern, &particle_frame_);
+        update_night_life(in_game && input.modern, input.outdoor, sky_hour, seconds);
+        if (night_life_) night_life_->append(draws, vp, camera_.view(), &particle_frame_);
         if (in_game && switch_particles_)
             switch_particles_->append(draws, vp, camera_.view(), input.modern, &particle_frame_);
         if (input.modern && portable_fire_) {
@@ -207,6 +224,7 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
                 draw_nameplates({}, view_proj, view_proj, size, far_plane, dt, seconds);
                 lap.mark("nameplates", "text overlay");
                 if (!chat_bubbles_.empty()) draw_chat_bubbles(view_proj, input.now);
+                draw_group_indicators(view_proj);
                 draw_text_overlay();
                 draw_resume_banner();
             }
@@ -295,7 +313,8 @@ void ClientApp::draw_portable(const SceneFrame& input, render::FrameTarget& targ
             portable_effects_.set_land(land);
             passes = portable_effects_.compose(draws, *portable_zone_, instances, camera_, projection, width, height, seconds,
                                                display_.scene_options(), lighting, grade, sky, weather_look_.storm,
-                                               atmosphere, actors || zone_runs || object_parts);
+                                               atmosphere, actors || zone_runs || object_parts,
+                                               actors ? portable_actors_->faded_casters() : std::span<const render::rhi::Draw>{});
             portable_effects_.set_let_go(module_let_go_); // the run loop's (render/sun_shadow_need.h)
             lap.mark("lighting and effects");
         }

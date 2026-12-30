@@ -196,11 +196,14 @@ number is a name.
 | `/filter` | Chat filters. |
 | `/filter name [on\|off\|add <text>\|remove <text>\|remove all]` | MacroQuest's text filters: a game chat line that starts with a text (case ignored), or contains one that starts with `*` (the rest, case kept: `*beams a smile at`), is hidden from the chat windows. A `*` alone is refused, since it would hide every line (MacroQuest takes it). With nothing after `name`, the list. Plugins, scripts and the chat log still get the line, and lines plugins and scripts write are never hidden. The texts are shared by every character (`chatfilter.*` in hailstone.ini) and are also under **Chat Window Manager → Chat-wide settings** in Modern. Gamepad presents the list under **Options → Interface**. MacroQuest's other `/filter` words (`skills`, `target`, `money` ...) are not here. |
 | `/hotbutton <name> [colour] <text>` | Make a hot button from a line and put it on the cursor. |
+| `/keydiagnostics` | Show or hide [Keybinding Diagnostics](#keys) for this character. |
+| `/clickcast` | Show or hide [Click Casting](mechanics.md#click-casting) for this character, also available under **EQ → Character**. |
 | `/loadskin <name> [keep]` | Load a UI skin. |
 | `/copylayout` | Open Copy Layout. Select another character's layout and choose any additional settings to copy, including keyboard bindings and saved nameplates. |
 | `/copylayout <mode> [source]` | Copy the window layout for a mode such as `Windowed` or `1920x1080`. Use a character name or a bare file name beside the current layout file. |
 | `/copylayout <mode> <character> nameplates` | Copy the selected character's window layout and saved custom nameplates, including their named nameplate profiles. If the name matches more than one character, use the Copy Layout window to select the source's world. |
 | `/layoutprofiles` | Open Layout Profiles to save a named setup, preview its saved window size and contents, apply it to the active character, or undo the last apply. |
+| `/settingsprofiles` | Open [Settings Profiles](layout.md#settings-profiles) to compare, save, copy, share or import selected character settings and manage local triggers. |
 | `/import` | Import a character's INI settings and legacy client preferences from the configured game data folder. Choose **Import all** or **Preview import** to exclude individual settings. Replacements require explicit confirmation. |
 | `/fontface <name>` | The UI font: a family of the system's font folders or of Hailstone's own `fonts/` (Roboto). |
 | `/viewport reset`, `/viewport <x> <y> <w> <h> [scale]` | The 3D view's area on screen. |
@@ -361,6 +364,23 @@ middle mouse button and up to five side buttons bind like keys (MOUS MID, MOUS A
 one command is shown in red there and runs each of them. Bindings are saved in `hailstone.ini`, for every
 character.
 
+Choose **Diagnostics** beside **Default Keys** in **Options → Controls** to review conflicting shortcuts
+and broken hotbuttons. The number on the button counts the current findings. You can also use
+**EQ → Help → Keybinding Diagnostics** (**All Windows → Help** on Gamepad) or type `/keydiagnostics`.
+**Game Help** in the same submenu opens the help pages.
+
+Select a conflict to choose which action keeps the shortcut, or **Keep both** if you use it intentionally.
+To remap an action, click its **Primary** or **Alternate** key and press a new shortcut. **Escape** cancels
+the assignment. Right-click a key to clear it. On Gamepad, focus the key and use **A** to assign or **X** to clear.
+If the new shortcut is in use, review the affected actions. **Move here** removes it from those actions,
+**Keep both** shares it, and **Cancel** leaves each assignment alone. Other shortcuts stay in place.
+Capturing a new shortcut needs a keyboard on the character's local client.
+The scanner excludes chat-only reply cycling, so the default Tab shortcut for targeting works without a warning.
+You can leave either or both key slots empty, even for an action with a default shortcut.
+Broken links show the bar, page and button. Choose a replacement or clear just that button.
+**Apply changes** saves the reviewed choices. **Revert** or closing the window drops the draft.
+You can keep an intentional setup for this session and use **Rescan** to review it again.
+
 The defaults below are the original's. Movement uses WASD unless `UseWASDDefault=0` is set in `hailstone.ini`; then
 the number pad moves you and **D** ducks.
 
@@ -448,7 +468,10 @@ stays refused as in RoF2. Off, every hot button is refused in both cases as in R
 | View distance nearer / farther | Shift+- / Shift+= | |
 | Screenshot | Num - | |
 
-Each camera (first person, overhead, chase, user 1, user 2, tether) also has a key to bind.
+From first person or the centered view behind you, press **F9** once for the right shoulder and again for
+the left. The next press goes to overhead. **Options > Controls > View > Shoulder Offset** adjusts both sides.
+At 0% the cycle skips both shoulders. The six original views (first person, overhead, chase, user 1, user 2
+and tether) also have individual keys to bind.
 
 ### Windows and actions
 

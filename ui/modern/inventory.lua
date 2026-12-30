@@ -1,4 +1,4 @@
--- Inventory: replaces the game's InventoryWindow. The worn slots as a grid with the weapons apart, the character's
+-- Inventory: replaces the game's InventoryWindow. The worn slots around a paper-doll drop area, the character's
 -- numbers beside them (the game's own labels by EQType, in the colours the game gives them), the ten carried slots,
 -- coins, and the game's buttons, with Advanced Inventory (Hailstone: inventorymanager.lua, where the search of
 -- everything you have, Stack / Sort and the item marks are). The Stats page has every number the game gives (each attribute and resist as
@@ -11,6 +11,8 @@ local items = dofile("lib/items.lua")
 local tools = dofile("lib/itemtools.lua")
 local band = dofile("lib/bandolier.lua")
 local icons = dofile("lib/menuicons.lua")
+local social = dofile("lib/social.lua")
+local dollart = dofile("lib/dollart.lua")
 local T = hud.T
 local C = T.color
 local WINDOW = "InventoryWindow"
@@ -24,33 +26,58 @@ local function drawSlot(slot, x, y, size, scale, placeholder)
   end
 end
 
--- Worn slots (hs.Item numbers), as rows of the grid.
-local WORN = {
-  { 1, 2, 3, 4, 5 },        -- ear, head, face, ear, neck
-  { 6, 7, 8, 17, 20 },      -- shoulders, arms, back, chest, waist
-  { 9, 10, 12, 15, 16 },    -- wrists, hands, fingers
-  { 18, 19, 0, 21, 22 },    -- legs, feet, charm, power source, ammo
+-- Equipment surrounds the paper doll, with weapons and ammo along the bottom.
+local DOLL_ROWS = {
+  {  1,     2,     3,  4 },
+  { 17, false, false,  5 },
+  {  7, false, false,  8 },
+  { 20, false, false,  6 },
+  {  9, false, false, 10 },
+  { 18,    12,     0, 19 },
+  { false, 15,    16, 21 },
+  { 13,    14,    11, 22 },
 }
-local WEAPONS = { 13, 14, 11 } -- primary, secondary, range
 local SHORT = { -- names to show in an empty slot (hs.SlotName's are long)
-  [0] = "Charm", [1] = "Ear", [2] = "Head", [3] = "Face", [4] = "Ear", [5] = "Neck", [6] = "Shoulder", [7] = "Arms",
-  [8] = "Back", [9] = "Wrist", [10] = "Wrist", [11] = "Range", [12] = "Hands", [13] = "Primary", [14] = "Offhand",
+  [0] = "Charm", [1] = "Ear", [2] = "Head", [3] = "Face", [4] = "Ear", [5] = "Neck", [6] = "Shldr", [7] = "Arms",
+  [8] = "Back", [9] = "Wrist", [10] = "Wrist", [11] = "Range", [12] = "Hands", [13] = "Main", [14] = "Off",
   [15] = "Ring", [16] = "Ring", [17] = "Chest", [18] = "Legs", [19] = "Feet", [20] = "Waist", [21] = "Power",
   [22] = "Ammo",
 }
 local GENERAL_FIRST = 23
 
-local SLOT, GAP = 46, 6
-local LEFT_W = 5 * SLOT + 4 * GAP
+local SLOT_DEFAULT, SLOT_MIN, DOLL_MAX_SLOT = 36, 32, 64
+local LEFT_W = 5 * 46 + 4 * 6
 local STATS_W = 260
-local W = LEFT_W + 18 + STATS_W
+local BASE_W = LEFT_W + 18 + STATS_W
 local HEADER_H, TABS_H = 46, 28
-local BODY_H = 4 * (SLOT + GAP) + 10 + SLOT + 14
+local SLOT, DOLL_SLOT, DOLL_GAP = SLOT_DEFAULT, SLOT_DEFAULT, 4
+local W = BASE_W
+local BODY_H = (#DOLL_ROWS * (DOLL_SLOT + DOLL_GAP) - DOLL_GAP) + 14
 local FOOT_H = SLOT + 12 + 34 + 2 * 32 + 2
 local H = HEADER_H + TABS_H + BODY_H + FOOT_H
 -- The window is resizable, no smaller than W x its height (OPTS.size): the pages get the width and the extra height
 -- (bodyW, bodyH: design pixels, set each frame by body).
 local bodyW, bodyH = W, BODY_H
+local appliedSlotSize = SLOT_DEFAULT
+
+local function applySlotSize()
+  local v = tonumber(ui.GetSetting("inventory.slot_size"))
+  if not v then v = SLOT_DEFAULT else
+    v = math.floor(v + 0.5)
+    if v < SLOT_MIN then v = SLOT_MIN elseif v > DOLL_MAX_SLOT then v = DOLL_MAX_SLOT end
+  end
+  if v == appliedSlotSize then return end
+  appliedSlotSize = v
+  SLOT, DOLL_SLOT = v, v
+  DOLL_GAP = v <= 32 and 3 or v <= 42 and 4 or 5
+  local dollW = #DOLL_ROWS[1] * (DOLL_SLOT + DOLL_GAP) - DOLL_GAP
+  local dollH = #DOLL_ROWS * (DOLL_SLOT + DOLL_GAP) - DOLL_GAP
+  local leftW = math.max(LEFT_W, dollW + 8)
+  W = math.max(BASE_W, leftW + 18 + STATS_W, 10 * SLOT + 9 * 4)
+  BODY_H = dollH + 14
+  FOOT_H = SLOT + 12 + 34 + 2 * 32 + 2
+  H = HEADER_H + TABS_H + BODY_H + FOOT_H
+end
 
 local page = "character" -- character, stats, bandolier, currency
 local FACE_PICK = { tooltip = "Change Appearance" }
@@ -61,6 +88,24 @@ local GAME_PAGE = { character = 0, stats = 1, bandolier = 0, currency = 4 }
 local showMissing = false
 
 local function label(t) local text, r, g, b = API.character.Label(t) return text or "", r and { r, g, b, 1 } or nil end
+
+-- The paper doll's art (lib/dollart.lua): the packaged pictures, read by their content names. The class is the
+-- character's class label looked up among the sixteen (lib/social.lua), asked again only when that label changes.
+local HAS_DOLL_ART = API.Supports and API.Supports("assets", "InterfaceImageByHash") == true
+local dollLabel, dollClass = nil, nil
+local function classId()
+  local text = API.character.Label(3)
+  if text ~= dollLabel then
+    local first = text and (text .. "\n"):match("^%s*(.-)%s*\n") or ""
+    local entry = first ~= "" and social.Class(first) or nil
+    dollLabel, dollClass = text, entry and entry.bit + 1 or nil
+  end
+  return dollClass
+end
+local function art(name)
+  if not HAS_DOLL_ART then return nil end
+  return API.assets.InterfaceImageByHash(name)
+end
 
 -- A label type the stock client has none of (hs.Label gives "Unknown\tLabel<n>" for it) is filled in only by a
 -- server's own client (the NMS plugin's mitigation 6668 and avoidance 6667), so its row is drawn only when that
@@ -90,37 +135,52 @@ local function pool(x, y, w, s, name, cur, max, color)
   return th + 12 * s
 end
 
-local function characterPage(x, y, s)
-  local sz, gap = SLOT * s, GAP * s
-  -- the doll: the worn grid and the weapons stand for the game's paper doll (IW_CharacterView). An item or coin held
-  -- on the cursor and dropped between the slots goes to the window (CInventoryWnd::HandleLButtonUp: the item is
-  -- equipped or put away, eqstr 5290 when it stays; coin goes back to the purse). The slots, drawn after it, keep
-  -- their own drops.
+local function characterPage(x, y, s, w, h)
+  -- Scale paper-doll slots cleanly with resized window height/width while keeping STATS_W for the right pane.
+  local gap = DOLL_GAP * s
+  local maxLeftW = math.max(LEFT_W * s, math.min(w * 0.46, w - (STATS_W + 18) * s))
+  local fitH = (h - 10 * s - (#DOLL_ROWS - 1) * gap) / #DOLL_ROWS
+  local fitW = (maxLeftW - 8 * s - (#DOLL_ROWS[1] - 1) * gap) / #DOLL_ROWS[1]
+  local slotSz = math.max(DOLL_SLOT * s, math.min(fitH, fitW, DOLL_MAX_SLOT * s))
+  local step = slotSz + gap
+  local dollW = #DOLL_ROWS[1] * step - gap
+  local dollH = #DOLL_ROWS * step - gap
+  local leftW = math.max(LEFT_W * s, dollW + 8 * s)
+  local dollX = x + (leftW - dollW) / 2
+  -- Hailstone's own art behind the slots: the plate over the whole grid and the class banner in the middle of it
+  -- (the middle two columns of rows 2 to 5).
+  local id = classId()
+  local plate, pw, ph = art(dollart.PLATE)
+  local emblem, ew, eh
+  if id then emblem, ew, eh = art(dollart.EMBLEMS[id]) end
+  if plate or emblem then
+    dollart.Draw(dollX, y, dollW, dollH, dollX + step, y + step, dollX + 3 * step - gap, y + 5 * step - gap, s,
+      (ui.Clock or ui.GetTime)(), T.ClassColor(id), plate, pw, ph, emblem, ew, eh)
+  end
+  -- A drop between slots goes through IW_CharacterView, which equips or stows a held item
+  -- or returns a held coin to the purse. Slots drawn after the drop area keep their own drops.
   if API.inventory.Item(API.inventory.CursorSlot) or API.cursor.Coin() then
-    local dx1, dy1 = x + LEFT_W * s, y + 4 * (sz + gap) + 10 * s + sz
-    if T.Hit("##doll", x - 4 * s, y - 4 * s, dx1 + 4 * s, dy1 + 4 * s) then
+    local x0, y0 = dollX - 2 * s, y - 2 * s
+    local x1, y1 = dollX + dollW + 2 * s, y + dollH + 2 * s
+    if T.Hit("##doll", x0, y0, x1, y1) then
       API.windows.ClickChild(WINDOW, "IW_CharacterView", "left")
     end
     if ui.IsItemHovered() then
-      ui.DrawRect(x - 4 * s, y - 4 * s, dx1 + 4 * s, dy1 + 4 * s, C.accent[1], C.accent[2], C.accent[3], 0.6, 6 * s, 1.5 * s)
+      ui.DrawRect(x0, y0, x1, y1, C.accent[1], C.accent[2], C.accent[3], 0.6, 6 * s, 1.5 * s)
     end
   end
-  -- worn grid
-  for r, row in ipairs(WORN) do
+  for r, row in ipairs(DOLL_ROWS) do
     for c, slot in ipairs(row) do
-      drawSlot(slot, x + (c - 1) * (sz + gap), y + (r - 1) * (sz + gap), sz, s, SHORT[slot])
+      if slot then
+        drawSlot(slot, dollX + (c - 1) * step, y + (r - 1) * step, slotSz, s, SHORT[slot])
+      end
     end
   end
-  -- weapons, centred under the grid
-  local wy = y + 4 * (sz + gap) + 10 * s
-  local wx = x + (LEFT_W * s - (3 * sz + 2 * gap)) / 2
-  ui.DrawLine(x, wy - 6 * s, x + LEFT_W * s, wy - 6 * s, C.ink[1], C.ink[2], C.ink[3], 0.06, 1)
-  for k, slot in ipairs(WEAPONS) do drawSlot(slot, wx + (k - 1) * (sz + gap), wy, sz, s, SHORT[slot]) end
 
   -- the numbers
-  local sx = x + (LEFT_W + 18) * s
-  local sw = (bodyW - LEFT_W - 18) * s
-  ui.DrawRectFilled(sx - 9 * s, y - 2 * s, sx - 8 * s, y + bodyH * s - 14 * s, C.ink[1], C.ink[2], C.ink[3], 0.06)
+  local sx = x + leftW + 18 * s
+  local sw = math.max(STATS_W * s, w - leftW - 18 * s)
+  ui.DrawRectFilled(sx - 9 * s, y - 2 * s, sx - 8 * s, y + h - 6 * s, C.ink[1], C.ink[2], C.ink[3], 0.06)
   local yy = y
   yy = yy + pool(sx, yy, sw, s, "Health", 17, 18, C.hp)
   local _, _, manaRaw = API.character.Gauge(2)
@@ -540,13 +600,13 @@ local function body(x, y, w, h, s)
   if API.windows.TabPage(WINDOW, "IW_Subwindows") ~= gamePage then API.windows.SetTabPage(WINDOW, "IW_Subwindows", gamePage) end
   local by = ty + TABS_H * s + 4 * s
   tools.ModeBanner("##inv", math.max(tx, x + 260 * s), x + w, ty, s) -- after the tabs
+  local fy = y + (HEADER_H + TABS_H + bodyH) * s
   if page == "stats" then statsPage(x, by, s)
   elseif page == "bandolier" then bandolierPage(x, by, s)
   elseif page == "currency" then currencyPage(x, by, s)
-  else characterPage(x, by, s) end
+  else characterPage(x, by, s, w, fy - 8 * s - by) end
 
   -- the carried slots
-  local fy = y + (HEADER_H + TABS_H + bodyH) * s
   ui.DrawLine(x, fy - 8 * s, x + w, fy - 8 * s, C.ink[1], C.ink[2], C.ink[3], 0.06, 1)
   local sz = SLOT * s
   -- the spacing they have at the window's own width, from the left: a wider window does not spread them
@@ -638,6 +698,7 @@ end
 
 ui.window("Inventory", function()
   if not API.session.InGame() then return end
+  applySlotSize()
   OPTS.resizable[1], OPTS.resizable[2] = OPTS.size()
   hud.Dialog(WINDOW, "Inventory", OPTS, body)
 end)

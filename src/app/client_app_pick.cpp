@@ -81,7 +81,7 @@ std::optional<float> ClientApp::nameplate_pixel_depth(glm::vec2 at) const {
     return nameplate_scene_depth(ray, scene, plate_forward_);
 }
 
-std::optional<std::uint32_t> ClientApp::nameplate_at(glm::vec2 at) const {
+std::optional<std::uint32_t> ClientApp::nameplate_at(glm::vec2 at, bool for_ping) const {
     if (plate_input_blocked() || !pick_camera_valid_ || !view_area_.contains(at.x, at.y) ||
         plate_hit_connection_ != conn_.get() || plate_hit_zone_ != conn_->zone_id() ||
         plate_hit_serial_ != conn_->world().spawn_set_serial || Clock::now() - plate_hit_time_ > std::chrono::milliseconds(250) ||
@@ -94,13 +94,14 @@ std::optional<std::uint32_t> ClientApp::nameplate_at(glm::vec2 at) const {
         const auto spawn = conn_->world().spawns.find(hit.id);
         if (spawn == conn_->world().spawns.end() || !nameplate_spawn_clickable(spawn->second) || !game::is_targetable(spawn->second) || !spawn->second.show_name ||
             conn_->spawn_invisible(spawn->second, see_invisible)) return false;
-        if (!automation_ || !automation_->nameplates().owner_valid(hit.owner) || hit.incarnation != spawn->second.incarnation) return false;
+        if (hit.incarnation != spawn->second.incarnation) return false;
+        if (hit.owner && (!automation_ || !automation_->nameplates().owner_valid(hit.owner))) return false;
         if (hit.through_walls) return true;
         if (!scene_read) { scene_depth = nameplate_pixel_depth(at); scene_read = true; }
         if (!nameplate_depth_visible(hit.depth, scene_depth)) return false;
         return collision_ && collision_->line_of_sight(pick_camera_.position, hit.head) &&
                (!world_objects_ || world_objects_->line_of_sight(pick_camera_.position, hit.head));
-    });
+    }, for_ping);
 }
 
 bool ClientApp::activate_nameplate(std::uint32_t id) {
@@ -110,7 +111,7 @@ bool ClientApp::activate_nameplate(std::uint32_t id) {
     if (spawn == conn_->world().spawns.end() || !nameplate_spawn_clickable(spawn->second) || !game::is_targetable(spawn->second) || !spawn->second.show_name ||
         conn_->spawn_invisible(spawn->second, viewer_see_invisible_rank())) return false;
     const auto hit = std::find_if(plate_hits_.begin(), plate_hits_.end(), [id](const NameplateHit& h) { return h.id == id; });
-    if (hit == plate_hits_.end()) return false;
+    if (hit == plate_hits_.end() || hit->ping_only) return false;
     const NameplateHit observation = *hit;
     if (!automation_ || !automation_->nameplates().owner_valid(observation.owner) ||
         observation.incarnation != spawn->second.incarnation) return false;
@@ -187,27 +188,23 @@ ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t require
     x -= view_area_.x;
     y -= view_area_.y;
     const auto& world = conn_->world();
-    // 0x48b5c0: the view actor is excluded in first person or with /clickthrough bit 0;
-    // mounts are not modelled.
-    const auto view_id = world.view_spawn_id();
     game::PickCallInput call_in;
     call_in.world_state = player_ready_ ? 1 : 0;
     call_in.camera_type = camera_type_;
     call_in.click_through = conn_->click_through_mask();
-    call_in.have_local_player = world.player() != nullptr;
-    call_in.view_actor_is_local = view_id == world.player_id;
-    call_in.view_actor_nonnull = world.spawns.contains(view_id);
     call_in.x = static_cast<std::int32_t>(x);
     call_in.y = static_cast<std::int32_t>(y);
-    game::PickCall call = game::pick_call(call_in);
+    const game::PickCall call = world_pick_call(world, call_in);
     if (!call.call_dll) return out;
+    const auto view_id = world.view_spawn_id();
+    const auto mount_id = call.exclude_mount ? conn_->mount_id() : 0u;
     game::PickSegment seg = game::screen_ray(pick_camera_, static_cast<float>(call.x), static_cast<float>(call.y));
 
     // The scene: the spawns' actors (posed as drawn; spawns drawn as boxes are spheres), then the doors and
     // ground objects.
     std::vector<game::PickActor> actors;
     std::vector<PickTarget> refs;
-    int exclude = -1;
+    game::PickScene scene;
     std::vector<std::uint32_t> ids;
     ids.reserve(world.spawns.size());
     for (const auto& [id, s] : world.spawns) ids.push_back(id);
@@ -250,8 +247,10 @@ ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t require
             };
             return true;
         };
-        if (add_world_click_spawn(actors, exclude, std::move(a), source, seg, id == view_id && call.exclude_view))
+        if (add_world_click_spawn(actors, scene.exclude_a, std::move(a), source, seg, id == view_id && call.exclude_view)) {
+            if (mount_id && id == mount_id) scene.exclude_b = static_cast<int>(refs.size());
             refs.push_back({PickTarget::Kind::Spawn, id, {}});
+        }
     }
     if (world_objects_) {
         std::vector<WorldObjects::PickRef> wrefs;
@@ -287,10 +286,8 @@ ClientApp::PickTarget ClientApp::pick_at(float x, float y, std::uint32_t require
         actors.push_back(std::move(a));
         refs.push_back({PickTarget::Kind::Ladder, static_cast<std::uint32_t>(i), {}});
     }
-    game::PickScene scene;
     scene.world = pick_world();
     scene.actors = actors;
-    scene.exclude_a = exclude;
     game::PickHit hit = game::pick_actor(seg, scene, required, skip);
     if (hit.actor >= 0) {
         out = refs[static_cast<std::size_t>(hit.actor)];

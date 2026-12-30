@@ -159,6 +159,33 @@ TEST_CASE("graphics tier: the first start applies the tier to a new install only
     }
 }
 
+TEST_CASE("graphics tier: a small computer from before the far grass had numbers keeps its grass short") {
+    Config c;
+    c.set(kGraphicsTierKey, "medium");
+    complete_tier_grass(c); // its settings were kept, not the tier's
+    CHECK_FALSE(c.get("display.grass_far_end"));
+    c.set("display.grass_density", "75");
+    c.set("display.grass_density_far", "60");
+    complete_tier_grass(c);
+    CHECK(c.get_int("display.grass_far_end", 0) == 400);
+    CHECK(c.get_int("display.grass_full_distance", 0) == 40);
+    CHECK(c.get_int("display.grass_slope_thickness", -1) == 0); // Default's 1000 % and its fill are for High
+    CHECK(c.get_int("display.grass_slope_limit", 0) == 45);
+    CHECK(c.get_int("display.grass_fill", -1) == 0);
+    CHECK(c.get_int("display.grass_density_far", 0) == 60); // the player's
+    CHECK_FALSE(c.get("display.grass"));
+    // The player's own density, the player's own end, and a High computer: nothing is added.
+    for (const auto& [tier, density, end] : {std::array{"medium", "90", ""}, std::array{"low", "50", "700"}, std::array{"high", "75", ""}}) {
+        Config other;
+        other.set(kGraphicsTierKey, tier);
+        other.set("display.grass_density", density);
+        if (*end) other.set("display.grass_far_end", end);
+        complete_tier_grass(other);
+        CHECK(other.get_string("display.grass_far_end") == end);
+        CHECK_FALSE(other.get("display.grass_full_distance"));
+    }
+}
+
 TEST_CASE("graphics tier: the tier key is shared, kept in hailstone.ini with a character's settings") {
     CHECK(Config::is_shared_key(kGraphicsTierKey));
 }

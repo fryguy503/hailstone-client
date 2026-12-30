@@ -18,6 +18,7 @@ local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
 local CH = dofile("lib/child.lua") -- (testing: CH.testOpen)
 local C = T.C
+local cues = dofile("lib/target_cues.lua")
 
 -- A HUD window at x, y (design px; negative: from the right / bottom), w x h; inputs: the mouse may click in it.
 -- Drawn at the Options window's Window Transparency and the HUD's fades (lib/theme.lua T.hudAlpha).
@@ -78,7 +79,15 @@ local function drawAggro(x0, y0, x1, y1)
   local p = T.px(12)
   T.font(17)
   local col = mine > 99 and C.bad or (mine > 75 and C.endurance or C.good) -- the game's 75 / 100 thresholds
-  T.bar(x0 + p, y0 + p, x1 - p, y0 + p + T.px(26), math.min(1, mine / 100), col, "Your hate", mine .. "%")
+  local patterns, symbols = cues.options()
+  local bx, by, bottom = x0 + p, y0 + p, y0 + p + T.px(26)
+  if symbols and mine > 75 then bx = cues.symbol(bx, (by + bottom) / 2, 1.25 * T.S, C.text, mine) end
+  local share, right = math.min(1, mine / 100), mine .. "%"
+  T.bar(bx, by, x1 - p, bottom, share, col, "Your hate", right)
+  if patterns then
+    cues.pattern(bx, by, x1 - p, bottom, T.S, share, true,
+      ui.CalcTextSize("Your hate") + T.px(10), ui.CalcTextSize(right) + T.px(10))
+  end
   if other ~= "" then
     T.bar(x0 + p, y0 + p + T.px(32), x1 - p, y0 + p + T.px(58), math.min(1, otherPct / 100), SECOND, T.fit(other, x1 - x0 - T.px(140)), otherPct .. "%")
   end

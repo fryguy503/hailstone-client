@@ -4,6 +4,8 @@
 
 #include <algorithm>
 
+#include "app/lua_ui.h"
+#include "app/nameplate_manager_render.h"
 #include "app/nameplate_manager_settings.h"
 #include "core/ascii_case.h"
 #include "game/combat.h"
@@ -83,6 +85,21 @@ void observe_auras(PlateObservations& reading, const net::GameConnection& conn, 
 }
 
 } // namespace
+
+FadeInput observe_fade(const UiHost& host, const net::GameConnection& conn)
+{
+    FadeInput input;
+    const auto& layout = host.nameplate_settings.settings();
+    if (layout.boolean("fade_off")) return input;
+    // Old profiles with fading enabled already have their own settings.
+    const auto& source = layout.boolean("idle_fade") ? layout : host.global_idle_fade();
+    if (!source.boolean("idle_fade")) return input;
+    input.settings = &source;
+    input.auto_attack = conn.auto_attack() || conn.auto_fire();
+    input.target = conn.target() && conn.world().spawns.contains(conn.target());
+    input.pet = conn.pets().focused && conn.world().spawns.contains(conn.pets().focused);
+    return input;
+}
 
 PlateObservations observe(const net::GameConnection& conn, bool target_through_walls, const Settings& settings,
                          const game::NameplateCanvasCandidate& actor)

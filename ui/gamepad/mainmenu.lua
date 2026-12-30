@@ -209,6 +209,11 @@ local TILES = {
   { "Raid", "crowd", "Raid groups and invites", function() return A.open("Raid", "RaidWindow") end },
   { "Guild", "shield", "Guild management", function() return A.open("Guild", "GuildManagementWnd") end },
   { "Friends", "heart", "Friends and ignore list", function() return A.open("Friends/Ignore", "FriendsWindow") end },
+  { "Recent Teammates", "people", "Private notes and invites", function()
+    API.windows.SetTabPage("FriendsWindow", "Subwindows", 2)
+    API.windows.Show("FriendsWindow", true)
+    return true
+  end, font = 21 },
   { "Who", "search", "Find players (/who)", function() GPSTATE.whoOpen = true return true end },
   { "Bazaar", "scales", "Search the traders' wares", function() return A.open("Bazaar Search", "BazaarSearchWnd") end },
   { "Quests", "scroll", "Quest journal", function() return A.open("Quest Journal", "TaskWnd") end },
@@ -281,7 +286,7 @@ ui.window("Main Menu", function()
       if focusFrames > 0 and i == lastTile and ui.IsItemFocused and ui.IsItemFocused() then focusFrames = 0 end -- (landed)
       local col = focused and C.accent or C.text
       P[t[2]](x0 + T.px(48), y0 + T.px(52), T.px(26), col, math.max(1.5, T.px(3)))
-      T.font(26)
+      T.font(t.font or 26)
       local _, th = ui.CalcTextSize("Ag")
       T.draw(x0 + T.px(18), y1 - T.px(18) - th - T.px(24), T.fit(t[1], cellW - T.px(30)), C.text)
       T.unfont()

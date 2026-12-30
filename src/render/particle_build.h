@@ -13,6 +13,7 @@
 
 #include <glm/glm.hpp>
 
+#include "render/night_life.h"
 #include "render/particle_geometry.h"
 #include "render/rhi.h"
 #include "render/spell_fill.h"
@@ -112,6 +113,8 @@ struct ParticleStreamScene {
     // The frame's modern SceneLighting (its haze and screen set): the modern stream; null: the classic quads.
     const SceneLighting* modern = nullptr;
     bool motes = false; // the air's motes round the camera (the zone's layer, modern)
+    // The fireflies and wisps (render/night_life.h), after the particles; the modern stream alone.
+    std::span<const NightGlow> glows;
     bool scene = true;  // false: a preview (its own clip range; the additive bit in the classic quads too)
     const ParticleLampGrid* lamps = nullptr; // the zone's lamps (ParticleLight), when it has them
     // Added to every vertex's slot: where the owner's textures begin in the table the stream is drawn with.

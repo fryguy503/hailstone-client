@@ -92,6 +92,13 @@ struct AddonPackage {
 // A title is the name a player sees beside the add-on's short name, so it stays short enough for a list row (bytes).
 inline constexpr std::size_t kMaxAddonTitle = 60;
 
+// An InGame.cfg line an add-on asks the player to add (its manifest's `ingame` record): one command, shown to the
+// player whole and run as their own typed line.
+inline constexpr std::size_t kMaxAddonCfgLines = 4;
+inline constexpr std::size_t kMaxAddonCfgLine = 200; // bytes
+// Whether `line` can be one: starts with '/' and a letter, printable ASCII alone, no longer than kMaxAddonCfgLine.
+bool addon_cfg_line_ok(std::string_view line);
+
 struct AddonManifest {
     std::string name;      // addon_name_ok: its folder under scripts/, plugins/, tools/, upscalers/, ui-addons/ or
                            // plugins/<host>/<slot>/
@@ -119,6 +126,7 @@ struct AddonManifest {
     std::optional<AddonDependency> host;       // a hosted add-on's: the plugin it runs inside
     std::string slot;                          // a hosted add-on's: the host's folder it goes in
     std::optional<PackKey> pack_key;           // an animation pack's: its sealed files' key (core/pack_seal.h)
+    std::vector<std::string> ingame;           // InGame.cfg lines it asks for (a script, plugin or hosted add-on's)
 };
 
 // The manifest in `text`; nullopt with *error why not. A manifest with a key must carry a signature that matches it,

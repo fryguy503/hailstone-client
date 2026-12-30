@@ -125,6 +125,7 @@ TEST_CASE("Metal knows which of a shader's specialization constants are ints") {
 }
 
 TEST_CASE("Metal shades the ground from depth and supplies that map to ambient occlusion") {
+    CHECK(shader_named("hs_ground_shade_vert").push == 18);
     CHECK(shader_named("hs_ground_shade_vert").bindings.empty());
     CHECK(shader_named("hs_ground_shade_frag").push == 18);
     CHECK(descriptor("hs_ground_shade_frag", 0, 0).count == 1);

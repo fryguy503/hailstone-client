@@ -11,6 +11,16 @@ local settings = {
   { "Group pet HP readout", "group.petHpDisplay", "none" },
   { "Pet HP readout", "pet.hpDisplay", "percent" },
 }
+local layouts = { "Stock", "Commands", "Compact", "Pack" }
+local function layoutIndex()
+  local layout = ui.GetSetting("pet.layout", "Stock")
+  for i, value in ipairs(layouts) do if value == layout then return i end end
+  return 1
+end
+
+function V.petLayout()
+  return layouts[layoutIndex()]
+end
 
 local function modeIndex(setting)
   local value = ui.GetSetting(setting[2], setting[3])
@@ -37,6 +47,10 @@ function V.addOptions(rows)
     end }
   end
   rows[#rows + 1] = { note = "Current / maximum values require server support.", key = "vitals:server" }
+  local layout = layoutIndex()
+  rows[#rows + 1] = { "Pet layout", layouts[layout] == "Pack" and "Pack view" or layouts[layout], function(dir)
+    ui.SetSetting("pet.layout", layouts[(layout - 1 + dir) % #layouts + 1])
+  end, ext = true }
 end
 
 function V.text(mode, gauge, petIndex)

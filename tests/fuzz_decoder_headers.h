@@ -35,6 +35,7 @@
 #include "net/notice_packets.h"
 #include "net/petition_packets.h"
 #include "net/pet_packets.h"
+#include "net/ping_transport.h"
 #include "net/player_packets.h"
 #include "net/quest_npc_packets.h"
 #include "net/real_estate_packets.h"

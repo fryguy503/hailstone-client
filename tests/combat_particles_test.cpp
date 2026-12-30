@@ -6,6 +6,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -1301,6 +1302,254 @@ TEST_CASE("Actor emitters use point-owner PESFactor, keep floor entries on the a
     CHECK(missing_tries == 2);
     particles.update(0.01f, {}, pose, {});
     CHECK(particles.simulation().emitters().empty());
+}
+
+namespace {
+
+// One actor's attached emitter with one particle, and a counting floor lookup.
+struct ParticleFloorRig {
+    assets::CharacterMesh mesh;
+    glm::mat4 world = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 2.01f));
+    int floor_calls = 0;
+    bool async = false;
+    std::function<std::optional<float>(const glm::vec3&)> floor = [](const glm::vec3&) -> std::optional<float> {
+        return 0.0f;
+    };
+    app::ActorEmitters::Actor actor{7, &mesh};
+    std::unique_ptr<app::ActorEmitters> emitters;
+
+    explicit ParticleFloorRig(const assets::EmitterDefinition& d, bool run_async = false, bool with_floor = true)
+        : async(run_async) {
+        assets::MeshEmitter attached;
+        attached.bone = 0;
+        attached.emitter.emitter = 1;
+        mesh.emitters.push_back(attached);
+        emitters = std::make_unique<app::ActorEmitters>(
+            std::vector<assets::EmitterDefinition>{assets::EmitterDefinition{}, d}, game::HeightTables{}, async);
+        if (with_floor)
+            emitters->set_floor([this](const glm::vec3& p) -> std::optional<float> {
+                ++floor_calls;
+                return floor(p);
+            });
+    }
+    void step() {
+        auto pose = [&](std::uint32_t id, int bone, glm::mat4& out) {
+            if (id != 7 || bone != 0) return false;
+            out = world;
+            return true;
+        };
+        emitters->update(0.1f, std::span(&actor, 1), pose, {});
+        if (async) emitters->simulate_async(0.1f, pose);
+    }
+    const game::Particle& particle() const {
+        return emitters->simulation().emitters().at(0).particles.at(0);
+    }
+};
+
+assets::EmitterDefinition falling_dot() {
+    auto d = dot();
+    d.gravity = 10.0f;
+    d.height_start = d.height_end = 1.0f;
+    d.scale1 = 1.0f;
+    d.initial_count = 1;
+    d.billboard = 0;
+    return d;
+}
+
+} // namespace
+
+TEST_CASE("Falling particles stop at the floor they were born over") {
+    const auto d = falling_dot();
+
+    // 1. Born at z 2.01 over floor 0, lower edge 0.5: visible at z 0.51, hidden once z falls to -0.09, and it stays
+    // in the ring.
+    {
+        ParticleFloorRig rig(d);
+        for (int i = 0; i < 5; ++i) rig.step();
+        CHECK(near(rig.particle().position, {0, 0, 0.51f}));
+        CHECK_FALSE(rig.particle().hidden);
+        rig.step();
+        CHECK(near(rig.particle().position, {0, 0, -0.09f}));
+        CHECK(rig.particle().hidden);
+        CHECK(rig.particle().landed);
+        for (int i = 0; i < 3; ++i) {
+            rig.step();
+            CHECK(rig.particle().hidden);
+        }
+        CHECK(rig.emitters->simulation().emitters().size() == 1);
+        CHECK(rig.emitters->simulation().emitters()[0].particles.size() == 1);
+        CHECK(rig.floor_calls == 1);
+    }
+
+    // 2. Born at z 0.35 with its lower edge already under floor 0: visible at z 0.25 and 0.05, hidden at -0.25.
+    {
+        ParticleFloorRig rig(d);
+        rig.world[3] = {0, 0, 0.35f, 1};
+        rig.step();
+        CHECK(near(rig.particle().position, {0, 0, 0.25f}));
+        CHECK_FALSE(rig.particle().hidden);
+        rig.step();
+        CHECK(near(rig.particle().position, {0, 0, 0.05f}));
+        CHECK_FALSE(rig.particle().hidden);
+        rig.step();
+        CHECK(near(rig.particle().position, {0, 0, -0.25f}));
+        CHECK(rig.particle().hidden);
+    }
+
+    // 3. Without a floor (lookup finds none, and no lookup at all): still visible after 10 updates.
+    {
+        ParticleFloorRig rig(d);
+        rig.floor = [](const glm::vec3&) -> std::optional<float> { return std::nullopt; };
+        for (int i = 0; i < 10; ++i) rig.step();
+        CHECK(near(rig.particle().position, {0, 0, -3.49f}));
+        CHECK_FALSE(rig.particle().hidden);
+        CHECK(rig.floor_calls == 10); // a failed lookup is not kept
+    }
+    {
+        ParticleFloorRig rig(d, false, false);
+        for (int i = 0; i < 10; ++i) rig.step();
+        CHECK(near(rig.particle().position, {0, 0, -3.49f}));
+        CHECK_FALSE(rig.particle().hidden);
+    }
+
+    // 4. Another floor level: 0 left of x 50, -10 from there on.
+    const auto two_floors = [](const glm::vec3& p) -> std::optional<float> { return p.x < 50.0f ? 0.0f : -10.0f; };
+    {
+        // a) Not following: the particle keeps the floor it was born over (0) though the actor moves to x 100, z -8.
+        ParticleFloorRig rig(d);
+        rig.floor = two_floors;
+        rig.step();
+        rig.world[3] = {100, 0, -8, 1};
+        rig.step(); // z 1.71
+        CHECK(near(rig.particle().position, {0, 0, 1.71f}));
+        rig.step(); // 1.41
+        rig.step(); // 1.01
+        rig.step(); // 0.51
+        CHECK_FALSE(rig.particle().hidden);
+        rig.step(); // -0.09
+        CHECK(rig.particle().hidden);
+    }
+    {
+        // b) Following: the particle goes with its actor and stops at the new floor (-10): visible at z -9.0, hidden
+        // at -10.1.
+        auto follow = d;
+        follow.follow_attachment = 1;
+        ParticleFloorRig rig(follow);
+        rig.floor = two_floors;
+        rig.step(); // z 1.91 at x 0
+        rig.world[3] = {100, 0, -8, 1};
+        rig.step(); // -8.3
+        rig.step(); // -8.6
+        rig.step(); // -9.0
+        CHECK(near(rig.particle().position, {100, 0, -9.0f}));
+        CHECK_FALSE(rig.particle().hidden);
+        rig.step(); // -9.5
+        rig.step(); // -10.1
+        CHECK(near(rig.particle().position, {100, 0, -10.1f}));
+        CHECK(rig.particle().hidden);
+    }
+
+    // 5. Floor lookup cache: still for 10 updates = 1 call; 0.9 aside still 1; 1.1 aside = 2; gravity 0 = 0 calls.
+    {
+        ParticleFloorRig rig(d);
+        for (int i = 0; i < 10; ++i) rig.step();
+        CHECK(rig.floor_calls == 1);
+        rig.world[3].x += 0.9f;
+        rig.step();
+        CHECK(rig.floor_calls == 1);
+        rig.world[3].x = 1.1f;
+        rig.step();
+        CHECK(rig.floor_calls == 2);
+    }
+    {
+        auto still = d;
+        still.gravity = 0.0f;
+        ParticleFloorRig rig(still);
+        for (int i = 0; i < 10; ++i) rig.step();
+        CHECK(rig.floor_calls == 0);
+    }
+
+    // 6. The worker step (simulate_async) gives the same as case 1.
+    {
+        ParticleFloorRig rig(d, true);
+        for (int i = 0; i < 5; ++i) rig.step();
+        CHECK(near(rig.particle().position, {0, 0, 0.51f}));
+        CHECK_FALSE(rig.particle().hidden);
+        rig.step();
+        CHECK(near(rig.particle().position, {0, 0, -0.09f}));
+        CHECK(rig.particle().hidden);
+    }
+
+    // 7. Directly on ParticleSystem: a particle born under floor 5, and one rising through it, never hide.
+    {
+        auto fall = dot();
+        fall.gravity = 10.0f;
+        auto rise = dot();
+        rise.gravity = 0.01f;
+        rise.motion[0] = {5.0f, 5.0f, 0.0f}; // axial up along the attachment's +Z
+        game::ParticleSystem system({assets::EmitterDefinition{}, fall, rise});
+        game::SpellEmitterRequest under;
+        under.emitter = 1;
+        under.actor = 7;
+        under.bone_point = 0;
+        under.position = {0, 0, 2};
+        REQUIRE(system.create(under) > 0);
+        auto up = under;
+        up.emitter = 2;
+        REQUIRE(system.create(up) > 0);
+        game::EmitterAttachment attachment;
+        attachment.position = glm::vec3(0, 0, 2);
+        attachment.floor = 5.0f;
+        auto resolve = [&](std::uint32_t, std::int32_t) { return std::optional(attachment); };
+        bool saw_above = false;
+        for (int i = 0; i < 10; ++i) {
+            system.update(0.1f, resolve);
+            const auto& emitters = system.emitters();
+            REQUIRE(emitters.size() == 2);
+            REQUIRE(emitters[0].particles.size() == 1);
+            REQUIRE(emitters[1].particles.size() == 1);
+            CHECK_FALSE(emitters[0].particles[0].hidden);
+            CHECK_FALSE(emitters[1].particles[0].hidden);
+            saw_above = saw_above || emitters[1].particles[0].position.z > 5.0f;
+        }
+        CHECK(saw_above);
+    }
+
+    // 8. Two server effects on the same point of one spawn share the attachment: only the falling one hides at the
+    // floor, whatever order they started in.
+    for (bool falling_first : {true, false}) {
+        CAPTURE(falling_first);
+        auto fall = falling_dot();
+        auto glide = dot();
+        glide.gravity = 0.0f;
+        glide.motion[0] = {-5.0f, -5.0f, 0.0f}; // axial down along the point's +Z, no gravity
+        app::ActorEmitters particles({assets::EmitterDefinition{}, fall, glide});
+        particles.set_floor([](const glm::vec3&) -> std::optional<float> { return 0.0f; });
+        particles.set_point_world([](std::uint32_t id, int slot, glm::mat4& world) {
+            if (id != 7 || slot != 0) return false;
+            world = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 2.01f));
+            return true;
+        });
+        REQUIRE(particles.start_effect({7, falling_first ? 1u : 2u, 0, false, -1.0f}));
+        REQUIRE(particles.start_effect({7, falling_first ? 2u : 1u, 0, false, -1.0f}));
+        const std::size_t fall_at = falling_first ? 0 : 1, glide_at = falling_first ? 1 : 0;
+        for (int i = 0; i < 5; ++i) particles.update(0.1f, {}, {}, {});
+        const auto& at_five = particles.simulation().emitters();
+        REQUIRE(at_five.size() == 2);
+        REQUIRE(at_five[0].particles.size() == 1);
+        REQUIRE(at_five[1].particles.size() == 1);
+        CHECK_FALSE(at_five[fall_at].particles[0].hidden);
+        CHECK_FALSE(at_five[glide_at].particles[0].hidden);
+        CHECK(near(at_five[glide_at].particles[0].position, {0, 0, -0.49f}));
+        for (int i = 0; i < 5; ++i) particles.update(0.1f, {}, {}, {});
+        const auto& at_ten = particles.simulation().emitters();
+        REQUIRE(at_ten.size() == 2);
+        REQUIRE(at_ten[0].particles.size() == 1);
+        REQUIRE(at_ten[1].particles.size() == 1);
+        CHECK(at_ten[fall_at].particles[0].hidden);
+        CHECK_FALSE(at_ten[glide_at].particles[0].hidden);
+        CHECK(near(at_ten[glide_at].particles[0].position, {0, 0, -2.99f}));
+    }
 }
 
 TEST_CASE("WLD item clouds follow their held node without an actor EDD file and leave with the mesh") {

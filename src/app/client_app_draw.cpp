@@ -2,6 +2,8 @@
 
 #include "app/nameplate_module.h"
 #include "app/client_app_internal.h"
+#include "app/camera_obstruction.h"
+#include "app/group_indicators.h"
 #include "ui/scene_services.h"
 #include "app/nameplate_layer.h"
 #include "app/nameplate_canvas_context.h"
@@ -25,6 +27,15 @@
 #include "plugin/ui_bridge.h"
 
 namespace hailstone::app::client_internal {
+
+void ClientApp::draw_group_indicators(const glm::mat4& view_proj) {
+    if (!group_indicator_options_.enabled || !conn_) return;
+    const auto indicators = group_indicators(ui_host_, view_proj, feet_, hidden_spawn(), market_hidden_,
+                                             group_indicator_options_, group_indicator_snapshot_);
+    if (indicators.count)
+        paint_group_indicators(*ui_.world_draw_list(), indicators, group_indicator_options_,
+                               {view_area_.x, view_area_.y, view_area_.w, view_area_.h}, ui_.scale());
+}
 
 void ClientApp::draw_text_overlay() {
     // CTextOverlay::Draw @0x41f610 (game/text_overlay.h): the line wrapped in {x0 + W/4, y0 + 0.33 H, x0 + 3W/4, y1},
@@ -95,6 +106,20 @@ void ClientApp::update_market_hidden(bool in_game) {
         if (conn_->spawn_invisible(s, see_invisible)) market_hidden_.insert(id);
 }
 
+render::CameraFadeView ClientApp::update_camera_fade(bool in_game, float dt) {
+    const auto* actors = drawn_actors();
+    if (!in_game || !conn_ || !actors || iso() || ui_host_.customization_zoom >= 0 ||
+        !camera_fade_settings_.enabled) {
+        camera_fade_state_.clear();
+        return {};
+    }
+    const auto& duel = conn_->duel_state();
+    CameraSight sight{camera_.position, camera_focus_eye_, camera_.forward(),
+                      camera_type_ == game::kCameraFirstPerson, &conn_->group(), &conn_->raid(),
+                      duel.active ? duel.challenged : 0u, conn_->pvp_rules() != 0};
+    return camera_obstruction(camera_fade_state_, camera_fade_settings_, conn_->world(), *actors, sight, dt);
+}
+
 void ClientApp::update_head_look(bool in_game, float dt) {
     if (!in_game || !conn_ || !head_tracking_ || !npc_looks_) return head_look_near_.clear();
     const core::frame_sections::Timed timed("head look near NPCs");
@@ -151,6 +176,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
     // The 3D view's pixels to its place in the window (/viewport).
     float sx = view_area_.w / static_cast<float>(extent.width), sy = view_area_.h / static_cast<float>(extent.height);
     dl->PushClipRect(ImVec2(view_area_.x, view_area_.y), ImVec2(view_area_.x + view_area_.w, view_area_.y + view_area_.h));
+    if (pings_.player) draw_ping_markers(view_proj);
     const auto& world = conn_->world();
     const auto sight_time = static_cast<std::uint64_t>(net::GameConnection::now_ms());
     // The leadership marks (game::name_sprite_with_marks).
@@ -230,12 +256,12 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         // triggers, #TPTrigger*, are sent with showname set).
         if (!s.show_name || s.has_property(11)) continue;
         glm::vec3 base = s.display_valid ? s.display_position : s.position;
-        // The head is straight above the spawn, so one farther across the ground than the names' range is out of it
-        // whatever its height: passed over before its model is looked up (most of a busy zone, every frame).
-        if (glm::distance(glm::vec2(base), glm::vec2(camera_.position)) > kNameplateRange) continue;
+        const bool target = id == world.target_id;
+        // Reject distant names on the ground plane before looking up their models (most of a busy zone).
+        if (!nameplate_in_range(glm::distance(glm::vec2(base), glm::vec2(camera_.position)), target)) continue;
         const glm::vec3 head = actor_nameplate_head(s, base);
         const float head_distance = glm::distance(head, camera_.position);
-        if (!std::isfinite(head_distance) || head_distance > kNameplateRange) continue;
+        if (!nameplate_in_range(head_distance, target)) continue;
         glm::vec4 clip = view_proj * glm::vec4(head, 1.0f);
         if (!std::isfinite(clip.w) || clip.w <= 0.1f) continue;
         glm::vec2 ndc(clip.x / clip.w, clip.y / clip.w);
@@ -243,7 +269,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         // Plates the layer cannot test against the scene's depth (a module without rhi::kDepthTestsPlates) are hidden
         // by their line of sight instead.
         if (!plate_layer_->tests_depth() &&
-            game::plate_hidden_by_scene(id == world.target_id, target_plate_through_walls_) &&
+            game::plate_hidden_by_scene(target, target_plate_through_walls_) &&
             !visible_head(plate_sight_[id % plate_sight_.size()], s, head, sight_time)) continue;
         float px = view_area_.x + (ndc.x * 0.5f + 0.5f) * static_cast<float>(extent.width) * sx;
         float py = view_area_.y + (0.5f - ndc.y * 0.5f) * static_cast<float>(extent.height) * sy;
@@ -253,6 +279,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         plate.canvas.reset();
         plate.overlay = nullptr;
         entry.canvas_owner = 0;
+        entry.managed_candidate = game::kCanvasMaxCandidates;
         std::string& label = plate.name; // (built in place: the string keeps its capacity from frame to frame)
         label = game::display_name(s.name);
         // SetNameSpriteState's "(name)" for an invisible spawn the player sees (an unseen one has no plate): round
@@ -295,7 +322,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         plate.alpha = 1.0f;
         // Hailstone (option plate_far_scale): a farther name drawn smaller.
         plate.scale = game::plate_distance_factor(head_distance, kNameplateRange, plate_style_.far_scale);
-        plate.target = id == world.target_id;
+        plate.target = target;
         plate.highlight = plate.target && target_plate_highlight_;
         plate.through_walls = !game::plate_hidden_by_scene(plate.target, target_plate_through_walls_);
         // An NPC's owner line ("(Banker)", a pet's "(Soandso`s pet)" with PetOwnerNames), the name sprite's second
@@ -336,6 +363,7 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         if (auto rgb = game::gm_name_colour(s))
             plate.color = IM_COL32((*rgb >> 16) & 0xff, (*rgb >> 8) & 0xff, *rgb & 0xff, 255);
         entry.id = id;
+        entry.incarnation = s.incarnation;
         entry.head = head;
         entry.distance = head_distance;
         ++plate_count_;
@@ -416,13 +444,15 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
                 continue;
             }
             entry.canvas_owner = submission.owner;
+            const bool managed = native_owner_here && submission.owner == native_nameplate_owner_;
+            if (managed) entry.managed_candidate = submission.candidate_index;
             entry.plate.through_walls = submission.model.through_walls ||
-                (native_owner_here && submission.owner == native_nameplate_owner_ && entry.plate.through_walls);
+                (managed && entry.plate.through_walls);
             entry.plate.canvas = std::move(submission.model);
         }
     }
     // Hailstone (game/nameplate_overlap.h): the nearer name is drawn over the farther, and a name a nearer one covers
-    // fades toward a tenth of its alpha, smoothly (tau 0.3 s). The target stays at full alpha at its projected head.
+    // fades toward a tenth of its alpha, smoothly (tau 0.3 s). The target is exempt from overlap fading.
     plate_boxes_.clear();
     plate_box_entries_.clear();
     for (std::size_t i = 0; i < plate_count_; ++i) {
@@ -440,35 +470,55 @@ void ClientApp::draw_nameplates(const render::FrameInfo& frame, const glm::mat4&
         // Hailstone: the plate's bottom edge at the head, so a larger name (or more lines) grows upward, off the head.
         if (!p.canvas) p.pos.y -= size.y;
         const auto bounds = plate_layer_->bounds_of(p, size); // measured once a plate (the hit bounds below reuse it)
-        plate_boxes_.push_back({bounds.x, bounds.y, bounds.z, bounds.w, p.depth, p.target});
+        plate_boxes_.push_back({bounds.x, bounds.y, bounds.z, bounds.w, p.depth, p.target,
+                                !native_nameplates_.faded_out(plates_[i].id, plates_[i].incarnation)});
         plate_box_entries_.push_back(i);
     }
     game::plate_draw_order(plate_boxes_, plate_order_);
     if (plate_overlap_fade_) game::plate_target_alpha(plate_boxes_, plate_alpha_, plate_order_);
     else plate_alpha_.assign(plate_boxes_.size(), 1.0f);
+    // Even without a canvas provider, standard captions can use the same idle fade.
+    // ImGui's mouse position stays frozen between cached HUD paints.
+    auto idle = nameplates::observe_fade(ui_host_, *conn_);
+    idle.mouse_x = window_.input().mouse_x;
+    idle.mouse_y = window_.input().mouse_y;
+    native_nameplates_.begin_fades(static_cast<double>(sight_time), idle, conn_->in_combat());
     for (std::size_t i = 0; i < plate_box_entries_.size(); ++i) {
         auto& entry = plates_[plate_box_entries_[i]];
         entry.plate.alpha = plate_fade_.step(entry.id, plate_alpha_[i], dt, entry.plate.target);
+        if (idle.settings) {
+            const auto* managed = entry.managed_candidate < plate_canvas_frame_.candidates.size()
+                ? &plate_canvas_frame_.candidates[entry.managed_candidate] : nullptr;
+            native_nameplates_.apply_fade(entry.plate, plate_boxes_[i], entry.id, entry.incarnation, managed);
+        }
     }
     plate_fade_.end_frame();
+    std::size_t ping_only_count = 0;
     for (std::size_t i : plate_order_) {
         const auto& entry = plates_[plate_box_entries_[i]];
         const auto& plate = entry.plate;
         if (!plate_layer_->draw(plate)) continue;
-        const bool visible_canvas = plate.canvas && plate.canvas->clickable && std::ranges::any_of(plate.canvas->drawing_commands(),
+        // A ping can aim at a drawn stock caption or a non-clickable canvas. Keep the normal
+        // mouse path and its full hit budget available to clickable canvases.
+        const bool ping_only = !plate.canvas || !plate.canvas->clickable;
+        if (ping_only ? !pings_.player || ping_only_count >= 1024 : plate_hits_.size() - ping_only_count >= 1024)
+            continue;
+        const bool visible = !plate.canvas ? plate.alpha > 0.05f : std::ranges::any_of(plate.canvas->drawing_commands(),
             [&](const game::CanvasCommand& command) {
                 const float alpha = command.kind == game::CanvasCommandKind::Gradient ? std::max(command.alpha, command.alpha2) : command.alpha;
                 return alpha * plate.alpha > 0.05f;
             });
-        if (visible_canvas && canvas_registry && canvas_registry->owner_valid(entry.canvas_owner) && plate_hits_.size() < 1024) {
+        if (visible && (!plate.canvas || (canvas_registry && canvas_registry->owner_valid(entry.canvas_owner)))) {
             const game::PlateBox& box = plate_boxes_[i];
             glm::vec4 bounds(box.x0, box.y0, box.x1, box.y1);
             bounds.x = std::max(bounds.x, view_area_.x); bounds.y = std::max(bounds.y, view_area_.y);
             bounds.z = std::min(bounds.z, view_area_.x + view_area_.w); bounds.w = std::min(bounds.w, view_area_.y + view_area_.h);
             const auto spawn = world.spawns.find(entry.id);
-            if (bounds.z > bounds.x && bounds.w > bounds.y && spawn != world.spawns.end())
+            if (bounds.z > bounds.x && bounds.w > bounds.y && spawn != world.spawns.end()) {
                 plate_hits_.push_back({entry.id, bounds, entry.head, plate.through_walls, plate.depth,
-                                       entry.canvas_owner, spawn->second.incarnation});
+                                       entry.canvas_owner, spawn->second.incarnation, ping_only});
+                if (ping_only) ++ping_only_count;
+            }
         }
     }
     // The native renderer lends its commands and the submissions lend overlays for one draw.
@@ -747,6 +797,7 @@ void ClientApp::update_ui_host() {
     h.registry = automation_ ? &automation_->registry() : nullptr;
     if (!h.tlo_context && automation_) h.tlo_context = [this]() -> const mq::Context& { return automation_->context(); };
     h.in_game = screen_ == Screen::InGame && player_ready_ && conn_;
+    if (h.in_game && !h.group_indicator_pins.empty()) h.group_indicator_pins.retain(h.conn->group());
     h.ui_ready = h.in_game || screen_ == Screen::Characters;
     h.game_state = h.in_game ? 5 : screen_ == Screen::Characters ? 1 : screen_ == Screen::Create ? 2 : 0;
     h.server_select = screen_ == Screen::Servers && !play_launching_ ? &server_view_ : nullptr;
@@ -963,7 +1014,7 @@ void ClientApp::update_ui_host() {
         h.submit_chat = [this](const std::string& line) {
             // A box shown: to the box, or the display's own commands here (step 4a, submit_box_line).
             if (showing_box()) submit_box_line(line);
-            else if (conn_) conn_->send_command(line);
+            else if (conn_) conn_->send_command(line, net::CommandSource::Player);
         };
         h.click_link = [this](const game::ItemLink& link) {
             if (conn_ && item_ui_) item_ui_->link_clicked(*conn_, link);
@@ -974,6 +1025,10 @@ void ClientApp::update_ui_host() {
         h.get_option = [this](std::string_view o) { return option_value(o).value_or(0); };
         h.slot_colors = &qol_.slot_colors;
         h.find_option = [this](std::string_view o) { return option_value(o); };
+        h.speech_text = [this](std::string_view key) { return chat_speech_.text(key); };
+        h.set_speech_text = [this](std::string_view key, std::string_view value) {
+            if (chat_speech_.set_text(key, value)) save_chat_speech();
+        };
         h.set_option = [this](std::string_view o, int v) { set_option_value(o, v); };
         h.option_choices = [this](std::string_view o) { return option_choices(o); };
         h.chat_font_faces = [this](const std::vector<std::string>& families) {

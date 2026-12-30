@@ -151,7 +151,7 @@ hailstone_shader_text(cloud_noise cloud_noise.comp VULKAN)
 hailstone_shader_text(reverse rhi_reverse.frag VULKAN)
 hailstone_shader_text(ao ao.frag ao_kernel.glsl ao_depth_mips.glsl ao_half.glsl ao_pack.glsl VULKAN)
 hailstone_shader_text(post post.frag ao_blur.glsl ao_half.glsl ao_pack.glsl classic_light.glsl half.glsl indirect.glsl VULKAN
-                      SKIP zone_fog_over.glsl far_steady.glsl)
+                      SKIP zone_fog_over.glsl far_steady.glsl far_skip_tap.glsl)
 hailstone_shader_text(sky_cover sky_cover.frag VULKAN)
 hailstone_shader_text(sun_shafts sun_shafts.frag VULKAN)
 hailstone_shader_text(zone_fog zone_fog.frag zone_fog_span.glsl VULKAN)

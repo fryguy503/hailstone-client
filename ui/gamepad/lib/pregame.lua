@@ -63,11 +63,19 @@ function P.spinner(cx, cy, r)
 end
 
 -- Text word-wrapped to `w` pixels, at most `max` lines (the last shortened with "..."). A server's message may carry
--- STML line breaks and tags: breaks become spaces, tags are dropped.
-local function wrap(text, w, max)
-  text = text:gsub("<[Bb][Rr]%s*/?>", " "):gsub("<[^>]*>", ""):gsub("%s+", " ")
+-- STML line breaks and tags: breaks become spaces, tags are dropped. plain: the text is shown as it is, and a word wider
+-- than the line is broken.
+local function wrap(text, w, max, plain)
+  if not plain then text = text:gsub("<[Bb][Rr]%s*/?>", " "):gsub("<[^>]*>", "") end
   local lines, line = {}, ""
   for word in text:gmatch("%S+") do
+    while plain and #word > 1 and ui.CalcTextSize(word) > w do
+      local n = #word - 1
+      while n > 1 and ui.CalcTextSize(word:sub(1, n)) > w do n = n - 1 end
+      if line ~= "" then lines[#lines + 1] = line end
+      lines[#lines + 1], line = word:sub(1, n), ""
+      word = word:sub(n + 1)
+    end
     local try = line == "" and word or (line .. " " .. word)
     if line ~= "" and ui.CalcTextSize(try) > w then
       lines[#lines + 1] = line
@@ -94,7 +102,7 @@ function P.status(status, busy, x0, y, x1, opts)
   if busy then x = x + th + T.px(10) end
   local text = status and status.text or ""
   if text == "" and busy then text = "Working..." end
-  local lines = text ~= "" and wrap(text, x1 - x, opts.lines or 3) or { "" }
+  local lines = text ~= "" and wrap(text, x1 - x, opts.lines or 3, opts.plain) or { "" }
   local h = #lines * th
   if opts.bottom then y = y - h end
   if busy then P.spinner(x0 + th / 2, y + th / 2, th * 0.38) end

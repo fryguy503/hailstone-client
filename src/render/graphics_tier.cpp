@@ -27,7 +27,7 @@ constexpr std::uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 // the player's.
 // The ground's relief (a texture pack's height maps, a ray march per pixel): off on Low; on (the default) on Medium and
 // High.
-constexpr std::size_t kKeyCount = 17;
+constexpr std::size_t kKeyCount = 23;
 
 constexpr std::array<TierSetting, kKeyCount> kLow = {{
     {"display.shadows", "0"},
@@ -41,6 +41,12 @@ constexpr std::array<TierSetting, kKeyCount> kLow = {{
     {"display.horizon_hills", "0"},
     {"display.volumetric_clouds", "0"},
     {"display.grass_density", "50"},
+    {"display.grass_density_far", "50"},
+    {"display.grass_full_distance", "40"},
+    {"display.grass_far_end", "400"},
+    {"display.grass_slope_thickness", "0"},
+    {"display.grass_slope_limit", "45"},
+    {"display.grass_fill", "0"},
     {"display.tree_detail", "50"},
     {"display.upscaler", "off"},
     {"display.frame_gen", "0"},
@@ -61,6 +67,12 @@ constexpr std::array<TierSetting, kKeyCount> kMedium = {{
     {"display.horizon_hills", ""},
     {"display.volumetric_clouds", ""},
     {"display.grass_density", "75"},
+    {"display.grass_density_far", "75"},
+    {"display.grass_full_distance", "40"},
+    {"display.grass_far_end", "400"},
+    {"display.grass_slope_thickness", "0"},
+    {"display.grass_slope_limit", "45"},
+    {"display.grass_fill", "0"},
     {"display.tree_detail", ""},
     {"display.upscaler", "", true},
     {"display.frame_gen", "", true},
@@ -81,6 +93,12 @@ constexpr std::array<TierSetting, kKeyCount> kHigh = {{
     {"display.horizon_hills", ""},
     {"display.volumetric_clouds", ""},
     {"display.grass_density", ""},
+    {"display.grass_density_far", ""},
+    {"display.grass_full_distance", ""},
+    {"display.grass_far_end", ""},
+    {"display.grass_slope_thickness", ""},
+    {"display.grass_slope_limit", ""},
+    {"display.grass_fill", ""},
     {"display.tree_detail", ""},
     {"display.upscaler", "", true},
     {"display.frame_gen", "", true},
@@ -134,6 +152,18 @@ void apply_graphics_tier(Config& config, GraphicsTier tier) {
         if (s.value.empty()) config.erase(s.key);
         else config.set(s.key, s.value);
     }
+}
+
+void complete_tier_grass(Config& config) {
+    const auto tier = parse_graphics_tier(config.get_string(kGraphicsTierKey));
+    if (!tier || *tier == GraphicsTier::High || config.get("display.grass_far_end")) return;
+    const auto settings = graphics_tier_settings(*tier);
+    const bool from_tier = std::any_of(settings.begin(), settings.end(), [&](const TierSetting& s) {
+        return s.key == "display.grass_density" && config.get(s.key) == std::string(s.value);
+    });
+    if (!from_tier) return;
+    for (const TierSetting& s : settings)
+        if (s.key.starts_with("display.grass_") && !config.get(s.key)) config.set(s.key, s.value);
 }
 
 std::optional<GraphicsTier> first_start_graphics(Config& config, const GpuProfile& gpu) {

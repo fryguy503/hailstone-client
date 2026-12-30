@@ -148,6 +148,16 @@ C.Pages = {
       color("counterBackground", "Counter background", "#192334", has_counters))),
   page("Visibility",
     group("Show bar", check("show", "Enable this bar", true), check("hideEmpty", "Hide when empty", true), check("combatOnly", "Show only in combat", false)),
+    group("Idle fading", choice("fadeMode", "Idle fading", "Use global",
+      {{"Use global", "Use global"}, {"Custom", "Custom"}, {"Off", "Off"}}),
+      check("fadeHover", "Show on hover", true),
+      check("fadeChange", "Show on change", true),
+      range("fadeOpacity", "Idle opacity (%)", 20, 0, 100),
+      range("fadeDelay", "Stay visible (ms)", 3000, 0, 30000),
+      range("fadeDuration", "Fade duration (ms)", 500, 0, 3000),
+      check("fadeCombat", "In combat", false),
+      check("fadeTarget", "Have a target", false),
+      check("fadePet", "Have a pet", false)),
     group("Effect filter", choice("filter", "Show effects", "all", {{"all", "All effects"}, {"beneficial", "Beneficial only"}, {"detrimental", "Detrimental only"}}),
       check("hidePermanent", "Hide permanent effects", false))),
   page("Position", group("Placement", choice("anchor", "Screen anchor", "auto", {{"auto", "Modern layout"}, {"top-left", "Top left"},
@@ -164,6 +174,8 @@ for _, p in ipairs(C.Pages) do
     end
   end
 end
+
+fields.fadeChange.help = "Show when an effect appears, disappears or changes. Timers and counters are ignored."
 
 function C.Default(window, out)
   out = out or {}
@@ -271,6 +283,8 @@ local function decode(window, saved)
   for key, entry in saved:gmatch("([%w_]+)=([^;]*);") do
     value[key] = entry:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)
   end
+  -- Earlier saves wrote fade=0 even when only the layout had been edited.
+  if not value.fadeMode and value.fade == "1" then value.fadeMode = "Custom" end
   return C.Normalize(window, value)
 end
 

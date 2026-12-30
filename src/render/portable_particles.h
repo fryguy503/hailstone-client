@@ -38,10 +38,11 @@ public:
     // Submit before the next append. Texture requests never wait on file reads.
     // With `frame` and a module that draws them itself (Renderer::draws_particles), they add no draws: the layer's
     // stream is deferred there and built with the frame's lighting, as the Vulkan renderer builds it (`air`: the
-    // zone's layer, with the air's motes).
+    // zone's layer, with the air's motes; `glows`: kept by the caller until then, and drawn by such a module alone).
     void append(std::vector<rhi::Draw>& draws, const glm::mat4& view_proj, const glm::mat4& view,
                 const game::ParticleSystem& particles, bool modern, std::span<const std::uint8_t> hidden = {},
-                PortableParticleFrame* frame = nullptr, bool air = false, const SpellFill& spell_fill = {});
+                PortableParticleFrame* frame = nullptr, bool air = false, const SpellFill& spell_fill = {},
+                std::span<const NightGlow> glows = {});
     // The module's: the textures by slot (slot 0 white), and the layer's stream written where `room` gives
     // (ParticleStreamBuilder::build, asked once for the most it may write; the slots' looks this layer's).
     std::span<const rhi::Texture> texture_table();

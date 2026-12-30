@@ -1,4 +1,4 @@
--- Small, original line icons for server-confirmed group roles. Kept the same in both UI packs.
+-- Small, original line icons for server-confirmed group roles and local pins. Kept the same in both UI packs.
 local API = hs.UI
 local R = {}
 R.Labels = { [0] = "", "Main Tank", "Main Assist", "Main Tank / Main Assist", "Puller",
@@ -57,6 +57,20 @@ function R.Draw(mask, x, y, size, gap, colors)
     end
   end
   return hovered
+end
+
+-- An open or filled pushpin, independent of the server's role mask.
+function R.Pin(x, y, size, pinned, color, alpha)
+  local r, g, b, a = color[1], color[2], color[3], (color[4] or 1) * (alpha or 1)
+  local t = math.max(1, size * 0.10)
+  ui.DrawLine(x + size * 0.07, y + size * 0.93, x + size * 0.4, y + size * 0.6, r, g, b, a, t)
+  ui.DrawLine(x + size * 0.58, y + size * 0.06, x + size * 0.94, y + size * 0.42, r, g, b, a, t)
+  ui.DrawLine(x + size * 0.61, y + size * 0.12, x + size * 0.32, y + size * 0.41, r, g, b, a, t)
+  ui.DrawLine(x + size * 0.88, y + size * 0.39, x + size * 0.59, y + size * 0.68, r, g, b, a, t)
+  ui.DrawLine(x + size * 0.15, y + size * 0.35, x + size * 0.65, y + size * 0.85, r, g, b, a, t)
+  if pinned then
+    ui.DrawLine(x + size * 0.42, y + size * 0.58, x + size * 0.73, y + size * 0.27, r, g, b, a, size * 0.4)
+  end
 end
 
 return R

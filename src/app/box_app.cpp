@@ -57,6 +57,7 @@
 #include "core/log.h"
 #include "core/profile.h"
 #include "core/path_utf8.h"
+#include "core/shared_file_cache.h"
 #include "core/server_profile.h"
 #include "core/wipe.h"
 #include "game/client_options.h"
@@ -78,7 +79,9 @@
 #include "platform/process.h"
 #include "plugin/policy.h"
 #include "ui/lua/lua_host.h"
+#include "plugin/ui_bridge.h"
 #include "ui/remote_frame.h"
+#include "ui/ui_packs.h"
 #include "ui/settings_revision.h"
 #include "ui/texture_ids.h"
 #include "ui/ui_textures.h"
@@ -116,7 +119,8 @@ const char* box_usage() {
            "  --no-enter         stop at character select\n"
            "  --game-dir D       the asset folder (default: EQ_GAME_DIR, else the client's saved one)\n"
            "  --classic-dir D    the classic folder beside it\n"
-           "  --box-child        started by a box set\n";
+           "  --box-child        started by a box set\n"
+           "  --console          open a console window for log output\n";
 }
 
 BoxOptions parse_box_args(std::span<const std::string_view> args) {
@@ -140,6 +144,7 @@ BoxOptions parse_box_args(std::span<const std::string_view> args) {
         else if (is_arg(a, "--classic-dir")) value(o.classic_dir);
         else if (is_arg(a, "--no-enter")) o.no_enter = true;
         else if (is_arg(a, "--box-child")) o.box_child = true;
+        else if (is_arg(a, "--console")) o.console = true;
         // A box window's own: nothing to show, so the box takes them and does nothing with them, and BoxLauncher
         // can start either with the same arguments.
         else if (is_arg(a, "--minimized")) {}
@@ -156,7 +161,8 @@ BoxOptions parse_box_args(std::span<const std::string_view> args) {
 
 BoxBody::BoxBody(const GameDir& game, std::filesystem::path config_path) : game_(game), stats_(game) {
     if (!config_path.empty()) config_.load(config_path);
-    actions_ = std::make_unique<ActionsUi>(config_, std::move(config_path));
+    // A display forwards UI events, but the physical scan codes for rebinding stay on that display.
+    actions_ = std::make_unique<ActionsUi>(config_, std::move(config_path), false);
     // The mount answers' room test in the zone's collision and its doors (not the zone objects' moving parts).
     mount_answers_.step = &step_;
     mount_answers_.with_world = [this](const std::function<void(const MoveWorld*)>& fn) {
@@ -226,8 +232,31 @@ void BoxBody::load(const std::string& short_name) {
     if (nav_)
         nav_->zone_loaded(*collision_, regions_.empty() ? nullptr : &regions_,
                           navmesh_dir_ / nav::ZoneNav::cache_name(short_name));
+    // Share the collision mesh across boxes via SharedFileCache (always on for boxes, independent of
+    // assets.shared_memory, with per-item locks and a 10 s wait). Falls back to the private mesh on any failure.
+    if (!colmesh_cache_) {
+        SharedFileCache::Options opts;
+        opts.directory = platform::cache_dir() / "box_colmesh";
+        opts.budget_bytes = std::uint64_t{1} << 30; // 1 GiB
+        opts.wait_timeout = std::chrono::seconds(10);
+        opts.item_locks = true;
+        colmesh_cache_ = std::make_shared<SharedFileCache>(std::move(opts));
+    }
+    if (colmesh_cache_) {
+        auto flat = collision_->serialize_flat();
+        if (!flat.empty()) {
+            auto stored = colmesh_cache_->store(std::move(flat));
+            if (stored.mapped()) {
+                if (auto mapped = game::CollisionMesh::from_flat(std::move(stored))) {
+                    collision_ = std::move(*mapped);
+                    step_.zone_line.set_buried(game::find_buried_zone_lines(regions_, *collision_));
+                }
+            }
+        }
+    }
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    log::info("box: zone {} collision loaded in {} ms ({} triangles)", short_name, ms, collision_->triangles().size());
+    log::info("box: zone {} collision loaded in {} ms ({} triangles{})", short_name, ms, collision_->triangle_count(),
+              collision_->mapped() ? ", mapped" : "");
 }
 
 void BoxBody::update(net::GameConnection& conn, std::span<const core::StepClock::Step> steps, double origin_s) {
@@ -1049,6 +1078,9 @@ void BoxLogin::set_ui(std::optional<BoxUi> ui) {
     lua_ui_.reset(); // its settings saved
     ui_setup_ = std::move(ui);
     layout_for_.clear();
+    plugin_ui_pack_.clear();
+    plugin_ui_sources_.clear();
+    plugin_ui_rescan_ = {};
     if (!ui_setup_) {
         ui::clear_ui_fonts();
         return;
@@ -1092,7 +1124,54 @@ void BoxLogin::set_ui(std::optional<BoxUi> ui) {
     textures_->set_all_art(u.game_art);
     ui_api_->reload_game_files(); // (as the window's on a new pack)
     ui_api_->reset_bags();
+    sync_plugin_windows();
     log::info("box: user interface {} for the display", u.pack_id);
+}
+
+void BoxLogin::sync_plugin_windows() {
+    if (!lua_ui_ || !ui_setup_) return;
+    plugin::UiBridge* bridge = automation_ ? &automation_->plugin_ui() : nullptr;
+    ui_host_.plugin_ui = bridge;
+    const BoxUi& u = *ui_setup_;
+    const auto now = std::chrono::steady_clock::now();
+    if (plugin_ui_resolving_.valid() &&
+        plugin_ui_resolving_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto resolved = plugin_ui_resolving_.get();
+        const bool current = plugin_ui_resolving_pack_ == u.pack_id &&
+                             (bridge ? bridge->folders() == plugin_ui_resolving_sources_
+                                     : plugin_ui_resolving_sources_.empty());
+        if (current) {
+            std::vector<ui::lua::LuaUi::Folder> folders;
+            folders.reserve(resolved.size());
+            for (auto& [name, path] : resolved) folders.push_back({std::move(name), std::move(path)});
+            lua_ui_->set_folders(std::move(folders));
+        }
+    }
+    const bool same_sources = bridge ? bridge->folders() == plugin_ui_sources_ : plugin_ui_sources_.empty();
+    if (plugin_ui_pack_ == u.pack_id && same_sources && now < plugin_ui_rescan_) return;
+    if (plugin_ui_resolving_.valid()) return;
+    plugin_ui_pack_ = u.pack_id;
+    plugin_ui_sources_ = bridge ? bridge->folders() : decltype(plugin_ui_sources_){};
+    plugin_ui_rescan_ = now + std::chrono::seconds(1);
+    if (!bridge || plugin_ui_sources_.empty()) {
+        lua_ui_->set_folders({});
+        return;
+    }
+    ui::UiPack pack;
+    pack.id = u.pack_id;
+    pack.dir = u.pack_dir;
+    pack.base_dirs = u.base_dirs;
+    pack.base_ids = u.base_ids;
+    plugin_ui_resolving_pack_ = u.pack_id;
+    plugin_ui_resolving_sources_ = plugin_ui_sources_;
+    plugin_ui_resolving_ = core::file_writer().read([sources = plugin_ui_sources_, pack = std::move(pack)] {
+        std::vector<std::pair<std::string, std::filesystem::path>> folders;
+        for (const auto& [name, folder] : sources) {
+            auto path = ui::plugin_ui_folder(folder, pack);
+            if (!path.empty()) folders.emplace_back(name, std::move(path));
+        }
+        return folders;
+    });
 }
 
 void BoxLogin::load_ui_layout() {
@@ -1163,6 +1242,7 @@ void BoxLogin::frame_ui() {
     last_ui_frame_ = now;
     const int keyboard_request = GImGui->WantCaptureKeyboardNextFrame; // (NewFrame applies it, then clears it)
     ImGui::NewFrame();
+    sync_plugin_windows();
     ui_api_->begin_frame(true);
     lua_ui_->frame(true);
     // The scripts' and plugins' own ImGui windows (mq.imgui, OnUpdateImGui: E3's), as the window draws them after its
@@ -2116,6 +2196,7 @@ void BoxLogin::set_ui_host_hooks() {
     // window's ClientApp::option_value answers them; the machine's the display's, as it last sent them.
     const auto send = [this](const net::box::DisplayRequest& r) { return send_display_request(r); };
     h.find_option = [this](std::string_view o) -> std::optional<int> {
+        if (o.starts_with("speech_")) return std::nullopt;
         if (auto id = game::find_client_option(o))
             return conn_ ? std::optional<int>(conn_->client_options().get(*id)) : std::nullopt;
         if (o == "pet_window_popup") return ui_api_ ? ui_api_->window_setting("PetInfoWindow", "popup") : std::nullopt;

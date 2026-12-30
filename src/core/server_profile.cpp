@@ -200,6 +200,7 @@ std::optional<ServerProfile> load_profile(std::string_view id, const std::filesy
         }
         a.box = ini.get_int(section, "box", 0) != 0;
         a.save_password = ini.get_int(section, "save_password", 0) != 0;
+        a.password_imported = a.save_password && ini.get_int(section, "password_imported", 0) != 0;
         p.accounts.push_back(std::move(a));
     }
     return p;
@@ -234,6 +235,7 @@ static bool write_profile(const ServerProfile& profile, const std::filesystem::p
         if (!a.world.empty()) ini.set(section, "world", a.world);
         ini.set_int(section, "box", a.box ? 1 : 0);
         ini.set_int(section, "save_password", a.save_password ? 1 : 0);
+        if (a.save_password && a.password_imported) ini.set_int(section, "password_imported", 1);
         for (const SavedCharacter& c : a.characters) {
             const std::string key = c.name + "@" + c.world;
             ini.set(section, std::string(kCharPrefix) + key,
@@ -278,6 +280,15 @@ bool note_account_character(std::string_view id, std::string_view username, std:
     if (!a || (a->character == character && a->world == world)) return false;
     a->character = std::string(character);
     a->world = std::string(world);
+    return write_profile(*p, servers, false);
+}
+
+bool note_account_password_typed(std::string_view id, std::string_view username, const std::filesystem::path& servers) {
+    auto p = load_profile(id, servers);
+    if (!p) return false;
+    SavedAccount* a = find_account(*p, username);
+    if (!a || !a->password_imported) return false;
+    a->password_imported = false;
     return write_profile(*p, servers, false);
 }
 
@@ -336,6 +347,9 @@ const ServerProfile* find_profile(const std::vector<ServerProfile>& profiles, st
 std::string client_window_title(std::string_view server, std::string_view character) {
     std::string title = server.empty() ? std::string("Hailstone") : std::string(server);
     if (!character.empty()) title += " - " + std::string(character);
+    // Compare the title as SDL sees it, up to the first NUL, even when another client owns the stream.
+    const std::string_view shown(title.c_str());
+    if (iequals(shown, kStreamWindowTitle)) return std::string(shown) + " (game)";
     return title;
 }
 

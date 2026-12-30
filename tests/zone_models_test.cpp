@@ -5,16 +5,23 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <span>
 #include <string>
+#include <utility>
+#include <vector>
 #include <doctest/doctest.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/cloth_sheet.h"
 #include "assets/texture.h"
 #include "assets/ground_refine.h"
 #include "assets/zone.h"
 #include "core/byte_io.h"
+#include "game/iso_camera.h"
+#include "render/camera.h"
 #include "render/cloth_room.h"
+#include "render/culling.h"
 #include "render/zone_build.h"
 #include "render/zone_geometry.h"
 #include "render/zone_surface.h"
@@ -285,7 +292,7 @@ TEST_CASE("banners: the wall behind one limits its swing, and a closed room its 
     CHECK(inside.back == doctest::Approx(hung.back));
 }
 
-TEST_CASE("flags: the zone build cuts a placed flag's cloth, and a banner's less finely") {
+TEST_CASE("flags: the zone build cuts a placed flag's cloth, and a banner's by how tall its cells are") {
     assets::Zone zone;
     zone.objects["POKFLAG500_ACTORDEF"] = flag_model();
     assets::Placement p;
@@ -299,7 +306,208 @@ TEST_CASE("flags: the zone build cuts a placed flag's cloth, and a banner's less
     CHECK(triangles() == 2 + 8 * 16);
     auto& mesh = zone.objects.at("POKFLAG500_ACTORDEF");
     for (std::size_t i = 0; i < 4; ++i) mesh.vertices[i].position.x = i % 2 ? 26.0f : -2.0f;
-    CHECK(triangles() == 2 + 8 * 4);
+    CHECK(triangles() == 2 + 8 * 64); // one cell from bar to hem: in eight
+    // Three rows, as the game's animated ones have or more: in two.
+    mesh.vertices.resize(4);
+    mesh.cloth.resize(4);
+    mesh.indices.resize(6);
+    for (int row = 0; row < 4; ++row)
+        for (float x : {0.0f, 24.0f}) {
+            assets::Vertex v;
+            v.position = {x, 0.0f, 30.0f - 4.0f * static_cast<float>(row)};
+            mesh.vertices.push_back(v);
+            mesh.cloth.push_back(1);
+        }
+    for (std::uint32_t c : {4u, 6u, 8u})
+        for (std::uint32_t i : {c, c + 1, c + 3, c, c + 3, c + 2}) mesh.indices.push_back(i);
+    mesh.parts[1].index_count = 18;
+    CHECK(triangles() == 2 + 6 * 4);
+}
+
+// A wall with two banners built into it, each of two sides on vertices of their own, below a bar; EQG winding.
+assets::Mesh banner_wall() {
+    assets::Mesh m;
+    m.front_ccw = true;
+    m.materials.resize(2);
+    m.materials[0].frames = {"wall.dds"};
+    m.materials[1].frames = {"dz_shortbanner_c.dds"};
+    for (auto& material : m.materials) material.multipass_lighting = true;
+    const auto quad = [&](float x, float y, float z, float width, float height, bool back) {
+        const auto first = static_cast<std::uint32_t>(m.vertices.size());
+        for (const glm::vec2 c : {glm::vec2(0, 0), glm::vec2(1, 0), glm::vec2(1, 1), glm::vec2(0, 1)}) {
+            assets::Vertex v;
+            v.position = {x + c.x * width, y, z + c.y * height};
+            v.color = 0xff405060u;
+            m.vertices.push_back(v);
+        }
+        for (std::uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) m.indices.push_back(first + (back ? 3 - i : i));
+    };
+    const auto part = [&](std::uint32_t material, std::uint32_t from) {
+        assets::MeshPart p;
+        p.first_index = from;
+        p.index_count = static_cast<std::uint32_t>(m.indices.size()) - from;
+        p.material = material;
+        m.parts.push_back(p);
+    };
+    quad(-200, 20, 0, 400, 100, false);
+    for (float x : {-62.0f, 38.0f}) quad(x, 0, 60, 24, 1, false); // the bars
+    part(0, 0);
+    const auto from = static_cast<std::uint32_t>(m.indices.size());
+    for (float x : {-60.0f, 40.0f})
+        for (bool back : {false, true}) quad(x, 0, 20, 20, 40, back);
+    part(1, from);
+    return m;
+}
+
+TEST_CASE("banners: those built into the terrain are found by their texture and hang from its bars") {
+    auto wall = banner_wall();
+    wall.cloth = assets::built_in_cloth(wall);
+    REQUIRE(wall.cloth.size() == wall.vertices.size());
+    for (std::size_t v = 0; v < wall.cloth.size(); ++v) CHECK(wall.cloth[v] == (v < 12 ? 0 : 1));
+    const auto built = render::built_in_cloths(wall);
+    REQUIRE(built.cloths.size() == 2);
+    CHECK(built.triangles == std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1});
+    for (const auto& cloth : built.cloths) {
+        CHECK(cloth.hangs);
+        CHECK(cloth.hoist == 60.0f);
+        CHECK(cloth.length == 40.0f);
+        CHECK(cloth.mesh.indices.size() == 3 * 4 * 64);
+    }
+
+    // No bar over the second: it stays with the terrain.
+    auto bare = wall;
+    for (std::size_t v = 8; v < 12; ++v) bare.vertices[v].position.z -= 60.0f;
+    const auto one = render::built_in_cloths(bare);
+    CHECK(one.cloths.size() == 1);
+    CHECK(one.triangles == std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0});
+
+    // The texture on a drape that is no flat sheet as well, or sewn to the wall: none move.
+    auto drape = wall;
+    for (std::size_t v : {21u, 25u}) drape.vertices[v].position.y += 15.0f;
+    CHECK(assets::built_in_cloth(drape).empty());
+    auto sewn = wall;
+    sewn.indices[0] = 12;
+    CHECK(assets::built_in_cloth(sewn).empty());
+    auto plain = wall;
+    plain.materials[1].frames = {"flagstone.dds"};
+    CHECK(assets::built_in_cloth(plain).empty());
+    auto damaged = wall;
+    damaged.indices.back() = 1000;
+    CHECK(assets::built_in_cloth(damaged).empty());
+}
+
+TEST_CASE("banners: the zone build draws a built-in one once, swaying, whatever the lights") {
+    assets::Zone zone;
+    zone.from_eqg = true;
+    zone.terrain.push_back(banner_wall());
+    const auto triangles = [&](const render::ZoneBuild& built) {
+        std::size_t n = 0;
+        for (const auto& d : built.draws) n += d.index_count / 3;
+        return n;
+    };
+    render::ZoneRenderOptions options;
+    SUBCASE("alone") {}
+    SUBCASE("with the point lights of multi-pass lighting") {
+        options.multipass_lighting = true;
+        assets::PointLight light;
+        light.position = {0, -10, 40};
+        light.color = glm::vec3(1.0f);
+        light.radius = 300.0f;
+        zone.lights.push_back(light);
+    }
+    render::ZoneBuild still;
+    REQUIRE(render::build_zone(still, zone, options, 64));
+    CHECK(triangles(still) == 14);
+    zone.terrain[0].cloth = assets::built_in_cloth(zone.terrain[0]);
+    render::ZoneBuild moving;
+    REQUIRE(render::build_zone(moving, zone, options, 64));
+    CHECK(triangles(moving) == 6 + 2 * 4 * 64);
+    std::size_t swaying = 0;
+    for (const auto& v : moving.vertices) swaying += v.sway().z <= -2.0f;
+    CHECK(swaying > 0);
+    for (const auto& d : moving.draws)
+        if (d.index_count / 3 > 6) CHECK_FALSE(d.multipass);
+}
+
+TEST_CASE("banners: without an animation the cloth is the thin upright sheet among the materials") {
+    auto model = banner_model();
+    const auto expected = std::exchange(model.cloth, {});
+    CHECK(assets::cloth_sheet(model) == expected);
+    model.cloth = expected;
+    CHECK(render::flag_cloth(model));
+    model.cloth.clear();
+
+    // A bar's flat end cap is no cloth.
+    auto capped = model;
+    assets::MeshPart cap;
+    cap.first_index = static_cast<std::uint32_t>(capped.indices.size());
+    cap.index_count = 3;
+    cap.material = 2;
+    capped.materials.emplace_back();
+    const auto first = static_cast<std::uint32_t>(capped.vertices.size());
+    for (const glm::vec3 at : {glm::vec3(26, 0, 30), glm::vec3(27, 0, 30), glm::vec3(26, 0, 31)}) {
+        assets::Vertex v;
+        v.position = at;
+        capped.vertices.push_back(v);
+    }
+    for (std::uint32_t i = 0; i < 3; ++i) capped.indices.push_back(first + i);
+    capped.parts.push_back(cap);
+    auto with_cap = expected;
+    with_cap.resize(capped.vertices.size(), 0);
+    CHECK(assets::cloth_sheet(capped) == with_cap);
+
+    // Nor are the flat things a cloth hangs from: a carved board wider than it, or chains, even taller ones.
+    for (const float height : {24.0f, 60.0f}) {
+        CAPTURE(height);
+        auto held = model;
+        const auto at_vertex = static_cast<std::uint32_t>(held.vertices.size());
+        assets::MeshPart board;
+        board.first_index = static_cast<std::uint32_t>(held.indices.size());
+        board.index_count = 6;
+        board.material = 2;
+        held.materials.emplace_back();
+        for (const float z : {31.0f, 31.0f + height})
+            for (const float x : {-4.0f, 28.0f}) {
+                assets::Vertex v;
+                v.position = {x, 0.0f, z};
+                held.vertices.push_back(v);
+            }
+        for (std::uint32_t i : {0u, 1u, 3u, 0u, 3u, 2u}) held.indices.push_back(at_vertex + i);
+        held.parts.push_back(board);
+        auto with_board = expected;
+        with_board.resize(held.vertices.size(), 0);
+        CHECK(assets::cloth_sheet(held) == with_board);
+        // As wide as the cloth and as thin, it is a part of it.
+        for (std::size_t i = at_vertex; i < held.vertices.size(); ++i)
+            held.vertices[i].position.x = held.vertices[i].position.x < 0.0f ? 0.0f : 24.0f;
+        std::fill(with_board.begin() + at_vertex, with_board.end(), std::uint8_t{1});
+        CHECK(assets::cloth_sheet(held) == with_board);
+    }
+
+    // By the actor's name.
+    for (const char* name : {"KNFLAG101_ACTORDEF", "OBP_DZ_BANNER01.MOD", "OBJ_POSTBANRA.MOD", "PENNANT1_ACTORDEF"}) {
+        CAPTURE(name);
+        CHECK(assets::named_cloth_sheet(name, model) == expected);
+    }
+    for (const char* name : {"BANDIT1_ACTORDEF", "SNWBANKTWR200_ACTORDEF", "OBJ_CURTAIN.MOD"}) {
+        CAPTURE(name);
+        CHECK(assets::named_cloth_sheet(name, model).empty());
+    }
+
+    // Nothing but sheets, as the banners held at top and bottom are, or a single material: which holds which is not known.
+    auto sheets = model;
+    for (std::size_t i = 0; i < 4; ++i) sheets.vertices[i].position.z = i < 2 ? 18.0f : 30.0f;
+    CHECK(assets::cloth_sheet(sheets).empty());
+    auto one = model;
+    one.parts.erase(one.parts.begin());
+    CHECK(assets::cloth_sheet(one).empty());
+    // No sheet: a thick one.
+    auto thick = model;
+    thick.vertices[5].position.y = 12.0f;
+    CHECK(assets::cloth_sheet(thick).empty());
+    auto damaged = model;
+    damaged.indices.back() = 1000;
+    CHECK(assets::cloth_sheet(damaged).empty());
 }
 
 TEST_CASE("West Karana: only the floating willows share an extended generated model") {
@@ -869,6 +1077,20 @@ TEST_CASE("zone models: coverage maps stay with their own materials and water sk
     CHECK(bytes() == water);
 }
 
+TEST_CASE("only native terrain uses rotated detail sampling") {
+    assets::Zone zone;
+    zone.terrain.push_back(quad_model(1));
+    auto& m = zone.terrain[0].materials[0];
+    m.eqg_shader = assets::EqgShader::TerrainTile;
+    m.effect.detail_scale.w = 2.0f;
+    SUBCASE("stock") { zone.from_eqg = true; }
+    SUBCASE("native") { zone.native_world = true; }
+    render::ZoneBuild built;
+    REQUIRE(render::build_zone(built, zone, {}, 8));
+    REQUIRE(built.draws.size() == 1);
+    CHECK(built.draws.front().extra.w == (zone.native_world ? -2.0f : 2.0f));
+}
+
 TEST_CASE("terrain masks use data slots only when blending details") {
     assets::Zone zone;
     zone.terrain.push_back(quad_model(1));
@@ -1172,4 +1394,303 @@ TEST_CASE("classic rail repair separates collapsed sides from the shared top") {
         CHECK_FALSE(render::repair_timber_uvs(vertices, indices));
         CHECK(vertices.size() == 4);
     }
+}
+
+TEST_CASE("EQG woodland: keep the swaying tree nearby and fade to two distant cards") {
+    auto zone = zone_with(128, 1);
+    zone.from_eqg = true;
+    zone.draw_objects.clear();
+    for (auto& p : zone.placements) p.vertex_colors.clear();
+    auto& tree = zone.objects.at("TREE_ACTORDEF");
+    tree = quad_model(160);
+    tree.parts = {{0, 960, 0, false}};
+    for (std::size_t i = 0; i < tree.vertices.size(); ++i) {
+        auto& p = tree.vertices[i].position;
+        p.y = static_cast<float>(i / 4) * 0.1f;
+        p.z *= 8;
+    }
+    auto& mat = tree.materials.front();
+    mat.frames = {"leaves.tga"};
+    mat.blend = assets::BlendMode::Masked;
+    mat.eqg_shader = assets::EqgShader::Alpha;
+    ByteWriter image;
+    image.zeros(2);
+    image.le<std::uint8_t>(2);
+    image.zeros(9);
+    image.le<std::uint16_t>(2);
+    image.le<std::uint16_t>(2);
+    image.le<std::uint8_t>(24);
+    image.le<std::uint8_t>(0);
+    for (int i = 0; i < 12; ++i) image.le<std::uint8_t>(200);
+    zone.generated_files["leaves.tga"] = image.take();
+
+    std::uint32_t slots = 16;
+    bool shared = false;
+    SUBCASE("both bands") { shared = true; }
+    SUBCASE("room only for the original") {
+        shared = true;
+        slots = 2;
+    }
+    SUBCASE("missing leaf image") { zone.generated_files.clear(); }
+    SUBCASE("different light at one placement") { zone.placements.back().vertex_colors.assign(640, 0xffdddddd); }
+    SUBCASE("classic zone") { zone.from_eqg = false; }
+    render::ZoneBuild built;
+    REQUIRE(render::build_zone(built, zone, {}, slots));
+    CHECK(built.instances.size() == (shared ? 129 : 1));
+    if (!shared || slots == 2) {
+        REQUIRE(built.draws.size() == 1);
+        CHECK_FALSE(built.draws.front().lod.banded());
+        return;
+    }
+    REQUIRE(built.draws.size() == 2);
+    for (const auto& d : built.draws) {
+        const bool near_tree = d.index_count == 960;
+        CHECK(d.chunk_count == 128);
+        REQUIRE_FALSE(d.groves.empty());
+        CHECK(d.groves.back().end == d.chunk_count);
+        CHECK(d.groves.size() < d.chunk_count);
+        CHECK(built.chunks[d.first_chunk].sways == near_tree);
+        CHECK(d.frame_slots.at(0) != 0);
+        CHECK(render::lod_shows(d.lod, 100, render::kSceneLod) == near_tree);
+        CHECK(render::lod_shows(d.lod, 1500, render::kSceneLod));
+        CHECK(render::lod_shows(d.lod, 3000, render::kSceneLod) == !near_tree);
+        CHECK(render::lod_shows(d.lod, 100, render::kPointShadowLod) == near_tree);
+        if (!near_tree) {
+            CHECK(d.index_count == 12);
+            const auto& pixels = built.images.at(d.frame_slots.front()).image.mips.front();
+            CHECK(pixels.front() > pixels[pixels.size() / 2]);
+        }
+    }
+}
+
+namespace {
+
+// A flat 1200 x 1200 zone with one kind of tall masked plant placed four times: enough level ground and placements
+// for build_zone to grow the land's trees on the horizon past the zone's edge.
+assets::Zone land_tree_zone() {
+    assets::Zone zone;
+    zone.name = "testland";
+    zone.bounds_min = {-600.0f, -600.0f, 0.0f};
+    zone.bounds_max = {600.0f, 600.0f, 40.0f};
+    assets::Mesh ground;
+    assets::Material grass;
+    grass.name = "grass";
+    grass.frames = {"grass.bmp"};
+    ground.materials.push_back(grass);
+    constexpr int kCells = 12;
+    constexpr float kSide = 1200.0f;
+    constexpr float kStep = kSide / kCells;
+    constexpr float kHalf = kSide * 0.5f;
+    const auto n = static_cast<std::uint32_t>(kCells + 1);
+    for (int y = 0; y <= kCells; ++y)
+        for (int x = 0; x <= kCells; ++x) {
+            assets::Vertex v;
+            v.position = {-kHalf + kStep * static_cast<float>(x), -kHalf + kStep * static_cast<float>(y), 0.0f};
+            v.normal = {0.0f, 0.0f, 1.0f};
+            v.uv = {v.position.x / 128.0f, v.position.y / 128.0f};
+            ground.vertices.push_back(v);
+        }
+    for (int y = 0; y < kCells; ++y)
+        for (int x = 0; x < kCells; ++x) {
+            const auto at = static_cast<std::uint32_t>(y) * n + static_cast<std::uint32_t>(x);
+            ground.indices.insert(ground.indices.end(), {at, at + 1, at + n + 1, at, at + n + 1, at + n});
+        }
+    assets::MeshPart part;
+    part.index_count = static_cast<std::uint32_t>(ground.indices.size());
+    ground.parts.push_back(part);
+    zone.terrain.push_back(std::move(ground));
+
+    assets::Mesh tree;
+    assets::Material leaves;
+    leaves.name = "tree";
+    leaves.frames = {"leaves.tga"};
+    leaves.blend = assets::BlendMode::Masked;
+    tree.materials.push_back(leaves);
+    for (int k = 0; k < 8; ++k) {
+        assets::Vertex v;
+        v.position = {(k & 1) ? 4.0f : -4.0f, (k & 2) ? 4.0f : -4.0f, (k & 4) ? 40.0f : 0.0f};
+        v.normal = glm::normalize(v.position - glm::vec3(0.0f, 0.0f, 20.0f));
+        v.uv = {(k & 1) ? 1.0f : 0.0f, (k & 4) ? 1.0f : 0.0f};
+        tree.vertices.push_back(v);
+    }
+    tree.indices = {0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1,
+                    2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3};
+    assets::MeshPart tree_part;
+    tree_part.index_count = static_cast<std::uint32_t>(tree.indices.size());
+    tree.parts.push_back(tree_part);
+    zone.objects["TREE_ACTORDEF"] = std::move(tree);
+    for (int i = 0; i < 4; ++i) {
+        assets::Placement p;
+        p.actor = "TREE_ACTORDEF";
+        p.transform = glm::translate(glm::mat4(1.0f),
+                                     glm::vec3(i % 2 ? 100.0f : -100.0f, i < 2 ? -100.0f : 100.0f, 0.0f));
+        zone.placements.push_back(std::move(p));
+    }
+    // A 2 x 2 opaque TGA the impostor reads for the tree's leaves.
+    ByteWriter image;
+    image.zeros(2);
+    image.le<std::uint8_t>(2);
+    image.zeros(9);
+    image.le<std::uint16_t>(2);
+    image.le<std::uint16_t>(2);
+    image.le<std::uint8_t>(24);
+    image.le<std::uint8_t>(0);
+    for (int i = 0; i < 12; ++i) image.le<std::uint8_t>(200);
+    zone.generated_files["leaves.tga"] = image.take();
+    return zone;
+}
+
+bool same_run(const render::ZoneRun& a, const render::ZoneRun& b) {
+    return a.first_index == b.first_index && a.index_count == b.index_count && a.instance == b.instance &&
+           a.instance_count == b.instance_count;
+}
+
+bool same_runs(const std::vector<render::ZoneRun>& a, const std::vector<render::ZoneRun>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (!same_run(a[i], b[i])) return false;
+    return true;
+}
+
+std::vector<render::ZoneRun> test_draw_runs(const render::ZoneDraw& d, std::span<const render::ZoneChunk> chunks,
+                                            const render::Frustum& frustum, const render::ZoneLod& lod) {
+    std::vector<render::ZoneRun> out;
+    const auto keep = [&](const render::ZoneChunk& c) {
+        return render::box_in_frustum(frustum, render::Box{c.box_min, c.box_max});
+    };
+    render::zone_draw_runs(d, chunks, lod, render::kSceneLod, keep, [&](const render::ZoneRun& r) { out.push_back(r); });
+    return out;
+}
+
+render::ZoneBandRuns test_draw_band_runs(const render::ZoneDraw& d, std::span<const render::ZoneChunk> chunks,
+                                         const render::Frustum& frustum, const render::ZoneLod& lod,
+                                         const glm::vec3& eye) {
+    render::ZoneBandRuns out;
+    const auto keep = [&](const render::ZoneChunk& c) {
+        return render::box_in_frustum(frustum, render::Box{c.box_min, c.box_max});
+    };
+    render::zone_band_runs(d, chunks, lod, render::kSceneLod, eye, keep, out);
+    return out;
+}
+
+bool same_band_runs(const render::ZoneBandRuns& a, const render::ZoneBandRuns& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t band = 0; band < a.size(); ++band) {
+        if (a[band].size() != b[band].size()) return false;
+        for (std::size_t i = 0; i < a[band].size(); ++i)
+            if (!same_run(a[band][i].run, b[band][i].run)) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("Land trees are culled in groves whose boxes hold their trees, and tighter boxes drop some") {
+    const auto zone = land_tree_zone();
+    render::ZoneRenderOptions options;
+    options.threads = 1;
+    render::ZoneBuild built;
+    REQUIRE(render::build_zone(built, zone, options, 64));
+
+    std::vector<std::size_t> tree_draws;
+    for (std::size_t i = 0; i < built.draws.size(); ++i)
+        if (built.draws[i].land_trees) tree_draws.push_back(i);
+    REQUIRE_FALSE(tree_draws.empty());
+
+    std::vector<glm::vec3> tree_centres;
+    for (const std::size_t di : tree_draws) {
+        const render::ZoneDraw& d = built.draws[di];
+        REQUIRE(d.chunk_count > 0);
+        REQUIRE_FALSE(d.groves.empty());
+        CHECK(d.groves.back().end == d.chunk_count);
+        std::uint32_t begin = 0;
+        for (const auto& group : d.groves) {
+            CHECK(group.end > begin);
+            CHECK(group.end <= d.chunk_count);
+            for (std::uint32_t k = begin; k < group.end; ++k) {
+                const render::ZoneChunk& c = built.chunks[d.first_chunk + k];
+                CHECK(glm::all(glm::greaterThanEqual(c.box_min, group.low)));
+                CHECK(glm::all(glm::lessThanEqual(c.box_max, group.high)));
+            }
+            begin = group.end;
+        }
+        for (std::uint32_t k = 0; k < d.chunk_count; ++k) {
+            const render::ZoneChunk& c = built.chunks[d.first_chunk + k];
+            tree_centres.push_back(0.5f * (c.box_min + c.box_max));
+        }
+    }
+    REQUIRE_FALSE(tree_centres.empty());
+
+    std::vector<render::ZoneDraw> empty_draws, tight_draws;
+    for (const std::size_t di : tree_draws) {
+        const render::ZoneDraw& d = built.draws[di];
+        render::ZoneDraw empty = d;
+        empty.groves.clear();
+        empty_draws.push_back(std::move(empty));
+        render::ZoneDraw tight = d;
+        for (auto& group : tight.groves) {
+            const glm::vec3 middle = 0.5f * (group.low + group.high);
+            group.low = group.high = middle;
+        }
+        tight_draws.push_back(std::move(tight));
+    }
+
+    struct TestCamera {
+        glm::mat4 view_proj;
+        glm::vec3 eye;
+    };
+    constexpr int kCentres = 30;
+    constexpr float kDegrees[] = {63.0f, 119.0f};
+    std::vector<TestCamera> cameras;
+    for (const float degrees : kDegrees) {
+        for (int ci = 0; ci < kCentres; ++ci) {
+            const glm::vec3 centre = tree_centres[static_cast<std::size_t>(ci) * tree_centres.size() /
+                                                  static_cast<std::size_t>(kCentres)];
+            for (int kind = 0; kind < 4; ++kind) {
+                const float angle =
+                    2.0f * 3.14159265358979323846f * (static_cast<float>(ci) + 0.25f * static_cast<float>(kind)) /
+                    static_cast<float>(kCentres);
+                const glm::vec3 side(std::cos(angle), std::sin(angle), 0.0f);
+                render::FlyCamera camera;
+                camera.fov_units = game::iso_fov_units(degrees);
+                camera.near_plane = 1.0f;
+                if (kind == 0)
+                    camera.position = centre + side * 40.0f; // in the trees
+                else if (kind == 1)
+                    camera.position = centre + side * 300.0f + glm::vec3(0.0f, 0.0f, 20.0f); // round them
+                else if (kind == 2)
+                    camera.position = centre + side * 600.0f + glm::vec3(0.0f, 0.0f, 400.0f); // above
+                else
+                    camera.position = centre - side * 150.0f + glm::vec3(0.0f, 0.0f, 700.0f); // high above
+                const glm::vec3 to = centre - camera.position;
+                camera.yaw = std::atan2(to.y, to.x);
+                camera.pitch = std::atan2(to.z, std::hypot(to.x, to.y));
+                const glm::mat4 proj = camera.projection(1280, 720, 16000.0f);
+                cameras.push_back({proj * camera.view(), camera.position});
+            }
+        }
+    }
+    REQUIRE(cameras.size() >= 200);
+
+    bool tighter_changes_any = false;
+    for (const TestCamera& camera : cameras) {
+        const render::Frustum frustum = render::frustum_from(camera.view_proj);
+        render::ZoneLod lod;
+        lod.eye = camera.eye;
+        for (std::size_t i = 0; i < tree_draws.size(); ++i) {
+            const render::ZoneDraw& d = built.draws[tree_draws[i]];
+            const auto real = test_draw_runs(d, built.chunks, frustum, lod);
+            const auto empty = test_draw_runs(empty_draws[i], built.chunks, frustum, lod);
+            CHECK(same_runs(real, empty));
+            const auto tight = test_draw_runs(tight_draws[i], built.chunks, frustum, lod);
+            if (!same_runs(tight, empty)) tighter_changes_any = true;
+
+            const auto real_bands = test_draw_band_runs(d, built.chunks, frustum, lod, camera.eye);
+            const auto empty_bands = test_draw_band_runs(empty_draws[i], built.chunks, frustum, lod, camera.eye);
+            CHECK(same_band_runs(real_bands, empty_bands));
+            const auto tight_bands = test_draw_band_runs(tight_draws[i], built.chunks, frustum, lod, camera.eye);
+            if (!same_band_runs(tight_bands, empty_bands)) tighter_changes_any = true;
+        }
+    }
+    CHECK(tighter_changes_any);
 }

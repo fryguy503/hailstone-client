@@ -483,7 +483,9 @@ const UiTextures::Texture* UiTextures::load_interface_content(std::uint64_t scop
     const std::string_view name(key.data(), key.size());
     auto found = files_.find(name);
     if (found == files_.end()) {
-        auto entry = upload(std::move(*image), file_name(name), std::string(relative));
+        // Give the verified file's u:<path> name so a display showing a headless box can resolve it via interface_file()
+        // while resolve() continues to reject bare c: content keys.
+        auto entry = upload(std::move(*image), "u:" + generic_path_utf8(approved), std::string(relative));
         if (!entry) return nullptr;
         make_room();
         found = files_.emplace(std::string(name), File{std::move(entry), 0, std::nullopt}).first;

@@ -23,6 +23,7 @@ layout(std430, set = 0, binding = 1) readonly buffer Frame {
     vec4 classic;
     vec4 params;
     vec4 pushers[8];
+    vec4 player; // unused here: OpenGL links the stages only when both declare the same block
 } frame;
 
 #include "blade_shadow.glsl"

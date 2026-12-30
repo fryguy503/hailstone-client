@@ -2,6 +2,7 @@
 #include "render/rhi.h"
 #include "render/cloud_mask_choice.h"
 #include "render/heap_ranges.h"
+#include "render/lawn_cull.h"
 #include "render/sun_shafts.h"
 
 #include "platform/d3d12.h"
@@ -662,7 +663,15 @@ struct Slot {
     ComPtr<ID3D12Resource> color;
     Allocation environment, skyline;
     Allocation rings; // the target rings' instances (rhi::Rings), Rings::kMax of them
-    Allocation flora_lighting, flora_frame, flora_plants; // rhi::Flora's buffers, copied
+    Allocation flora_lighting, flora_frame, flora_plants, flora_corners; // rhi::Flora's buffers, copied
+    // Skipping hidden grass (flora_passes.inc cull_lawn): the depth's tiles, the squares kept, the draws' commands (and as
+    // they begin, uploaded), and their counts read back. `asked`: the draws of this slot's last frame that were tested.
+    struct LawnCull {
+        ComPtr<ID3D12Resource> tiles, kept, commands, read;
+        UINT64 tile_bytes = 0, kept_bytes = 0;
+        Allocation begin;
+        FloraCounts asked;
+    } lawn_cull;
     // rhi::Actors' buffers, copied: the bones, lighting, lamp records, view records, lamp shadows and constants.
     Allocation actor_bones, actor_lighting, actor_lamps, actor_views, actor_lamp_shadows, actor_lamp_constants;
     // rhi::Zone's, copied: the Scene block, the motion rows, the lamp shadows and constants.
@@ -858,6 +867,12 @@ private:
     // scene's draws at its index, after the rings there.
     void prepare_flora(const Frame& frame, Slot& slot, UINT samples);
     void draw_flora();
+    // Skipping hidden grass: its buffers, with the last use's counts read (prepare); then the test, with the push block's
+    // jittered matrix (draw_flora). False: every square is drawn.
+    void prepare_lawn_cull(const Flora& flora, Slot& slot, UINT samples);
+    bool cull_lawn(const float* view_proj);
+    LawnCullPipelines lawn_cull_;
+    bool lawn_cull_ready_ = false; // this frame's buffers are made
     FloraPipelines flora_pipelines_;
     const Flora* flora_ = nullptr; // this frame's, until drawn
     bool flora_drawn_ = false;

@@ -17,20 +17,61 @@ std::vector<std::string> box_start_args(const BoxEntry& e, const BoxSet& set, co
     else args.push_back("--no-enter");
     if (!e.world.empty()) args.insert(args.end(), {"--world", e.world});
     if (e.minimized) args.push_back("--minimized");
+    if (e.headless && set.show_console) args.push_back("--console");
     if (set.background_fps != 0) args.insert(args.end(), {"--background-fps", std::to_string(set.background_fps)});
     if (!a.game_dir.empty()) args.insert(args.end(), {"--game-dir", a.game_dir});
     if (!a.classic_dir.empty()) args.insert(args.end(), {"--classic-dir", a.classic_dir});
     return args;
 }
 
-bool BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point now) {
-    set_ = set;
+void BoxLauncher::clear() {
     windows_.clear();
+    sets_.clear();
+}
+
+void BoxLauncher::keep_set(const BoxSet& set) {
+    for (auto& s : sets_)
+        if (iequals(s.name, set.name)) {
+            s = set;
+            return;
+        }
+    sets_.push_back(set);
+}
+
+const BoxSet& BoxLauncher::set_of(std::size_t i) const {
+    static const BoxSet none;
+    if (i < windows_.size())
+        for (const auto& s : sets_)
+            if (iequals(s.name, windows_[i].set)) return s;
+    return none;
+}
+
+bool BoxLauncher::has_set(std::string_view name) const {
+    return std::any_of(sets_.begin(), sets_.end(), [&](const BoxSet& s) { return iequals(s.name, name); });
+}
+
+BoxSet BoxLauncher::all_sets() const {
+    if (sets_.empty()) return {};
+    BoxSet all = sets_.front();
+    for (std::size_t k = 1; k < sets_.size(); ++k) {
+        all.name += ", " + sets_[k].name;
+        for (const auto& e : sets_[k].entries)
+            if (std::none_of(all.entries.begin(), all.entries.end(),
+                             [&](const BoxEntry& x) { return iequals(x.username, e.username); }))
+                all.entries.push_back(e);
+    }
+    return all;
+}
+
+bool BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point now) {
+    clear();
+    keep_set(set);
     any_started_ = false;
     for (const auto& e : set.entries) {
         if (!e.on) continue;
         Window w;
         w.entry = e;
+        w.set = set.name;
         windows_.push_back(std::move(w));
     }
     // This window plays the first entry that is not a box (an entry ticked Box always starts as one), moved to the
@@ -53,13 +94,14 @@ bool BoxLauncher::start(const BoxSet& set, bool self_plays, Clock::time_point no
 std::size_t BoxLauncher::add(const BoxSet& set, const std::vector<std::size_t>& entries,
                              std::string_view self_account) {
     if (windows_.empty()) any_started_ = false; // (this window is already playing: the first start need not wait)
-    set_ = set;
+    keep_set(set);
     if (!self_account.empty() && !find_account(self_account)) {
         const auto e = std::find_if(set.entries.begin(), set.entries.end(),
                                     [&](const BoxEntry& x) { return iequals(x.username, self_account); });
         if (e != set.entries.end()) {
             Window w;
             w.entry = *e;
+            w.set = set.name;
             w.self = true;
             w.state = BoxWindowState::InWorld; // (its own status follows, report())
             w.launches = 1;
@@ -73,12 +115,15 @@ std::size_t BoxLauncher::add(const BoxSet& set, const std::vector<std::size_t>& 
         if (!self_account.empty() && iequals(e.username, self_account)) continue;
         if (const auto i = find_account(e.username)) {
             if (!relaunch(*i)) continue; // this window's, or running, or already waiting
+            if (!iequals(windows_[*i].set, set.name)) windows_[*i].launches = 0; // (another set's crashes do not count)
             windows_[*i].entry = e;
+            windows_[*i].set = set.name;
             ++waiting;
             continue;
         }
         Window w;
         w.entry = e;
+        w.set = set.name;
         windows_.push_back(std::move(w));
         ++waiting;
     }
@@ -102,8 +147,9 @@ std::optional<std::size_t> BoxLauncher::due(Clock::time_point now) const {
     for (std::size_t i = 0; i < windows_.size() && !next; ++i)
         if (windows_[i].state == BoxWindowState::Waiting && !windows_[i].skipped) next = i;
     if (!next) return std::nullopt;
-    if (any_started_ && now - last_start_ < std::chrono::seconds(set_.delay)) return std::nullopt;
-    if (set_.pacing == BoxPacing::Ready && loading(now) >= std::max(1, set_.max_loading)) return std::nullopt;
+    const BoxSet& set = set_of(*next);
+    if (any_started_ && now - last_start_ < std::chrono::seconds(set.delay)) return std::nullopt;
+    if (set.pacing == BoxPacing::Ready && loading(now) >= std::max(1, set.max_loading)) return std::nullopt;
     return next;
 }
 
@@ -150,7 +196,7 @@ bool BoxLauncher::exited(int process, int code) {
     const bool crashed = code != 0 && !w.quit_sent;
     w.state = crashed ? BoxWindowState::Crashed : BoxWindowState::Exited;
     if (crashed) w.note = "Closed with error " + std::to_string(code);
-    if (crashed && set_.relaunch && w.launches <= kMaxRelaunches) {
+    if (crashed && set_of(*i).relaunch && w.launches <= kMaxRelaunches) {
         w.state = BoxWindowState::Waiting;
         w.note = "Starting again after a crash";
         return true;

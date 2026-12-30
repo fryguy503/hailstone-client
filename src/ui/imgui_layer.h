@@ -228,6 +228,11 @@ public:
     // mode: the SDL3 backend drives it); off, ImGui gets nothing from the pad. Applied at the next new_frame. The pad's
     // pointer (platform::Window::pad_pointer, cursor mode) reaches ImGui as the mouse's place and buttons.
     void set_pad_navigation(bool on) { pad_nav_ = on; }
+    // A live foreground pointer replaces both the system cursor and ImGui's cached pad / fast pointer.
+    void set_cursor_overlay(bool on) {
+        if (cursor_overlay_ != on) window_changed_ = true;
+        cursor_overlay_ = on;
+    }
     // The interface locked (/safelock, game/option_commands.h): __ProcessMouseEvents gives the windows no mouse, so
     // from the next new_frame no button press or wheel (the mouse's or the pad pointer's) reaches ImGui; releases
     // still do, so nothing stays held.
@@ -287,6 +292,7 @@ private:
     bool live_overlays_active_ = false;
     bool pad_nav_applied_ = false;
     void* nav_pad_ = nullptr;                  // the SDL_Gamepad ImGui's backend was given
+    bool cursor_overlay_ = false;
     bool pointer_left_ = false, pointer_right_ = false; // the pad pointer's buttons as ImGui has them
     std::string focus_request_;
     int focus_frames_ = 0;

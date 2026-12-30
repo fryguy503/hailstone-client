@@ -318,6 +318,7 @@ struct MeshEmitter {
     std::shared_ptr<const ObjectAnimation> cloud_animation{};
     std::uint32_t cloud_animation_node = 0;
     bool secondary = false;
+    bool head = false;
     bool operator==(const MeshEmitter&) const = default;
 };
 
@@ -372,6 +373,7 @@ struct MeshGlow {
     // are unused (game::EffectRun::set_spawn_pose).
     bool spawn_bones = false;
     bool secondary = false;
+    bool head = false;
     bool operator==(const MeshGlow&) const = default;
 };
 
@@ -400,6 +402,8 @@ private:
     static std::uint64_t next() noexcept;
     std::uint64_t value_;
 };
+
+enum class AttachmentSlot : std::uint8_t { Body, Primary, Secondary, Head };
 
 struct CharacterMesh {
     struct SkinBinding {
@@ -442,6 +446,20 @@ struct CharacterMesh {
     // How far equipment can reach in the model's clips, found once when dressed. Zero without attachments.
     float held_reach = 0.0f;
     std::uint32_t first_held_vertex = 0; // attached geometry follows the body vertices
+    // The index range of each separately attached item, and its box in the host bone's frame. A moving item
+    // uses its rest box so its own animation does not keep switching the camera fade on and off.
+    struct Attachment {
+        AttachmentSlot slot = AttachmentSlot::Body;
+        int bone = -1;
+        glm::vec3 lo{0.0f}, hi{0.0f};
+        std::uint32_t first_index = 0, index_count = 0;
+    };
+    std::array<Attachment, 3> attachments{};
+    AttachmentSlot attachment_slot(std::uint32_t index) const {
+        for (const auto& a : attachments)
+            if (index >= a.first_index && index - a.first_index < a.index_count) return a.slot;
+        return AttachmentSlot::Body;
+    }
     std::size_t retained_bytes(std::unordered_set<const EmitterDefinition*>* shared_clouds = nullptr,
                               std::unordered_set<const ObjectAnimation*>* shared_animations = nullptr) const;
 };

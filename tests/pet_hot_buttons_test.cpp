@@ -3,6 +3,7 @@
 // hot buttons are, and checked while its toggle command is on.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "core/game_dir.h"
 #include "game/hotbuttons.h"
 #include "game/pet_buttons.h"
+#include "mock_server/harness.h"
 #include "net/game_connection.h"
 #include "core/byte_io.h"
 #include "net/packet_io.h"
@@ -270,6 +272,79 @@ TEST_CASE("Pet hot buttons: a pet window button dragged to a bar, lit while its 
         lua_close(L);
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Pet window: named controls follow the current pet without changing assigned commands") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &rig.conn;
+    app::UiApi api(host);
+    std::unique_ptr<lua_State, decltype(&lua_close)> lua(luaL_newstate(), lua_close);
+    auto* L = lua.get();
+    luaL_openlibs(L);
+    lua_newtable(L);
+    api.register_functions(L);
+    lua_setglobal(L, "hs");
+    api.begin_frame();
+    CHECK(run(L, R"lua(
+        pet = 'PetInfoWindow'
+        win = hs.UI.windows
+        function state(id)
+            local enabled, checked = win.ChildState(pet, 'PetCommand_' .. id)
+            return tostring(enabled) .. '/' .. tostring(checked)
+        end
+        return state('follow')
+    )lua") == "false/false");
+
+    // Moving guard to slot 1 leaves no stock button for follow.
+    host.pet_buttons.choose(1, game::pet_command_index("guard") + 1);
+    const auto saved = host.pet_buttons.save();
+    auto spawn = test::make_spawn("Frostfang", 104, 1, 42, -280.0f, -148.0f, 3.5f);
+    spawn.is_pet = true;
+    spawn.pet_owner_id = rig.conn.world().player_id;
+    rig.server.add_spawn(spawn);
+    REQUIRE(rig.until([&] { return rig.conn.pets().focused == spawn.spawn_id; }));
+    api.begin_frame();
+    CHECK(run(L, "return state('follow')") == "true/false");
+    CHECK(run(L, "return state('leave')") == "true/false");
+    CHECK(run(L, "return (select(3, win.ChildState(pet, 'PetCommand_leave')))") == "104");
+    CHECK(run(L, "return state('unknown')") == "false/false");
+    CHECK(run(L, "return state('hold')") == "false/false"); // no ability granting hold
+    CHECK(run(L, "return win.ClickChild(pet, 'PetCommand_hold', 'left')") == "false");
+    CHECK_FALSE(rig.conn.pet_toggles()[6]);
+    CHECK(run(L, "return win.ClickChild(pet, 'PetCommand_follow', 'rightdown')") == "false");
+    CHECK(host.menus.empty());
+    CHECK(run(L, "return win.ClickChild(pet, 'PetCommand_follow', 'left')") == "true");
+    CHECK(run(L, "return state('follow')") == "true/true");
+    const auto& log = rig.server.zone_log;
+    REQUIRE(rig.until([&] { return test::MockEqServer::count(log, net::Op::PetCommands) == 1; }));
+    const auto packet = std::find_if(log.begin(), log.end(), [](const net::AppPacket& p) {
+        return net::is_op(p, net::Op::PetCommands);
+    });
+    REQUIRE(packet != log.end());
+    const auto issued = net::decode_pet_command(*packet);
+    REQUIRE(issued);
+    CHECK(issued->command == net::kPetFollow);
+
+    rig.server.zone.send_reliable(net::encode(net::PetCommandState{3, 0}));
+    REQUIRE(rig.until([&] { return !rig.conn.pet_toggles()[3]; }));
+    CHECK(run(L, "return state('follow')") == "true/false");
+    CHECK(run(L, "return hs.UI.cursor.PickUp(pet, 'PetCommand_follow')") == "false");
+    CHECK(run(L, "return hs.UI.cursor.PickUp(pet, 'PetCommand_guard')") == "true");
+    REQUIRE(host.cursor_button);
+    CHECK(host.cursor_button->slot == 1);
+    CHECK(host.pet_buttons.save() == saved);
+
+    rig.server.remove_spawn(spawn.spawn_id);
+    REQUIRE(rig.until([&] { return !rig.conn.world().spawns.contains(spawn.spawn_id); }));
+    api.begin_frame();
+    CHECK(run(L, "return state('follow')") == "false/false");
+    CHECK(run(L, "return (select(3, win.ChildState(pet, 'PetCommand_leave')))") == "nil");
+    CHECK(run(L, "return win.ClickChild(pet, 'PetCommand_follow', 'left')") == "false");
+    CHECK_FALSE(rig.conn.pet_toggles()[3]);
 }
 
 TEST_CASE("Pet toggles: the ini keys, GetPetCommandAvailable and ReissueToggledPetCommands") {

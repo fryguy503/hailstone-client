@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <glm/gtc/constants.hpp>
 
 #include "assets/character.h"
+#include "game/appearance.h"
 #include "game/world_state.h"
 #include "game_files.h"
 #include "app/drawn_actors.h"
@@ -173,6 +175,75 @@ TEST_CASE("Portable model tools pose explicit meshes synchronously and share the
     }
     CHECK(trace.buffers == 0);
     CHECK(trace.textures == 0);
+}
+
+TEST_CASE("Camera fading changes the colour draws of a held item or its owner without changing the pose") {
+    for (const bool gpu : {true, false}) {
+        CAPTURE(gpu);
+        Trace trace;
+        auto renderer = trace.renderer(gpu);
+        auto world = std::make_unique<game::WorldState>();
+        human(*world, 1);
+        auto& spawn = world->spawns.at(1);
+        spawn.appearance.material[game::kSlotPrimary] = 9;
+        PortableActors actors(renderer, library(true));
+        const auto base = actors.model_for(spawn);
+        REQUIRE(base);
+        auto model = std::make_shared<assets::CharacterModel>(*base);
+        model->bone_names = {"HUMR_POINT_TRACK"};
+        actors.set_spawn_model(1, model);
+        CameraFadeState fades;
+        for (int i = 0; i < 3; ++i) {
+            actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 0.1 * i);
+            actors.wait_idle();
+        }
+        const auto* mesh = actors.drawn_mesh(1);
+        REQUIRE(mesh);
+        REQUIRE(mesh->attachments[0].bone == 0);
+        REQUIRE(mesh->attachments[0].first_index > 0);
+        SpawnPose before;
+        REQUIRE(actors.spawn_pose(1, before));
+        for (auto fade : {CameraFade{1.0f, 0.5f}, CameraFade{0.5f}, CameraFade{}}) {
+            fades.begin();
+            fades.step(1, spawn.incarnation, fade, 1.0f);
+            actors.set_camera_fade(fades.finish());
+            actors.append(glm::mat4(1), glm::vec3(0), *world, 0, 1.0);
+            CHECK(actors.drawn_alpha(1) == 1.0f);
+            CHECK(actors.drawn_mesh(1) == mesh);
+            SpawnPose after;
+            REQUIRE(actors.spawn_pose(1, after));
+            CHECK(after.triangles == before.triangles);
+            const bool faded = fade != CameraFade{};
+            if (gpu) {
+                REQUIRE(present(renderer, finish(actors)));
+                CHECK((trace.opaque.count != 0) == (fade.body == 1.0f));
+                CHECK((trace.translucent.count != 0) == faded);
+                for (const auto& part : trace.parts) {
+                    const auto slot = mesh->attachment_slot(part.first_index);
+                    ActorPush push{};
+                    std::memcpy(&push, part.push, sizeof(push));
+                    CHECK(push.material.y == fade.opacity(slot));
+                    CHECK(part.pass == (fade.opacity(slot) < 1.0f ? 1u : 0u));
+                }
+            } else {
+                std::vector<rhi::Draw> draws;
+                actors.draws(draws, true);
+                REQUIRE_FALSE(draws.empty());
+                CHECK((draws.front().blend == rhi::Blend::Opaque) == (fade.body == 1.0f));
+                CHECK((draws.back().blend == rhi::Blend::Alpha) == faded);
+                const auto casters = actors.faded_casters();
+                CHECK(casters.empty() == !faded);
+                if (!faded) continue;
+                REQUIRE_FALSE(casters.empty());
+                const auto offset = static_cast<std::size_t>(casters.front().vertex_offset);
+                REQUIRE(offset < trace.vertices.size());
+                CHECK(trace.vertices.front().a == (fade.body == 1.0f ? 255 : 128));
+                CHECK(trace.vertices.at(offset - 1).a == 128);
+                CHECK(std::all_of(trace.vertices.begin() + casters.front().vertex_offset, trace.vertices.end(),
+                                  [](const auto& v) { return v.a == 255; }));
+            }
+        }
+    }
 }
 
 TEST_CASE("Portable actors tell the actors' effects their dressed mesh, pose and bones") {

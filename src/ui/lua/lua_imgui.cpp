@@ -2275,7 +2275,7 @@ void register_ui_api(lua_State *L) {
 	                            {"MouseButtonRight", ImGuiButtonFlags_MouseButtonRight}});
 	SetInts(L, "Key", {{"Escape", ImGuiKey_Escape}, {"Enter", ImGuiKey_Enter}, {"UpArrow", ImGuiKey_UpArrow},
 	                    {"DownArrow", ImGuiKey_DownArrow}, {"LeftArrow", ImGuiKey_LeftArrow}, {"RightArrow", ImGuiKey_RightArrow},
-	                    {"Space", ImGuiKey_Space}});
+	                    {"Space", ImGuiKey_Space}, {"Delete", ImGuiKey_Delete}});
 	// ui.Key.A .. ui.Key.Z and ui.Key["0"] .. ui.Key["9"]
 	lua_getfield(L, -1, "Key");
 	for (int i = 0; i < 26; ++i) {

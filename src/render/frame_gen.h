@@ -23,7 +23,7 @@ public:
     FrameGen(const FrameGen&) = delete;
     FrameGen& operator=(const FrameGen&) = delete;
 
-    // The motion images at the scene's size (made again on a change; the device is idle).
+    // The motion images at the scene's size (made again on a change; no frame in flight may use the old ones).
     void resize(VkExtent2D scene);
 
     // The pictures and maps the passes read. `pictures`: the two pictures without the UI (written in turn; set i makes

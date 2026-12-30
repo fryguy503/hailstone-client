@@ -179,8 +179,34 @@ TEST_CASE("Gamepad login: box sets get tags, edits of several at once, settings 
     // An import of something else says so
     ImGui::SetClipboardText("nothing here");
     f.click("##boxsetpick");
-    f.click("##row", 6);
+    f.click("##row", 5); // (nine rows now, scrolled by one to the picked set)
     CHECK(sets.size() == 2);
+
+    // Import from MQ autologin asks for the file, then its page: a wrong master password, the groups, Import.
+    f.click("##boxsetpick");
+    f.click("##row", 6);
+    CHECK(f.s->host.login_action == static_cast<int>(A::BoxMqPick));
+    f.login.box.mq_import = std::make_shared<ui::MqImport>();
+    f.s->frames(2);
+    MqLoginRead read;
+    read.db.master_hash = "$argon2id$v=19$m=16,t=4,p=1$YWJjZGVmZ2hpamtsbW5vcA$G/5zHq7oNUJerYRCvk5EYksQLp9quDvuP7rGEfWQb+w";
+    read.db.servers = {{"one", "world one"}};
+    read.db.groups.push_back({"trio", {}});
+    read.db.groups[0].entries.push_back({"third", "", "one", "dan", true});
+    ui::begin_mq_import(f.login, std::move(read));
+    f.click("##mqmaster");
+    f.type("wrong");
+    CHECK_FALSE(f.login.box.mq_import->error.empty());
+    f.click("##mqmaster");
+    f.type("hunter2");
+    REQUIRE(f.login.box.mq_import->state == ui::MqImport::State::Choose);
+    f.click("##mqrow2"); // the group off, and on again
+    CHECK_FALSE(f.login.box.mq_import->groups[0].on);
+    f.click("##mqrow2");
+    f.click("##mqgo");
+    CHECK(f.s->host.login_action == static_cast<int>(A::BoxMqImport));
+    f.click("##mqcancel");
+    CHECK_FALSE(f.login.box.mq_import);
     CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
 }
 

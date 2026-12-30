@@ -77,6 +77,8 @@ eq = {
   debug = function(s) T.logs[#T.logs + 1] = s end,
   get_data = function(k) T.gets = T.gets + 1; return T.data[k] end,
   get_zone_short_name = function() return T.zone end,
+  get_zone_id = function() return 202 end,
+  get_zone_instance_id = function() return 7 end,
   set_data = function(k, v) T.data[k] = v end,
   delete_data = function(k) T.data[k] = nil end,
   cross_zone_message_player_by_name = function(_, name, text) T.messages[#T.messages + 1] = name .. ": " .. text end,
@@ -278,6 +280,10 @@ function client(id, name, rank)
   function c:AccountID() return c.account end
   function c:GetID() return c.entity end
   function c:GetCleanName() return c.name end
+  function c:GetGroup() return c.group or { valid = false } end
+  function c:GetRaid() return c.raid or { valid = false } end
+  function c:IsClient() return not c.npc end
+  function c:CastToClient() assert(c:IsClient()); return c end
   function c:QueuePacket(p, reliable) c.sent[#c.sent + 1] = p; p.reliable = reliable end
   function c:Message() end
   function c:SetEntityVariable(k, v) c.vars[k] = v end
@@ -334,6 +340,57 @@ end
 function load_script()
   dofile(SCRIPT)
   event_encounter_load({ encounter = {} })
+end
+)lua";
+
+constexpr const char* kPingHarness = R"lua(
+-- The server's slots are zero-based. An empty slot or a member in another zone has no local entity.
+function ping_roster(raid)
+  local r = { valid = true, members = {}, groups = {} }
+  function r:add(slot, c, subgroup)
+    self.members[slot] = c
+    if raid then
+      c.raid = self
+      self.groups[slot] = subgroup or 0xffffffff
+    else
+      c.group = self
+    end
+  end
+  function r:GetMember(slot)
+    assert(slot >= 0 and slot < (raid and 72 or 6))
+    return self.members[slot] or { valid = false }
+  end
+  function r:GetGroupNumber(slot) return self.groups[slot] or 0xffffffff end
+  function r:GetGroup(c)
+    for slot, member in pairs(self.members) do if member == c then return self:GetGroupNumber(slot) end end
+    return 0xffffffff
+  end
+  return r
+end
+
+function ping_packet(action, bytes)
+  bytes = bytes or ""
+  local p = Packet(0x1447, 8 + #bytes)
+  p:WriteInt32(0, 0x47505348); p:WriteInt16(4, 1); p:WriteInt16(6, action)
+  if #bytes > 0 then p:WriteFixedLengthString(8, bytes, #bytes) end
+  return p
+end
+
+function ping_subscribe(c, on) send(c, ping_packet(on == false and 2 or 1)) end
+function ping_body(c, scope)
+  return string.format("1 %d 202 7 %d 0 0 0 25.50 -11.25 3.00", scope or 0, c:GetID())
+end
+function ping_send(c, scope)
+  local body = ping_body(c, scope)
+  send(c, ping_packet(3, body .. "\0"))
+  return body
+end
+function ping_check(p, sender, body)
+  local name = sender:GetCleanName()
+  assert(p.op == 0x1447 and p:ReadInt32(0) == 0x47505348 and p:ReadInt16(4) == 1 and p:ReadInt16(6) == 4)
+  assert(p:GetSize() == 8 + #name + 1 + #body + 1, "exact relay length")
+  assert(p:ReadString(8) == name and p:ReadString(9 + #name) == body, "server name and original payload")
+  assert(p:ReadInt8(8 + #name) == 0 and p:ReadInt8(p:GetSize() - 1) == 0)
 end
 )lua";
 
@@ -422,7 +479,7 @@ std::string run(const std::string& scenario) {
     lua_pushstring(L, path.c_str());
     lua_setglobal(L, "SCRIPT");
     std::string err;
-    const std::string harness = std::string(kHarness) + kManagementHarness;
+    const std::string harness = std::string(kHarness) + kPingHarness + kManagementHarness;
     if (luaL_dostring(L, harness.c_str()) != LUA_OK || luaL_dostring(L, scenario.c_str()) != LUA_OK)
         err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "error";
     lua_close(L);
@@ -1128,6 +1185,213 @@ end
 )lua");
 }
 
+TEST_CASE("Server script: ping advertisement follows the feature and global switches on modern settings only") {
+    check_run(R"lua(
+load_script()
+local a, b = client(1, "Alpha"), client(2, "Bravo")
+local group = ping_roster(false)
+group:add(0, a); group:add(1, b)
+management_settings(a, 4 + 16, 0)
+management_settings(b, 0, nil, true)
+ping_subscribe(a); ping_subscribe(b)
+T.data["hailstone:pings"], T.data["hailstone:group_vitals"] = "0", "1"
+T.now = T.now + 10
+management_settings(a, 4 + 8, 0)
+ping_send(a)
+assert(#b.sent == 1, "pings off also stops delivery to existing subscribers")
+T.data["hailstone:pings"] = "1"
+T.now = T.now + 10
+management_settings(a, 4 + 8 + 16, 0)
+management_settings(b, 4 + 8 + 16, 0)
+ping_subscribe(a); ping_subscribe(b)
+local body = ping_send(a)
+assert(#b.sent == 3)
+ping_check(b.sent[3], a, body)
+T.data["hailstone:enabled"] = "0"
+T.now = T.now + 10
+assert(not settings_request(a))
+ping_send(a)
+assert(#b.sent == 3, "the global switch stops relays too")
+)lua");
+}
+
+TEST_CASE("Server script: group pings reach only subscribed local players on the current roster") {
+    check_run(R"lua(
+load_script()
+local a, b, outsider = client(1, "Alpha"), client(2, "Bravo"), client(3, "Charlie")
+local stock, away, npc = client(4, "Delta"), client(5, "Echo"), client(6, "Foxtrot")
+a.entity = 88
+local group = ping_roster(false)
+group:add(0, a); group:add(1, stock); group:add(2, away); group:add(3, npc); group:add(5, b)
+for _, c in ipairs({b, outsider, away, npc}) do ping_subscribe(c) end
+away.valid, npc.npc = false, true
+ping_send(a)
+assert(#b.sent == 0, "the sender must also subscribe")
+ping_subscribe(a)
+ping_send(a, 1)
+assert(#b.sent == 0, "a raid ping never falls back to group")
+local body = ping_send(a)
+assert(#b.sent == 1 and #a.sent == 0 and #outsider.sent == 0)
+assert(#stock.sent == 0 and #away.sent == 0 and #npc.sent == 0)
+ping_check(b.sent[1], a, body)
+T.now = T.now + 8
+ping_subscribe(b, false)
+ping_send(a)
+assert(#b.sent == 1, "unsubscribe takes effect immediately")
+ping_subscribe(b)
+group.members[5] = nil
+ping_send(a)
+assert(#b.sent == 1, "leaving the group stops delivery")
+local next_entity = client(2, "Bravo")
+next_entity.entity = 99
+group:add(5, next_entity)
+ping_send(a)
+assert(#next_entity.sent == 0, "a new entity does not inherit the old subscription")
+)lua");
+}
+
+TEST_CASE("Server script: raid group pings stay in the sender's subgroup while raid pings cross groups") {
+    check_run(R"lua(
+load_script()
+local a, b, c, d, other = client(1, "Alpha"), client(2, "Bravo"), client(3, "Charlie"),
+                          client(4, "Delta"), client(5, "Echo")
+local group, raid = ping_roster(false), ping_roster(true)
+group:add(0, a); group:add(1, other)
+raid:add(0, a, 11); raid:add(71, b, 11); raid:add(6, c, 0); raid:add(7, d, 11)
+for _, member in ipairs({a, b, c, other}) do ping_subscribe(member) end
+local body = ping_send(a)
+assert(#b.sent == 1 and #a.sent == 0 and #c.sent == 0 and #d.sent == 0 and #other.sent == 0)
+ping_check(b.sent[1], a, body)
+body = ping_send(a, 1)
+assert(#b.sent == 2 and #a.sent == 0 and #c.sent == 1 and #d.sent == 0 and #other.sent == 0)
+ping_check(c.sent[1], a, body)
+raid:add(0, a); raid:add(71, b)
+ping_send(a)
+assert(#b.sent == 2 and #other.sent == 0, "ungrouped raiders do not share a group")
+)lua");
+}
+
+TEST_CASE("Server script: malformed ping frames, forged identities and invalid Beacon fields never relay") {
+    check_run(R"lua(
+load_script()
+local a, b = client(1, "Alpha"), client(2, "Bravo")
+a.entity = 88
+local group = ping_roster(false)
+group:add(0, a); group:add(5, b)
+local function post(p, connecting)
+  T.handlers[Event.unhandled_opcode]({ self = a, packet = p, connecting = connecting })
+  T.now = T.now + 8 -- a rejection here must not be the rate limit
+  assert(#b.sent == 0, "malformed or unauthorized ping relayed")
+end
+ping_subscribe(b)
+local body = ping_body(a)
+post(ping_packet(1), true)
+post(ping_packet(1, "\0"))
+local short = ping_packet(1)
+short.size = 7
+post(short)
+post(ping_packet(3, body .. "\0"))
+ping_subscribe(a)
+post(ping_packet(3, body .. "\0"), true)
+post(ping_packet(4, "Bravo\0" .. body .. "\0"))
+post(ping_packet(9, body .. "\0"))
+local magic, version = ping_packet(3, body .. "\0"), ping_packet(3, body .. "\0")
+magic:WriteInt32(0, 0); version:WriteInt16(4, 2)
+post(magic); post(version)
+for _, bytes in ipairs({"", "\0", body, body .. "\0\0", body .. "\0extra\0", body .. "\255\0",
+                        body .. "\n\0", string.rep("1", 180) .. "\0"}) do
+  post(ping_packet(3, bytes))
+end
+local long = ping_packet(3, string.rep("1", 181) .. "\0")
+long.ReadFixedLengthString = function() error("oversize text read") end
+post(long)
+for _, prefix in ipairs({
+  "2 0 202 7 88 0 0 0", "1 2 202 7 88 0 0 0", "1 0 203 7 88 0 0 0", "1 0 202 8 88 0 0 0",
+  "1 0 202 7 1 0 0 0", "1 0 202 7 088 0 0 0", "1 0 202 7 88 4294967296 0 0",
+  "1 0 202 7 88 0 1 0", "1 0 202 7 88 1 1 3", "1 0 202 7 88 1 0 5",
+  "1 0 202 7 88 1 0 6", "1 0 202 7 88 0 0 7"
+}) do
+  post(ping_packet(3, prefix .. " 25.50 -11.25 3.00\0"))
+end
+for _, coord in ipairs({"1048576.01", "-1048576.01", "03.00", "3.0", "3.000", "1e2", "nan", "3.00 "}) do
+  post(ping_packet(3, "1 0 202 7 88 0 0 0 25.50 -11.25 " .. coord .. "\0"))
+end
+for _, name in ipairs({"", "Bad Name", string.rep("A", 64)}) do
+  a.name = name
+  post(ping_packet(3, body .. "\0"))
+end
+a.name = string.rep("A", 63)
+post(ping_packet(2, "\0"))
+local edge = "1 0 202 7 88 42 4294967295 1 -1048576.00 1048576.00 0.00"
+T.handlers[Event.unhandled_opcode]({ self = a, packet = ping_packet(3, edge .. "\0") })
+assert(#b.sent == 1, "a padded unsubscribe did not cancel a valid subscription")
+ping_check(b.sent[1], a, edge)
+)lua");
+}
+
+TEST_CASE("Server script: ping subscriptions follow the last choice without resetting the rolling send limit") {
+    check_run(R"lua(
+load_script()
+local a, b = client(1, "Alpha"), client(2, "Bravo")
+local group = ping_roster(false)
+group:add(0, a); group:add(1, b)
+  for _ = 1, 8 do ping_subscribe(a) end
+ping_subscribe(a, false)
+ping_subscribe(b)
+  ping_send(b)
+  assert(#a.sent == 0, "repeated controls must never suppress an unsubscribe")
+  ping_subscribe(a)
+ping_send(a)
+  assert(#b.sent == 1, "a fresh subscription takes effect immediately")
+  ping_subscribe(a, false)
+  ping_subscribe(a)
+T.now = T.now + 7
+ping_send(a); ping_send(a); ping_send(a)
+ping_send(b)
+assert(#b.sent == 3 and #a.sent == 1, "the fourth send is ignored, another character can still send")
+T.now = T.now + 1
+a.entity = 88
+ping_send(a); ping_send(a)
+assert(#b.sent == 4, "only one timestamp expired, changing entity does not reset the character's limit")
+ping_subscribe(a, false)
+ping_send(b)
+  assert(#a.sent == 1, "unsubscribed players stop receiving calls")
+ping_subscribe(a)
+T.now = T.now + 7
+ping_send(a); ping_send(a); ping_send(a)
+assert(#b.sent == 6, "two more timestamps expired")
+T.now = T.now + 8
+for _ = 1, 3 do T.handlers[Event.unhandled_opcode]({ self = a, packet = ping_packet(3) }) end
+ping_send(a)
+assert(#b.sent == 6, "malformed sends also count")
+T.now = T.now + 8
+ping_send(a)
+assert(#b.sent == 7)
+)lua");
+}
+
+TEST_CASE("Server script: 72 subscribed raiders burst three pings each and all fourth sends are limited") {
+    check_run(R"lua(
+load_script()
+local raid, members = ping_roster(true), {}
+for i = 0, 71 do
+  local c = client(i + 1, "Raider" .. string.char(97 + math.floor(i / 26), 97 + i % 26))
+  raid:add(i, c, math.floor(i / 6))
+  members[i + 1] = c
+  ping_subscribe(c)
+end
+-- One simulated instant. In each of the first three rounds each sender reaches all 71 peers.
+for round = 1, 4 do
+  for _, c in ipairs(members) do ping_send(c, 1) end
+  for _, c in ipairs(members) do
+    assert(#c.sent == math.min(round, 3) * 71, c.name .. " deliveries in round " .. round)
+  end
+end
+ping_check(members[72].sent[1], members[1], ping_body(members[1], 1))
+ping_check(members[1].sent[213], members[72], ping_body(members[72], 1))
+)lua");
+}
+
 TEST_CASE("Server script: management is opt-in and checks GM status before scanning or writing") {
     check_run(R"lua(
 local player = client(1, "Player", 0)
@@ -1135,20 +1399,20 @@ local low = client(2, "Low GM", 199)
 local gm = client(3, "GM", 200)
 local senior = client(4, "Senior GM", 250)
 load_script()
-management_settings(senior, 4, 250)
+management_settings(senior, 4 + 16, 250)
 management_open(senior, 1)
 assert(T.policy_scans == 0, "opting out does not scan for the policy")
 
 management_zone("first")
-management_settings(player, 4, 0)
-management_settings(low, 4, 199)
-management_settings(gm, 6, 200)
+management_settings(player, 4 + 16, 0)
+management_settings(low, 4 + 16, 199)
+management_settings(gm, 6 + 16, 200)
 management_settings(senior, 2, nil, true)
 local missing = client(5, "Old API", 250)
 missing.Admin = nil
-management_settings(missing, 0, nil)
-management_settings(client(6, "Too high", 32768), 0, nil)
-management_settings(client(7, "Suspended", -1), 4, 0)
+management_settings(missing, 16, nil)
+management_settings(client(6, "Too high", 32768), 16, nil)
+management_settings(client(7, "Suspended", -1), 4 + 16, 0)
 local scans = T.policy_scans
 management_open(player, 1)
 management_open(low, 1)
@@ -1158,7 +1422,7 @@ T.handlers[Event.unhandled_opcode]({ self = gm, packet = management_packet(1), c
 assert(#gm.sent == before, "a connecting client cannot use the management opcode")
 
 T.files[management_cfg] = "[management]\nmin_status = 100\n"
-management_settings(low, 6, 199)
+management_settings(low, 6 + 16, 199)
 local token = management_open(low)
 low.rank = 99
 scans = T.policy_scans
@@ -1174,11 +1438,11 @@ assert(T.files[management_cfg] == "[management]\nmin_status = 100\n" and not T.d
 
 T.files[management_cfg] = "[management]\nmin_status = typo\n"
 management_open(senior, 1)
-management_settings(gm, 4, 200)
+management_settings(gm, 4 + 16, 200)
 T.data["hailstone:client_files"] = "0"
 T.now = T.now + 11
 management_open(senior, 1)
-management_settings(senior, 4, 250)
+management_settings(senior, 4 + 16, 250)
 )lua");
 }
 
@@ -1194,7 +1458,7 @@ T.files[management_cfg] = ""
 local empty_token, empty = management_open(gm)
 assert(empty_token ~= token and empty == "", "an existing empty file uses configured defaults")
 T.files[management_cfg] = "[management]\nmin_status = 200\0\n"
-management_settings(gm, 4, 200)
+management_settings(gm, 4 + 16, 200)
 management_open(gm, 4)
 T.files[management_cfg] = ("x"):rep(16385)
 management_open(gm, 4)

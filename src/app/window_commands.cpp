@@ -188,10 +188,30 @@ bool run_window_command(WindowCommandContext& ctx, std::string_view h, const std
         else if (!args.empty()) c.show_chat("Usage: /layoutprofiles", 15);
         return true;
     }
+    if (h == "Hailstone_recent") {
+        if (!args.empty()) c.show_chat("Usage: /recent", 15);
+        else if (ui && ui->replaces("FriendsWindow")) {
+            ui->set_tab_page("FriendsWindow", "Subwindows", 2);
+            ui->show("FriendsWindow", true);
+        } else c.show_chat("The current interface does not draw Recent Teammates.", 15);
+        return true;
+    }
     if (h == "Hailstone_chatmanager") {
         if (!args.empty()) c.show_chat("Usage: /chatmanager", 15);
         else if (ui && ui->replaces("ChatWindowManagerWindow")) ui->show("ChatWindowManagerWindow", true);
         else c.show_chat("The current interface does not draw the Chat Window Manager.", 15);
+        return true;
+    }
+    if (h == "Hailstone_clickcast") {
+        if (!args.empty()) c.show_chat("Usage: /clickcast", 15);
+        else if (ui && ui->replaces("ClickCastingWindow")) ui->toggle("ClickCastingWindow");
+        else c.show_chat("The current interface does not draw Click Casting.", 15);
+        return true;
+    }
+    if (h == "Hailstone_keydiagnostics") {
+        if (!args.empty()) c.show_chat("Usage: /keydiagnostics", 15);
+        else if (ui && ui->replaces("KeyDiagnosticsWindow")) ui->toggle("KeyDiagnosticsWindow");
+        else c.show_chat("The current interface does not draw Keybinding Diagnostics.", 15);
         return true;
     }
     if (h == "Hailstone_abilitybook") {

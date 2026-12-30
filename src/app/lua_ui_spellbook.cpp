@@ -4,7 +4,7 @@
 //   book = hs.SpellBook()        -- every scribed spell: { slot (0-based), id, name, icon, level, mana, endurance,
 //                                   castTime, recastTime, recoveryTime, range, aeRange, duration, beneficial,
 //                                   targetType, skill, skillName, category, categoryName, subcategory,
-//                                   subcategoryName, resist, gem (0-based, when memorized) }
+//                                   subcategoryName, resist, deletable, gem (0-based, when memorized) }
 //   state = hs.SpellBookState()  -- { open, sitting, sittingOrMounted, gems = { id or -1 x12 }, usableGems,
 //                                   memorizing = { gem, spell } or nil, settingSet, scribing,
 //                                   cursorSpell (book slot or nil), holdingScroll,
@@ -14,7 +14,11 @@
 //                                   scroll on the cursor is scribed there, else the spell goes on the cursor for a gem
 //   hs.SpellBookSwap(slot)       -- the stock book's quick right click on that book slot (Send_OP_SwapSpell): the first
 //                                   picks it up (state.swapSlot), the same slot again puts it back, another slot asks
-//                                   the server to swap the two (the book follows the server's echo)
+//                                   the server to swap the two (the book follows the server's echo); while a swap or
+//                                   delete is unanswered nothing is sent and the picked slot stays
+//   ok = hs.SpellBookDelete(slot, spellId) -- asks the server to delete that spell from the book slot; false when
+//                                   nothing was sent (disconnected, not that spell there, not deletable, busy (a swap
+//                                   or delete unanswered too), or a shown box)
 //   hs.SpellBookMemorize(slot, gem)  -- memorizes the slot's spell into gem (0-based), as the cursor and a gem click do
 //                                   (an empty gem only: StartSpellMemorization with bReplace 0)
 //   hs.ShowSpell(id [, temporary])   -- the spell's display window (CSpellDisplayManager::ShowSpell)
@@ -35,16 +39,20 @@
 //                                   `name` is replaced); its number after the sort, nil when n is not in use
 //   ok = hs.MemorizeSpellSet(n)  -- 1-based; MemorizeSet
 //   hs.DeleteSpellSet(n)         -- 1-based
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
 
+#include <imgui.h>
 #include <lua.hpp>
 
+#include "app/actions_ui.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_windows.h"
 #include "app/spell_ui.h"
 #include "ui/lua/lua_host.h"
+#include "ui/lua/paint_tracking.h"
 #include "game/augments.h"
 #include "game/spell_display.h"
 #include "net/game_connection.h"
@@ -76,6 +84,320 @@ void set_bool(lua_State* L, const char* k, bool v) {
 
 std::int32_t as_id(std::uint32_t spell) { return spell == game::kNoSpell ? -1 : static_cast<std::int32_t>(spell); }
 
+// A shown box owns its own bindings. Never operate on the display character behind it.
+ActionsUi* click_actions(UiHost& h) {
+    return h.in_game && h.conn && !h.box_call ? h.actions : nullptr;
+}
+
+int click_gem(const net::GameConnection& c, std::uint32_t id) {
+    for (int g = 0; g < c.usable_gems(); ++g)
+        if (c.spell_state().gems[static_cast<std::size_t>(g)].spell == id) return g + 1;
+    return 0;
+}
+
+void click_record(lua_State* L, const game::SpellData* spell, const ClickBinding& binding, int gem) {
+    set_int(L, "id", binding.spell);
+    set_int(L, "button", binding.button);
+    set_int(L, "mods", binding.mods);
+    set_int(L, "gem", gem);
+    set_int(L, "icon", spell ? spell->spell_icon : -1);
+    set_int(L, "cast", spell ? spell->cast_time : 0);
+    set_int(L, "mana", spell ? spell->mana : 0);
+    set_num(L, "range", spell ? spell->range : 0);
+    if (spell) set_str(L, "name", spell->name);
+    else {
+        lua_pushfstring(L, "Unknown spell %I", static_cast<lua_Integer>(binding.spell));
+        lua_setfield(L, -2, "name");
+    }
+}
+
+// hs.ClickCasting([into]) returns character settings, bindings, keyboard conflicts and eligible gems, or nil outside play.
+int ClickCastingView(lua_State* L) {
+    auto& h = host(L);
+    auto* actions = click_actions(h);
+    if (!actions) return 0;
+    const auto& model = actions->click_casting;
+    auto& c = *h.conn;
+    // A caller's __newindex may edit the vector while we fill its rows. At most one
+    // binding per button and modifier mask can exist.
+    std::array<ClickBinding, ImGuiMouseButton_COUNT * 8> bindings;
+    const auto count = std::min(bindings.size(), model.bindings.size());
+    std::copy_n(model.bindings.begin(), count, bindings.begin());
+    if (lua_istable(L, 1)) lua_pushvalue(L, 1);
+    else lua_createtable(L, 0, 7);
+    set_int(L, "owner", model.owner);
+    set_bool(L, "enabled", model.enabled);
+    set_bool(L, "group", model.group);
+    set_bool(L, "raid", model.raid);
+    // The map can change without visiting this window (copy layout, hotbar editor,
+    // diagnostics). Refill the same table and clear previous conflicts as well.
+    const auto shortcuts = ClickCasting::shortcuts(actions->keymap());
+    if (lua_getfield(L, -1, "conflicts") != LUA_TTABLE) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+    }
+    for (int mask = 0; mask < 8; ++mask) {
+        for (int button = 2; button < 5; ++button) {
+            const int index = mask * 5 + button;
+            const int cmd = shortcuts[static_cast<std::size_t>(index)];
+            if (cmd < 0) lua_pushnil(L);
+            else {
+                const auto id = game::command_label_eqstr(cmd);
+                auto label = id ? c.strings().format(id, {}) : std::string{};
+                if (label.empty()) label = game::command_label_fallback(cmd);
+                plugin::push_made(L, std::move(label));
+            }
+            lua_rawseti(L, -2, index);
+        }
+    }
+    lua_setfield(L, -2, "conflicts");
+    // Refill caller-owned arrays and their rows. A spell set change can shorten either one.
+    for (const bool gems : {false, true}) {
+        const char* field = gems ? "gems" : "bindings";
+        if (lua_getfield(L, -1, field) != LUA_TTABLE) {
+            lua_pop(L, 1);
+            lua_newtable(L);
+        }
+        const auto old = static_cast<int>(lua_rawlen(L, -1));
+        int n = 0;
+        const auto add = [&](const ClickBinding& b, const game::SpellData* spell, int gem) {
+            if (lua_rawgeti(L, -1, ++n) != LUA_TTABLE) {
+                lua_pop(L, 1);
+                lua_createtable(L, 0, 9);
+            }
+            click_record(L, spell, b, gem);
+            lua_rawseti(L, -2, n);
+        };
+        if (gems) {
+            for (int i = 0; i < c.usable_gems(); ++i) {
+                const auto id = c.spell_state().gems[static_cast<std::size_t>(i)].spell;
+                const auto* s = c.spell_table().get(id);
+                if (s && net::GameConnection::click_cast_spell(*s)) add({-1, 0, id}, s, i + 1);
+            }
+        } else {
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& b = bindings[i];
+                add(b, c.spell_table().get(b.spell), click_gem(c, b.spell));
+            }
+        }
+        for (int i = n + 1; i <= old; ++i) {
+            lua_pushnil(L);
+            lua_rawseti(L, -2, i);
+        }
+        lua_setfield(L, -2, field);
+    }
+    return 1;
+}
+
+// hs.SetClickCasting(enabled, group, raid) changes only the three switches and returns success.
+int SetClickCasting(lua_State* L) {
+    auto* actions = click_actions(host(L));
+    if (actions) {
+        auto& model = actions->click_casting;
+        model.enabled = lua_toboolean(L, 1) != 0;
+        model.group = lua_toboolean(L, 2) != 0;
+        model.raid = lua_toboolean(L, 3) != 0;
+        plugin::cxx_guard(L, [&] { actions->save_click_casting(); });
+    }
+    lua_pushboolean(L, actions != nullptr);
+    return 1;
+}
+
+// hs.BindClickCast(oldButton, oldMods, button, mods, spell) adds (oldButton -1), edits or removes (spell 0).
+int BindClickCast(lua_State* L) {
+    const int old_button = held_int(luaL_checkinteger(L, 1));
+    const int old_mods = held_int(luaL_checkinteger(L, 2));
+    const int button = held_int(luaL_checkinteger(L, 3));
+    const int mods = held_int(luaL_checkinteger(L, 4));
+    const auto id = luaL_checkinteger(L, 5);
+    auto& h = host(L);
+    auto* actions = click_actions(h);
+    const auto refuse = [&](const char* text) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, text);
+        return 2;
+    };
+    if (!actions) return refuse("Enter the world to change bindings.");
+    auto& model = actions->click_casting;
+    const auto* old = model.find(old_button, old_mods);
+    if (!old && (old_button != -1 || id == 0)) return refuse("Binding no longer exists.");
+    if (id == 0) {
+        model.bindings.erase(model.bindings.begin() + (old - model.bindings.data()));
+    } else {
+        if (!ClickCasting::valid(button, mods)) return refuse("Reserved mouse shortcut.");
+        if (const auto* in_use = model.find(button, mods); in_use && in_use != old)
+            return refuse("That shortcut already has a binding.");
+        const auto command = ClickCasting::shortcuts(actions->keymap())[static_cast<std::size_t>(mods * 5 + button)];
+        if (command >= 0) {
+            lua_pushboolean(L, false);
+            lua_pushfstring(L, "Already assigned to %s in Controls.", game::command_label_fallback(command));
+            return 2;
+        }
+        if (id < 1 || id > INT32_MAX) return refuse("Invalid spell.");
+        const ClickBinding b{button, mods, static_cast<std::uint32_t>(id)};
+        const auto* spell = h.conn->spell_table().get(b.spell);
+        if (!spell || !net::GameConnection::click_cast_spell(*spell))
+            return refuse("Choose a beneficial single-target spell.");
+        if ((!old || old->spell != b.spell) && !click_gem(*h.conn, b.spell))
+            return refuse("Memorize that spell first.");
+        if (old) model.bindings[static_cast<std::size_t>(old - model.bindings.data())] = b;
+        else plugin::cxx_guard(L, [&] { model.bindings.push_back(b); });
+    }
+    plugin::cxx_guard(L, [&] { actions->save_click_casting(); });
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+int mouse_modifiers(const ImGuiIO& io) {
+    return (io.KeyShift ? 1 : 0) | (io.KeyCtrl ? 2 : 0) | (io.KeyAlt ? 4 : 0);
+}
+
+// hs.CaptureClickCast() returns the clicked button and modifier mask over the editor's recording field.
+int CaptureClickCast(lua_State* L) {
+    auto* actions = click_actions(host(L));
+    if (!actions || !ImGui::GetCurrentContext() || actions->click_casting.capturing_keys) return 0;
+    auto& model = actions->click_casting;
+    // The key map runs before the next paint. A pointer can enter and click in that same frame.
+    model.recording = true;
+    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride)) return 0;
+    for (int i = 0; i < ImGuiMouseButton_COUNT; ++i) {
+        if (!ImGui::IsMouseClicked(i)) continue;
+        model.take(i);
+        lua_pushinteger(L, i);
+        lua_pushinteger(L, mouse_modifiers(ImGui::GetIO()));
+        return 2;
+    }
+    return 0;
+}
+
+// A custom frame can display a copied roster long after its actor has gone. Its last
+// ImGui item identifies the control, and the snapshot identifies the intended actor.
+struct ClickFrame {
+    std::uint32_t item;
+    std::uint32_t spawn;
+    std::uint64_t incarnation;
+};
+
+int click_member(lua_State* L, bool raid, const char* name, int into, ClickFrame frame) {
+    auto& h = host(L);
+    auto* actions = click_actions(h);
+    if (!actions || !ImGui::GetCurrentContext()) return 0;
+    auto& model = actions->click_casting;
+    if (!model.enabled || !(raid ? model.raid : model.group) || model.bindings.empty()) return 0;
+    // Called only on a hovered member. Hovering can expose a running cooldown or moving recipient.
+    namespace paint = ui::lua::paint;
+    paint::note(paint::kVolatile, "Click casting hover");
+    const auto& io = ImGui::GetIO();
+    const int mods = mouse_modifiers(io);
+    const auto caller = ui::lua::LuaUi::caller_tag();
+    // Always yield to an existing key assignment, even one made after saving
+    // this binding. Check the release too in case the mapping changed mid-click.
+    const auto shortcuts = ClickCasting::shortcuts(actions->keymap());
+    const auto blocked = [&](const ClickBinding& b) {
+        return model.capturing_keys || shortcuts[static_cast<std::size_t>(b.mods * 5 + b.button)] >= 0;
+    };
+    auto& press = model.press;
+    if (press) {
+        const int button = press->binding.button;
+        if (io.MouseClickedTime[button] != press->clicked_at ||
+            (!ImGui::IsMouseDown(button) && !ImGui::IsMouseReleased(button))) press.reset();
+    }
+    if (press) {
+        const int button = press->binding.button;
+        const bool same = press->item == frame.item && press->caller == caller &&
+                          (!frame.item || (frame.spawn == press->spawn && frame.incarnation == press->incarnation)) &&
+                          !blocked(press->binding) && press->raid == raid && press->name == name &&
+                          press->binding.mods == mods &&
+                          io.MouseDragMaxDistanceSqr[button] < io.MouseDragThreshold * io.MouseDragThreshold;
+        if (!same) press->spawn = 0;
+        if (ImGui::IsMouseReleased(button)) {
+            const auto id = press->binding.spell;
+            const auto spawn = press->spawn;
+            const auto incarnation = press->incarnation;
+            press.reset();
+            if (same && spawn) {
+                paint::note(paint::kEffect, "Click cast");
+                plugin::cxx_guard(L, [&] { h.conn->click_cast_member(raid, name, id, spawn, true, incarnation); });
+            }
+            lua_pushboolean(L, true);
+            return 1;
+        }
+        if (!same) {
+            lua_pushboolean(L, true);
+            return 1;
+        }
+    }
+    if (!*name) return 0;
+    const ClickBinding* binding = press ? &press->binding : nullptr;
+    bool down = false;
+    if (!binding) {
+        for (const auto& b : model.bindings) {
+            if (b.mods != mods || blocked(b)) continue;
+            if (ImGui::IsMouseClicked(b.button)) {
+                binding = &b;
+                down = true;
+                break;
+            }
+            if (!binding || b.button < binding->button) binding = &b;
+        }
+    }
+    if (!binding) return 0;
+    const auto chosen = *binding;
+    plugin::LuaScratch<net::ClickCastResult> scratch(L);
+    auto& result = *scratch;
+    plugin::cxx_guard(L, [&] {
+        result = h.conn->click_cast_member(raid, name, chosen.spell, 0, false);
+        if (frame.item && result.spawn_id &&
+            (result.spawn_id != frame.spawn || result.incarnation != frame.incarnation))
+            result.reason = "Member changed";
+    });
+    if (down) {
+        model.take(chosen.button);
+        plugin::cxx_guard(L, [&] {
+            press = ClickCasting::Press{chosen, raid, name, result.reason.empty() ? result.spawn_id : 0,
+                                        result.incarnation, io.MouseClickedTime[chosen.button],
+                                        std::string(caller), frame.item};
+            if (!result.reason.empty()) h.conn->show_chat("Click casting: " + result.reason + ".");
+        });
+    }
+    lua_pushboolean(L, press.has_value());
+    if (lua_istable(L, into)) lua_pushvalue(L, into);
+    else lua_createtable(L, 0, 12);
+    click_record(L, h.conn->spell_table().get(chosen.spell), chosen, result.gem + 1);
+    lua_pushstring(L, name);
+    lua_setfield(L, -2, "member");
+    set_str(L, "reason", result.reason);
+    set_num(L, "distance", result.distance);
+    set_num(L, "range", result.range);
+    scratch.release();
+    return 2;
+}
+
+// hs.ClickCastMember(raid, member [, into]) returns whether the gesture was taken, plus a preview if bound.
+int ClickCastMember(lua_State* L) {
+    // Only the UI pack owns the built-in roster hit regions. Add-on windows
+    // must associate the click with an actual item and a live actor.
+    if (!ui::lua::LuaUi::caller_tag().empty()) return 0;
+    const bool raid = lua_toboolean(L, 1) != 0;
+    const char* name = luaL_checkstring(L, 2);
+    return click_member(L, raid, name, 3, {});
+}
+
+// hs.ClickCastFrame(raid, member, spawnID, incarnation [, into]) handles the last player button in a UI window.
+int ClickCastFrame(lua_State* L) {
+    const bool raid = lua_toboolean(L, 1) != 0;
+    const char* name = luaL_checkstring(L, 2);
+    const auto spawn = luaL_checkinteger(L, 3);
+    const auto incarnation = luaL_checkinteger(L, 4);
+    if (ui::lua::LuaUi::drawing_window().empty() || !ImGui::GetCurrentContext() || !*name ||
+        spawn <= 0 || spawn > UINT32_MAX || incarnation <= 0) return 0;
+    const auto item = ImGui::GetItemID();
+    const bool hovered = ImGui::IsItemHovered();
+    if (!item || (!hovered && !ImGui::IsItemActive())) return 0;
+    return click_member(L, raid, hovered ? name : "", 5,
+                        {item, static_cast<std::uint32_t>(spawn), static_cast<std::uint64_t>(incarnation)});
+}
+
 // hs.SpellBook() returns an array of scribed spell records with zero-based slot and optional zero-based gem.
 int SpellBook(lua_State* L) {
     auto& h = host(L);
@@ -97,7 +419,7 @@ int SpellBook(lua_State* L) {
         if (id == game::kNoSpell || id == 0) continue;
         const game::SpellData* s = c.spell_table().get(id);
         if (!s) continue;
-        lua_createtable(L, 0, 24);
+        lua_createtable(L, 0, 25);
         set_int(L, "slot", slot);
         set_int(L, "id", id);
         set_str(L, "name", s->name);
@@ -124,6 +446,7 @@ int SpellBook(lua_State* L) {
             return s->subcategory > 0 ? strings.db_string(static_cast<std::uint32_t>(s->subcategory), 5) : std::string();
         });
         set_int(L, "resist", s->resist);
+        set_bool(L, "deletable", s->deletable);
         for (int g = 0; g < game::kSpellGems; ++g)
             if (st.gems[static_cast<std::size_t>(g)].spell == id) set_int(L, "gem", g);
         lua_rawseti(L, -2, ++n);
@@ -202,11 +525,29 @@ int SpellBookClick(lua_State* L) {
     return 1;
 }
 
-// hs.SpellBookSwap(slot) clicks a zero-based book slot for a swap and returns nothing.
+// hs.SpellBookSwap(slot) clicks a zero-based book slot for a swap and returns nothing. While a swap or delete is
+// unanswered, nothing is sent and the picked slot stays.
 int SpellBookSwap(lua_State* L) {
     auto& h = host(L);
     if (h.conn) h.conn->spell_book_swap_click(held_int(luaL_checkinteger(L, 1)));
     return 0;
+}
+
+// hs.SpellBookDelete(slot, spellId) asks the server to delete that spell from the zero-based book slot and returns
+// true when the request was sent. False when nothing was sent: disconnected, a shown box's character (h.box_call),
+// delete_spell refused it (including while a swap or delete is unanswered), or the request could not be sent. A
+// spell on the cursor from that slot is let go when the request is sent.
+int SpellBookDelete(lua_State* L) {
+    auto& h = host(L);
+    const int slot = held_int(luaL_checkinteger(L, 1));
+    const auto spell_id = static_cast<std::uint32_t>(luaL_checkinteger(L, 2));
+    bool ok = false;
+    if (h.conn && !h.box_call) {
+        ok = h.conn->delete_spell(slot, spell_id);
+        if (ok && h.cursor_spell && *h.cursor_spell == slot) h.cursor_spell.reset();
+    }
+    lua_pushboolean(L, ok);
+    return 1;
 }
 
 // hs.SpellBookMemorize(slot, gem) requests memorization from the book. Both indices start at zero. Returns nothing.
@@ -457,9 +798,13 @@ bool UiHost::gem_takes_book_spell(int gem) const {
 
 void register_spellbook_api(lua_State* L, UiHost& h) {
     static const luaL_Reg fns[] = {{"SpellBook", SpellBook},       {"SpellBookState", SpellBookState},
+                                   {"ClickCasting", ClickCastingView}, {"SetClickCasting", SetClickCasting},
+                                   {"BindClickCast", BindClickCast}, {"ClickCastFrame", ClickCastFrame},
+                                   {"ClickCastMember", ClickCastMember},
+                                   {"CaptureClickCast", CaptureClickCast},
                                    {"SpellIcon", SpellIcon},       {"SpellBookClick", SpellBookClick},
                                    {"SpellBookMemorize", SpellBookMemorize}, {"ShowSpell", ShowSpell},
-                                   {"SpellBookSwap", SpellBookSwap},
+                                   {"SpellBookSwap", SpellBookSwap}, {"SpellBookDelete", SpellBookDelete},
                                    {"SpellDetails", SpellDetails}, {"DisplaySpellId", DisplaySpellId},
                                    {"SpellSlotLines", SpellSlotLines},
                                    {"DisplayItemData", DisplayItemData},

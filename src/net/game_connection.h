@@ -287,6 +287,9 @@ enum class ConnectionState : std::uint8_t {
 
 const char* to_string(ConnectionState state);
 
+// Only a command from a player-facing control can wait for the player to answer a camp warning.
+enum class CommandSource { Automated, Player };
+
 // What the client waits for from the server in `state`, as a section of a profiler's timeline (core::profile::Section);
 // null: nothing. The client works in these too (ZoneEntering handles what comes in), so it is the longest it waited.
 constexpr const char* server_wait(ConnectionState state) {
@@ -467,6 +470,15 @@ struct ConnectionOptions {
 // The modifier keys of a click on an item slot (CXWndManager::GetKeyboardFlags: Shift, Ctrl, Alt).
 struct SlotClickKeys {
     bool shift = false, ctrl = false, alt = false;
+};
+
+// Hailstone: a member frame click keeps both parts of the spawn's identity until release.
+struct ClickCastResult {
+    std::uint32_t spawn_id = 0;
+    std::uint64_t incarnation = 0;
+    int gem = -1;
+    std::string reason;
+    float distance = -1, range = 0;
 };
 
 class GameConnection {
@@ -1199,10 +1211,18 @@ public:
     // A quick right click on a book slot (CSpellBookWnd::WndNotification XWM_RCLICK -> Send_OP_SwapSpell @0x75ceb0),
     // sitting or with the controlled spawn not moving: the first picks the slot up (SelectedBookIndex, 12046; a
     // Deletable spell also prints 4027), the same slot again puts it back, another slot sends OP_SwapSpell {picked,
-    // slot}. The server's echo swaps the two slots (Handle_OP_SwapSpell @0x75d380, 1388) and drops the pick.
+    // slot}. The server's echo swaps the two slots (Handle_OP_SwapSpell @0x75d380, 1388) and drops the pick. While a
+    // swap or delete is unanswered another swap is not sent and the pick stays. A swap from an empty picked slot is
+    // sent but not tracked (EQEmu does not answer it).
     void spell_book_swap_click(int book_slot);
     // CSpellBookWnd +0x230 SelectedBookIndex: the book slot picked up to move, -1 none (cleared when the book opens).
     int spell_book_swap_slot() const { return book_swap_slot_; }
+    // Delete a book slot's spell (CSpellBookWnd::WndNotification VK_DELETE @0x75d5d0): only a Deletable spell
+    // sitting or still, with no scribe, memorization of it, spell set under way or swap or delete unanswered; sends
+    // OP_DeleteSpell {slot, 0} and true. False when refused (a wrong slot or spell, a spell that cannot be deleted or
+    // a busy book says so in chat) or when the request could not be sent (nothing sent in both cases). The book
+    // changes on the server's answer.
+    bool delete_spell(int book_slot, std::uint32_t spell_id);
     // The controlled spawn's SpeedRun (+0x7c) this frame (AboutToShow refuses above 0).
     void set_speed_run(float speed_run) { speed_run_ = speed_run; }
     // The hover respawn window (Character:RespawnFromHover), if the server sent one. CRespawnWnd's Select
@@ -1929,6 +1949,9 @@ public:
         // GroupAssistNPC / RaidAssistNPC).
         std::array<std::uint32_t, 32> active_ranks{};
         std::uint32_t group_marker = 0, group_assist = 0;
+        // The target owner can be confirmed by a roster, role or delegation. Only DelegateAbility
+        // grants the permissions checked against group_assist above.
+        std::string group_assist_name;
         std::array<std::uint32_t, 3> raid_assists{}, raid_markers{}, raid_waypointers{}, group_marks{}, raid_marks{};
         std::array<std::string, 3> raid_assist_names;
         std::array<std::string, 3> raid_marker_names;
@@ -2155,6 +2178,11 @@ public:
     int usable_gems() const { return usable_gems_; }
     // CCastSpellWnd::HandleSpellLeftClick: cast the spell in gem 0..11.
     void cast_gem(int gem);
+    static bool click_cast_spell(const game::SpellData& spell);
+    // A preview never selects a target. To cast, supply the identity from the preview at button down.
+    ClickCastResult click_cast_member(bool raid, std::string_view name, std::uint32_t spell_id,
+                                      std::uint32_t expected_spawn_id, bool cast,
+                                      std::uint64_t expected_incarnation = 0);
     // Blocked buffs (OP_BlockedBuffs): the player's and the pet's lists as the server keeps them, adding and
     // removing one, and the lists sent again at every zone-in (the server forgets them).
     const std::vector<std::int32_t>& blocked_buffs(bool pet) const { return blocked_buffs_[pet ? 1 : 0]; }
@@ -2730,6 +2758,10 @@ public:
 
     // ---- groups and pets (game/group.h; net/game_connection_group.cpp) ----
     const game::GroupState& group() const { return group_; }
+    const game::RecentTeammates& recent_teammates() const { return recent_teammates_; }
+    game::RecentTeammates& recent_teammates() { return recent_teammates_; }
+    // An explicit invite from Recent teammates never accepts an incoming invitation.
+    bool invite_teammate(const std::string& name);
     const game::PetState& pets() const { return pets_; }
     // The exact readings from the optional server encounter expire between refreshes.
     const GroupVital* group_vital(std::uint32_t spawn_id) const;
@@ -3211,7 +3243,7 @@ public:
     // original's command table (game/slash_commands.h, prefix matching in
     // table order); ';' and '[' lines go to the chat server; anything else is
     // said on the default channel.
-    void send_command(const std::string& line);
+    void send_command(const std::string& line, CommandSource source = CommandSource::Automated);
     // Also used for stock social directives, which have their own interpreter.
     bool allow_server_command(std::string_view name);
     // The same decision without the denial notice, for a feature that keeps running after its command (/mapfilter's
@@ -3398,11 +3430,21 @@ public:
     // is set the chat commands and socials send nothing.
     bool chat_blocked() const { return chat_blocked_; }
     bool chat_server_connected() const;
+    bool is_ignored(const std::string& name) const;
     // A trusted login setting. Changing the cap never grants a fresh minute of sends.
     void set_addon_ucs_settings(AddonUcsSettings settings) { addon_ucs_settings_ = settings; }
     std::string_view ucs_status(std::string_view channel = {}, bool joined_only = false) const;
     std::string_view ucs_send(std::string_view topic, std::string_view payload,
                               std::string_view channel = {}, bool joined_only = false); // empty on success
+    // Hailstone extension. Subscribe only when the current zone offers a ping relay.
+    struct PingMessage {
+        std::string sender, payload;
+    };
+    // Select again after zoning, even for the same team.
+    void set_ping_sharing(bool enabled);
+    std::string_view ping_status() const;
+    std::string_view send_ping(std::string_view payload); // empty on success, never retries a rejected send
+    std::optional<PingMessage> poll_ping();
     // ---- client option commands (net/game_connection_options.cpp; game/option_commands.h) ----
     // /quit and /exit (Cmd_quit @0x4e63a0, Cmd_exit @0x4e64c0): the client closes the connection and quits; the app
     // takes the request once.
@@ -3445,7 +3487,13 @@ public:
     void camp();
     // Cmd_camp @0x4e8b80: CanUseCommandNow, then the kind from the argument's first four letters, case ignored:
     // eqstr 13258 "desk" 1 (the desktop), 13259 "server" 2 (the server list), else 0 (character select).
-    void camp_command(const std::string& args);
+    void camp_command(const std::string& args, CommandSource source = CommandSource::Automated);
+    // Hailstone: the UI can defer a camp before sitting or saving by returning true. It owns the pending
+    // destination until it dismisses the warning or calls confirm_camp in the same zone.
+    void set_camp_warning_handler(std::function<bool(std::uint32_t)> handler) {
+        camp_warning_handler_ = std::move(handler);
+    }
+    void confirm_camp(std::uint32_t kind);
     // Hailstone (option fast_camp, off by default; docs/mechanics.md): the camp's OP_Logout goes at once instead of
     // after the 30 s. A stock EQEmu zone ends the camp properly only when its own 29 s timer has run (or for a GM);
     // a logout before that leaves the character link dead in the zone for Zone:ClientLinkdeadMS (90 s by default).
@@ -4108,6 +4156,8 @@ private:
     void grouproles_command(const std::string& args);
     void groupleader_command();
     void reset_group_for_zone();
+    void remember_teammates();
+    bool send_group_invite(const std::string& name);
     // Everything the old zone leaves behind, at the hand-off (OP_ZoneServerInfo) or an observer's zone change;
     // `hand_off` also ends the world link (OP_WorldComplete) so the zone can be connected.
     void reset_for_zone_change(bool hand_off);
@@ -4215,7 +4265,7 @@ private:
     void attack_command(const std::string& args);
     void target_by_name(const std::string& name);
     // Social (net/game_connection_social.cpp).
-    bool run_slash_command(std::size_t index, const std::string& args);
+    bool run_slash_command(std::size_t index, const std::string& args, CommandSource source);
     // game::expand_chat_variables with the current target and the pet window's pet.
     std::string expand_chat_text(std::string_view text, bool sending = true) const;
     void send_channel(std::uint32_t channel, const std::string& target, const std::string& text);
@@ -4232,8 +4282,8 @@ private:
     void handle_special_message(const SpecialMessage& m);
     // `keep_target`: the target CastSpell would change (a pet or owner spell) stays (Handle_OP_ItemVerifyReply's
     // dispatch restores pinstTarget). `send`: CastSpell's sixth argument, whether OP_CastSpell goes out.
-    void cast_spell_slot(int gem, std::uint32_t spell, const ItemSlot* item_slot = nullptr, bool keep_target = false,
-                         bool send = true);
+    bool cast_spell_slot(int gem, std::uint32_t spell, const ItemSlot* item_slot = nullptr, bool keep_target = false,
+                         bool send = true, const std::function<bool()>& still_current = {});
     // OP_ItemVerifyReply identifies a slot, with no request or instance id.
     struct ItemVerification {
         ItemSlot slot;
@@ -4293,6 +4343,9 @@ private:
     void addon_ucs_list(std::string_view list);
     void handle_chat_server_event(const struct ChatServerEvent& e);
     void reset_social_for_zone();
+    void reset_ping_relay();
+    void offer_ping_relay(bool offered);
+    void handle_ping_relay(const AppPacket& p);
     std::string target_name_or(const std::string& args) const;
     // PvP rule set 4 and PlayerZoneClient::NotOnSameDeity(local player, spawn, no spell): the guild (12244), raid
     // (395) and group (12271) invitations refuse the other deity team.
@@ -4324,7 +4377,6 @@ private:
     std::filesystem::path chat_log_written_;
     bool seconds_log_ = false;
     float distance_to(std::uint32_t spawn_id) const;
-    bool is_ignored(const std::string& name) const;
     void reset_player_for_zone();
     void handle_zone_instance_list(const AppPacket& p);
     void handle_pvp_leaderboard_detail(const AppPacket& p);
@@ -4338,6 +4390,7 @@ private:
     void handle_death(const Death& d);
     void handle_zone_to_bind(const AppPacket& p);
     bool riding_in_motion() const;
+    void request_camp(std::uint32_t kind, bool check_warning);
     void cancel_camp(std::uint32_t eqstr);
     // Save @0x52ae60 (OP_Save, `kind` its third argument) and SavePCForce @0x51d4d0 with argument 0
     // (OP_SaveOnZoneReq): the PC's position, armour, actors, minutes played and air supply (SaveRequest).
@@ -4661,6 +4714,18 @@ private:
     std::int32_t spell_scribe_allowed_ = 0; // 0xddfd3c, OP_LogServer +0x18 (/spellscribe)
     bool spell_book_open_ = false;
     int book_swap_slot_ = -1; // CSpellBookWnd::SelectedBookIndex
+    // The one swap or delete sent to the server and still waiting for its answer: the requests name only slots and
+    // the server carries them out in order, so a second one could be answered in the wrong order.
+    struct BookRequest {
+        bool swap = false;
+        std::uint32_t from = 0, to = 0, spell = 0; // delete: from == to == slot, spell = the spell deleted
+        std::int64_t deadline_ms = 0;
+    };
+    std::optional<BookRequest> book_request_;
+    static constexpr std::int64_t kBookReplyLimitMs = 30000;
+    bool book_request_pending() const {
+        return book_request_ && session_now_ms() < book_request_->deadline_ms;
+    }
     int usable_gems_ = 8;
     std::uint32_t controlled_boat_ = 0; // pinstControlledPlayer when not the player
     game::Helm helm_;
@@ -5570,7 +5635,10 @@ private:
 
     // Groups and pets.
     game::GroupState group_;
+    game::RecentTeammates recent_teammates_;
     GroupVitals group_vitals_;
+    std::deque<PingMessage> ping_inbox_;
+    bool ping_sharing_ = false, ping_relay_offered_ = false, ping_subscribed_ = false;
     bool group_vitals_offered_ = false;
     bool group_vitals_waiting_ = false;
     std::optional<std::int64_t> group_vitals_requested_ms_, group_vitals_received_ms_;
@@ -5585,6 +5653,7 @@ private:
     // RefreshPetState's has-pet test after PetID changes: when a pet comes, ReissueToggledPetCommands.
     void update_pet_presence();
 
+    std::function<bool(std::uint32_t)> camp_warning_handler_;
     std::chrono::steady_clock::time_point camp_started_{};
     bool camp_client_fast_camp_blocked_ = false;
     int camp_notices_ = 0;          // 12684 lines shown (one per 5 s)

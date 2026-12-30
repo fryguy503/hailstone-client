@@ -253,8 +253,8 @@ loading screen) holds them too. SDL buttons 2, 4, 5, 6, 7 and 8 map to these (`p
 ## Cameras
 
 `game/cameras.h` ports the original's cameras (EverQuest::Cameras, CDisplay::cameraType): first person (0), overhead
-(1), chase (2), user 1 and 2 (3, 4) and tether (5). This client adds the wheel-follow camera behind the player (6) and
-the isometric camera (7, docs/isometric.md).
+(1), chase (2), user 1 and 2 (3, 4) and tether (5). Hailstone adds the wheel-follow camera behind the player (6),
+the isometric camera (7, docs/isometric.md) and the right and left shoulder views (9 and 10).
 
 On foot, first person drops to the spawn's Z (feet plus AvatarHeight) while ducking and restores normal eye height
 on the next camera update when the actor stands (EQCamera_FirstPerson_UpdateFromActor @0x79795a).
@@ -277,14 +277,24 @@ sweep a 0.25 sphere from the player's eye toward the camera's intended position 
 | Tether (5) | keeps last frame's direction from the player and is pulled along at 4..20 units; the pitch raises it; the turn keys turn it once | the camera turns / the pitch (-120..64) | pan, pitch |
 
 - Distance is clamped to 2..200, height to 0..30.
-- TOGGLECAM cycles 0 -> 1 -> .. -> 5 -> 0, and from camera 6 or 7 to overhead. FIRST_PERSON_CAMERA .. TETHER_CAMERA
-  pick one.
-- The mouse wheel zooms only between first person and camera 6; any other camera puts that camera's distance to 0.
+- **Toggle camera view** (TOGGLECAM, F9 by default) cycles first person → right shoulder → left shoulder →
+  overhead → chase → user 1 → user 2 → tether → first person. From centered wheel-follow it goes to the right
+  shoulder, and from isometric to overhead. FIRST_PERSON_CAMERA .. TETHER_CAMERA still pick their original views.
+- **Shoulder Offset** under Options > Controls > View (Gamepad: Options > Camera) sets the sideways distance as
+  a percentage of the zoom distance, saved per character as `display.shoulder_offset` (0–40%, default 25%).
+  Zero skips both shoulders for the original cycle and centers an active shoulder view. The offset follows the
+  camera's horizontal right axis. A single sweep from the eye tests the full diagonal, including the offset.
+- Both shoulders use wheel-follow mouse look and zoom. From first person they start 8 units back and remember
+  their last zoom for the session. From centered wheel-follow they take its current zoom. Swapping sides keeps
+  the viewing direction and distance. Zooming all the way in returns to first person.
+- The mouse wheel zooms out from first person to centered wheel-follow.
+  The camera glides to the distance the wheel asks for in about a sixth of a second (`ease_wheel_distance`). A notch
+  is a quarter of the distance, 2 to 4 units (`wheel_zoom_target`). Both are Hailstone's own. Scenery still stops the
+  camera at once, and switching cameras does not glide.
 - In wheel-follow, tilting the camera does not steer a dry levitating character down. First-person pitch and the
   Move Down command still steer descent. Zooming from wheel-follow into first person carries the view angle over
   to the character. Wheel-follow pitch still steers swimming and true flight in Hailstone.
-- Zoom and camera turn keys act only in the chase and user cameras; pan and pitch in any but first person. Camera 6
-  takes neither (it is this client's).
+- Zoom and camera turn keys act only in the chase and user cameras. Pan and pitch keys act in cameras 1–5.
 - CENTERVIEW levels the pitch in first person, resets the overhead's to -100 and points the others at the player; a
   pitch key or mouse pitch on a user camera stops that.
 - The gamepad's camera button switches between first person and camera 6; its stick turns the player in cameras 1..5.
@@ -300,6 +310,10 @@ Deliberate differences:
 - Zoning does not restore the saved camera.
 - The drunkenness widening is added to the player's own FOV (Options, /fov) and drops at once below 70 (or at death or
   bind), so the chosen FOV comes back exactly.
+
+Hailstone's optional [camera obstruction fading](graphics.md#camera-obstruction-fading) uses the camera
+after this sweep. Models keep their original click masks and the player's mount follows the view exclusion
+in first person and with the self option of `/clickthrough`.
 
 ## Movement collision
 
@@ -984,6 +998,22 @@ the ID the server already supplied for that cast. A server may opt into a wider 
 - Linked timers (`SpellState::linked_ready`) are Unix seconds, indices 1..19.
 - The profile's three timer arrays are copied as they are: discipline reuse (+0x69bc, `discipline_ready`), linked spell
   (+0x6a0c) and item recast by type (+0x6a5c). Checked: PcClient_ApplyBaseProfileData @0x5789b0.
+
+#### Deleting a spell
+
+Only a Deletable spell (spells_us.txt field 149, the book's `deletable`) can be deleted: RoF2's Delete key in the book
+(CSpellBookWnd::WndNotification @0x75d5d0) asks for confirmation (eqstr 9065) first, then sends OP_DeleteSpell {book
+slot, 0}. Hailstone asks through Modern's menu or Delete key and Gamepad's R3 (its own ways to the same question), and
+refuses while standing and moving, scribing, memorizing that spell, with a memorization or spell set under way or
+while a swap or delete is unanswered. A spell on the cursor from that slot is let go when the request goes out; a
+spell in a gem stays there until it is forgotten. OP_DeleteSpell {slot, 1} from the server clears the slot (eqstr
+4028) and drops a picked slot; any other answer says eqstr 4029 and changes nothing. EQEmu also sends it on /unscribe.
+
+Hailstone keeps one swap or delete open at a time (the requests name only slots, and RoF2's server carries them out
+in order): until an answer arrives no second swap or delete is sent, a refused delete says so in chat, and the spell
+to delete is not memorised. A delete's answer must name the request's slot and a swap's echo both its slots. A swap
+from an empty slot is sent but not tracked (EQEmu does not answer it). A zone change drops the open request; otherwise
+it lapses after 30 seconds without an answer.
 
 #### Memorising
 
@@ -1799,6 +1829,21 @@ Tests: `tests/hover_respawn_test.cpp`, `tests/player_placement_test.cpp`; protoc
 
 #### Camp
 
+Hailstone adds an optional warning when the player types /camp, uses a Camp control or closes the game
+window. It is on by default for each character (`game.temporary_item_warning` in hailstone.ini).
+It checks equipment, general slots, the cursor, bank and shared bank for the server's Temporary flag
+(`no_rent == 0`), including bag contents and socketed augments. Each flagged item gets its own row.
+When the server has yet to send the bank, the warning labels items from the saved copy **last seen**.
+Without either source the bank is unknown. The server decides whether and when anything expires.
+
+With a match, the client waits before sitting, saving or sending OP_Camp. **Stay in game**, Escape or closing
+the question abandons the request. **Camp anyway** checks eligibility again and keeps the original destination.
+Closing the game window changes an open question to **Camp to desktop** and brings back a minimized
+window. If zoning interrupts a close request, the client checks again once the next zone is ready.
+Fast Camp uses the same warning. With no matches or the warning off, camping starts as usual.
+Commands from macros, scripts, socials and plugins, launcher exits, headless boxes and test drivers
+can camp unattended.
+
 /camp sits, sends OP_Camp and prints 12293, then 12684 every 5 s. It ignores an open trade.
 
 - A second /camp or a position change (Stand, the sit key, moving forward while sitting) cancels it (12290). Any
@@ -1810,7 +1855,7 @@ Tests: `tests/hover_respawn_test.cpp`, `tests/player_placement_test.cpp`; protoc
   including those from an expedition or shared task, and leaving a raid also work. These actions send through the
   current zone until logout and leave the countdown running. On servers that offer exact group and pet vitals,
   their snapshots stay available and refresh through the countdown.
-- During the countdown the spell book can open, swap, scribe, memorize and forget spells, and load spell sets.
+- During the countdown the spell book can open, swap, scribe, memorize, forget and delete spells, and load spell sets.
   Buff controls and personal and guild tribute remain usable, including benefit changes and donations at an already
   open tribute master. The normal zone frames also keep running. Inventory, open service windows, pet commands,
   visible Find routes, and the journal and social windows still apply their usual posture, range, and permission checks.
@@ -2178,6 +2223,36 @@ behaviour (`LockedActiveWindow=-1`, kept). The original has no locked window unt
   1447. CastSpell asks the same check.
 - Group invites: 148 bytes out. In: declines 1 / 4 / 5 or the pending invitation with the u32 at +0x94.
 
+## Recent Teammates
+
+Open the Recent tab in Friends, choose **Players → Recent Teammates** or type
+`/recent`. This is a Hailstone feature. The server's confirmed roster supplies
+the other players in a group. An invitation alone adds no one. Your own
+character and mercenaries are left out.
+
+**By Group** keeps the latest 40 groups, newest first. A party filling up
+shares one entry. People leaving stay on that entry so you can find them
+again. A replacement or a new group after disbanding starts another entry.
+The zone and time are from the last recorded roster or zone change.
+**By Player** shows each name once using the most recent sighting.
+**By Guild** groups the same players by the guild visible at that sighting,
+with unknown affiliations together at the end. The number of guilds counts
+known guilds only. These are historical details. They do not indicate who
+is online. Race portraits come from the installed game's character creation
+art when the race and gender are known.
+
+Select a player to write a private note of up to 180 characters. Saving
+an empty note clears it. Notes follow a name across groups on this
+character and server until the last entry for that name leaves the history.
+The history and notes stay in [the character's folder](layout.md).
+
+**Invite** sends the ordinary named group invitation. **Regroup** lets you
+check the players to invite before sending. The selection fits the available
+places and skips players already in the group. Only the leader or a solo
+player can invite, and an incoming invitation blocks both actions. The page
+reserves a place for each invitation it sends for up to 30 seconds to avoid
+duplicate sends. The server still decides who joins.
+
 ## Group targeting
 
 F1 targets yourself and F2–F6 target the corresponding group member. When that player is already targeted, the
@@ -2195,6 +2270,32 @@ Clicking a member's name in the Modern or Gamepad Group window selects the membe
 Modern to select the pet directly. If the client has no living spawn for the member, the member click and group
 key fall back to the nearest player corpse with that member's name in the current zone. A member who has already
 returned to the zone is targeted even if their corpse is still there.
+
+## Click casting
+
+Open **EQ → Character → Click Casting** or type `/clickcast` to show or hide the editor. On Gamepad,
+use **All Windows → Character → Click Casting**. Both packs also offer **Options → Controls → Click Casting**.
+It starts off for each character. Enable it for the group, the raid or both.
+Add-on windows that [support click casting](ui-api.md#add-on-group-and-raid-frames) share these settings.
+Pick a memorized beneficial single-target spell and record a mouse shortcut.
+The binding follows that spell to another gem. If you forget it, the binding waits for the same spell to
+be memorized again. Another spell in its old gem will never fire in its place.
+
+Use Shift, Ctrl or both with left or right click. Middle and the two side buttons also work on their own
+or with any combination of Shift, Ctrl and Alt. Plain left and right clicks and Alt with left or right
+stay available to the frame.
+
+The editor rejects a shortcut already assigned to another spell or to a command in either key column,
+including hotbar buttons and pings. The modifiers must match exactly. If you later give a shortcut to
+a command, the command takes priority. The spell stays listed with **Key conflict** and works again
+when you clear that command's assignment. Click casting adds no default keyboard shortcut.
+
+Hover over the member and hold the modifiers to see a preview. Press and release on the same player
+without dragging or changing modifiers. The client checks the roster, the living player in this zone,
+the spell, its range including focus, and gem recovery. A failed check consumes the click. A valid click
+selects the player and uses the normal gem cast. The player stays targeted even if the spell then fails.
+There is no automatic retry or target restoration. Pets, mercenaries, corpses, group spells and self-only
+spells are outside this shortcut. The server still decides whether the cast succeeds.
 
 ## Group roles
 
@@ -2266,6 +2367,20 @@ row in the gamepad pack).
 assist target by horizontal Manhattan distance, with raid slot order breaking ties. Both use the target IDs already
 sent by the server and select after the server confirms the request. They use the usual `/assist on` or `/assist off`
 attack setting. A cached target whose spawn is absent is skipped, so it cannot hide another assist's available target.
+
+Hailstone's **Off assist** indicator compares the selected spawn ID with the server's assist targets.
+By default any available raid MA target counts as a match. On a mismatch it names the nearest one using
+the same distance and slot order as `/assist raid`. Only when no raid target is available does it check the
+group MA. [Unit Frame Manager](dev-ui.md#unit-frame-manager) can restrict it to the raid, a single raid
+slot or the group. A match or a missing comparison hides the strip. Your own MA assignment counts as
+a match even before the server echoes your new target. You can still follow another MA by choosing
+their specific slot. The strip ignores your own character and corpses and sends no assist request.
+
+The group target belongs to the online group member named by the roster, main assist role or delegation.
+Repeating the assignment keeps the target. A change of MA clears it until a new target arrives.
+EQEmu can resend the former MA's target immediately after removing the role. Hailstone ignores group
+targets without an assigned MA for the indicator, `/assist group`, NPC nameplates and scripts.
+How RoF2 handles this resend is [unconfirmed](unknowns.md#combat-abilities-and-spells).
 
 #### Raid marks
 

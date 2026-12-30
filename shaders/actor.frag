@@ -34,6 +34,8 @@ layout(constant_id = 3) const bool kPreview = false;
 // Character Lamp Light, Fast (render/actor_lamps.h, the scene's Fast pipelines): the zone's lamps from the draw's
 // record (actor_lamps.glsl) instead of every lamp at every pixel (local_lamps).
 layout(constant_id = 4) const bool kLampSum = false;
+// Scene light reach: a lamp out of reach is skipped before the carried lamp's evenness.
+layout(constant_id = 7) const bool kLampFirst = false;
 
 layout(set = 1, binding = 0) uniform sampler2DArrayShadow shadow_map; // render/vk_context.h shadow_set
 #ifndef HAILSTONE_OPENGL
@@ -133,8 +135,8 @@ vec3 armor_blurred(ACTOR_MAP map, vec2 uv) {
     return textureLod(ACTOR_SAMPLED(map), uv, max(ACTOR_LEVELS(map) - 3.0, 0.0)).rgb;
 }
 
-// HAILSTONE_SOLID (actor_solid.frag, DeviceCaps::tile_memory): the opaque parts without an alpha test, on a GPU that finds
-// the nearest solid surface before it shades. A discard or a sample mask would turn that off, so it has neither.
+// HAILSTONE_SOLID (actor_solid.frag): the opaque parts without an alpha test. Without a discard or a sample mask, a
+// GPU with tile memory finds the nearest solid surface before it shades.
 
 void main() {
     uint material = uint(pc.material.z);
@@ -274,9 +276,11 @@ void main() {
         vec3 carried_sum = vec3(0.0), carried_top = vec3(0.0);
         // With the zone's grid bound, this frame's linear colours are there too (add_prepared_scene_light).
         FOR_SCENE_LIGHTS(grid, v_world, count) {
+            vec3 lamp_delta = lighting.lights[i].position_radius.xyz - v_world;
+            bool reaches = !kLampFirst || dot(lamp_delta, lamp_delta) < scene_light_reach(lighting, i);
             // A carried light (the first lighting.carried.x) right at the character lights it evenly, lighting.carried.w
             // of the way (carried_even.glsl).
-            float even = float(i) + 0.5 < lighting.carried.x
+            float even = float(i) + 0.5 < lighting.carried.x && reaches
                 ? lighting.carried.w * carried_light_evenness(distance(lighting.lights[i].position_radius.xyz, v_world))
                 : 0.0;
             if (grid)
@@ -395,6 +399,8 @@ void main() {
     }
     // An M2 add with alpha (blend 4): the additive pass adds whole, so its alpha scales it here.
     if ((surface.slots.z & 512u) != 0u) color *= out_alpha;
+    // Other additive parts (a weapon's rim) add RGB directly. Fade them along with their model.
+    else if (kAdditive) color *= 1.0 - float(uint(pc.material.w) >> 2u) / 255.0;
 #ifdef HAILSTONE_DISPLAY_CLASSIC
     // The Direct3D 12 module's classic scene holds display values (lighting.glsl classic_output).
     if (lighting.params.x <= 0.5) color = classic_output(color);

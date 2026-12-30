@@ -372,6 +372,48 @@ package its manifest names: `bundles runtime/mono managed,native` (at most 4).
 - **An older Hailstone** skips the record (unknown records are skipped) and refuses the package for its libraries. Set
   `min_client` to the first Hailstone that reads it.
 
+## InGame.cfg lines
+
+An add-on may need a command run each time a character enters the world: E3 in HSMono needs `/mono e3`. Its manifest
+asks for the line (`ingame /mono e3`), and the player decides. Nothing is written without a yes, and only for an
+add-on the player installed: a server's own add-ons cannot ask.
+
+**The question** comes on the login screen once the add-on is installed. It shows the whole line, since it runs with
+the player's own rights, as if typed (docs/autoexec.md), and the places it can go:
+
+| Place | File |
+|---|---|
+| **Every character** | `<data>/cfg/InGame.cfg` |
+| **Every character on <server>** (the picked one) | `servers/<profile>/cfg/InGame.cfg` |
+| one character with a folder on that server | `servers/<profile>/characters/<world>/<name>/cfg/InGame.cfg` |
+
+- **Add it** puts the line at the end of that file. The rest of the file stays as it is.
+- **Don't add it** writes nothing. The add-on is not asked about again.
+- **Later** (Escape; B with a gamepad) puts the question away until the next start.
+- The add-on's row in My add-ons has **Add to InGame.cfg...**, which asks again: after a no, or for another place.
+
+**The line never runs twice.** A place where it runs already says "Already there" and cannot be picked. That is checked
+in the file that runs there and in every file it loads with `/loadcfg`; case, extra blanks and commented-out lines do
+not count. When it runs for every character already, nothing is asked.
+
+**Only the most specific `InGame.cfg` runs**, so:
+
+- a new file for a server or a character starts with a `/loadcfg` of the broader file it runs instead of;
+- a broader place names the more specific files that would run instead of it without the line;
+- adding the line to a broader file takes it out of a more specific one that loads that file, where Hailstone had
+  added it.
+
+**Updates** ask only when the add-on asks for another line. Adding the new line takes out the one Hailstone had added
+for the earlier version, and the question says so.
+
+**Remove** offers to take the line out of the files Hailstone added it to (a check box in the Modern interface, a
+second Remove in the Gamepad one). A line the player wrote is never taken out. A file left empty is deleted.
+
+`addons/installed.txt` keeps the lines asked for (`ingame`), those answered (`ingame_asked`) and where Hailstone added
+one (`ingame_added <file><tab><line>`). An older Hailstone skips the manifest's record and installs the add-on without
+asking; if it then rewrites `installed.txt` it drops these entries, so a newer one asks again and no longer knows which
+lines it added.
+
 ## Finding add-ons
 
 The store shows the whole add-on index (Suggested add-ons, below), whatever server each add-on is for. The first time
@@ -532,6 +574,7 @@ signature <128 hex digits>
 | `host <name> [<version>] [<source>]` | a hosted add-on's, once: the plugin it runs inside, read as a `requires` |
 | `slot <slot>` | a hosted add-on's, once: the host's slot it goes in |
 | `pack_key <64 hex digits>` | an animation pack's, optional, once: the key its sealed files (`.hsglb`) open with |
+| `ingame <command>` | a script's, plugin's or hosted add-on's, optional, at most 4: a line it asks the player to add to `InGame.cfg` ("InGame.cfg lines" below); one command that starts with `/`, printable ASCII, at most 200 bytes |
 | `notes` | optional: its release notes |
 | `removal_reason` | optional: a nonempty reason of at most 200 bytes asking the player to remove the installed add-on |
 | `package <platform> <size> <sha256> <file>` | a script has one, for `any`; a plugin, a tool or an upscaler one per platform it is built for (`linux-x64`, `windows-x64`, `macos-arm64` ...; `web-wasm32`, the browser build, for a plugin alone); a hosted add-on either or both, its platform's taken first; see the note below |
@@ -992,7 +1035,7 @@ The signature proves each version comes from whoever holds the key, not merely w
 ```
 addons/
   installed.txt   each add-on: name, kind, source, version, the caps accepted, its key, auto-update (`autoupdate 0|1`), author,
-                  description, notes, its TLO lists, its `requires` and `wants` as the manifest gave them, an
+                  description, notes, its `InGame.cfg` lines and where they were added, its TLO lists, its `requires` and `wants` as the manifest gave them, an
                   animation pack's `pack_key`, and every file it put in with its size and SHA-256. `kept_removal` is the hash of a declined reason.
   installed.bak.txt installed.txt's copy, written with it (a lost or damaged record is read from it)
   checked.txt     when the latest completed startup or manual scan started (addons.check_hours)
@@ -1096,13 +1139,14 @@ login screen first appears. In the Modern pack `test.addontab=store` (or `mine`)
 | `app/addon_manual_remove.*` | removing a hand-placed script, plugin or upscaler: what is refused, and the delete |
 | `app/client_app_addons.cpp` | the login notification for pending updates and removal requests, with `addonReviewPending`, `addonDismissPending` and `addonKeep` actions |
 | `app/addon_install.*` | what a package may hold, the Lua and library checks, `installed.txt`, the journaled install and removal, the ceilings |
+| `app/addon_cfg.*` | the `InGame.cfg` lines: where one can go, whether it runs there, adding it and taking it out |
 | `app/addon_manager.*` | the worker: fetch, check, download, unpack; `install_ready` on the main thread; the store's manifests (`browse`); the server's and the hand-installed lists |
 | `app/addon_fetch.*` | fetching several manifests at once, on a few threads including the caller |
 | `app/addon_catalog_cache.*` | the store's kept manifests and fetch time, as text (`addons/catalog.txt`) |
 | `app/addon_requirements.*`, `app/addon_upscaler_policy.*` | the opted-in server add-on policy's entry check, and its check of the running upscaler (docs/plugins.md "Opt-in add-on policies") |
 | `app/client_app_addons.cpp`, `app/client_app_addon_upscaler.cpp` | the client's part: the view, the actions, when files may move, starting a tool (`start_addon_tool`), whether the running upscaler meets the server's policy |
 | `plugin/policy.*` | `Ceiling`, `parse_caps_strict`, `caps_described` |
-| `app/lua_ui_pregame.cpp` | `view.addons`, `hs.LoginSet("addonLink" \| "addonsOpen")`, `hs.LoginDo("addonInspect" \| "addonInstall" \| "addonCancel" \| "addonUpdate" \| "addonRemove" \| "addonAuto" \| "addonFolder" \| "addonPage" \| "addonCheck" \| "addonRevoke" \| "addonAskAgain" \| "addonSuggestLook" \| "addonSuggestLater" \| "addonSuggestNever" \| "addonBrowse" \| "addonStoreLook" \| "addonStart" \| "addonEnabled")`, `view.addons.suggestions`, `view.addons.store`; `hs.ServerSelect().addonHint` |
+| `app/lua_ui_pregame.cpp` | `view.addons`, `hs.LoginSet("addonLink" \| "addonsOpen")`, `hs.LoginDo("addonInspect" \| "addonInstall" \| "addonCancel" \| "addonUpdate" \| "addonRemove" \| "addonAuto" \| "addonFolder" \| "addonPage" \| "addonCheck" \| "addonRevoke" \| "addonAskAgain" \| "addonSuggestLook" \| "addonSuggestLater" \| "addonSuggestNever" \| "addonBrowse" \| "addonStoreLook" \| "addonStart" \| "addonEnabled" \| "addonCfgAsk" \| "addonCfgAdd" \| "addonCfgNo")`, `view.addons.cfgAsk`, `view.addons.suggestions`, `view.addons.store`; `hs.ServerSelect().addonHint` |
 | `ui/modern/login.lua`, `ui/modern/lib/addons_screen.lua`, `ui/modern/lib/addons_details.lua`, `ui/gamepad/login.lua`, `src/ui/dev_screens.cpp` | the panel (the Modern card is `addons_screen.lua` with its details in `addons_details.lua`), and the suggestions under the login card |
 | `ui/modern/serverselect.lua`, `ui/gamepad/serverselect.lua` | the server select's line about a suggested add-on |
 
@@ -1124,7 +1168,11 @@ Not checked yet:
 - **Suggested add-ons live.** Checked in memory and drawn in tests; a first login to a real server that lists a
   suggested world has not been tried.
 - **macOS.** No plugin add-on has been installed there.
-- **Hosted add-ons live.** Checked on disk with made-up assemblies; no hosted add-on or host offering a slot has been
-  released or installed from GitHub, and HSMono has not loaded one installed this way.
+- **Hosted add-ons live.** E3 was installed on Windows and ran in HSMono. Updating and removing a hosted add-on are
+  checked on disk only, with made-up assemblies.
+- **InGame.cfg lines live.** E3 was installed on Windows, the login screen asked where its line goes, and adding it
+  for every character and for one character both worked. The world entry in the log ran a server's own `InGame.cfg`
+  instead, so an added line has not been seen running. A line for one server, an update that changes the line, and Remove
+  taking it out are checked on disk in tests only.
 - **Dependencies live.** The records, the cards one after another and the waiting are checked in memory and with the
   test hosts; no add-on with a `requires` has been released or installed from GitHub yet.

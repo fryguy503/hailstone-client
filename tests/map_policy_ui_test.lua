@@ -30,7 +30,7 @@ local function rig(pack)
   ShowZone=function(...)return act("ShowZone",...)end,FindPathShown=function()return s.pathShown==true end,
   AutoZ=function(...)if select("#",...)>0 then return act("AutoZ",...)end;return true end,
   DrawZone=function()draw();s.geometry=s.geometry+1;return 1,0,0,0,0 end,
-  DrawMinimap=function()draw();s.geometry=s.geometry+1;return 0,1,0,0,1 end}
+  DrawMinimap=function()draw();s.geometry=s.geometry+1;return 0,1,s.playerX or 0,s.playerY or 0,1 end}
  local find={Categories=function()return{{"merchant","Merchants"},{"banker","Bankers"}}end,
   Npcs=function(search)s.npcReads=s.npcReads+1;s.lastSearch=search;return s.rows end,
   Open=function(value)if value~=nil then s.findOpen=value;return act("FindOpen",value)end;return s.findOpen end,
@@ -127,7 +127,7 @@ local function rig(pack)
   if path=="lib/extensions.lua"or path=="lib/map_controls.lua"then
    return assert(loadfile(CLIENT_ROOT.."/ui/"..pack.."/"..path))()
   end
-  check(path=="lib/find.lua","Unexpected presentation dependency "..path)
+  check(path=="lib/find.lua"or path=="lib/idle_fade.lua","Unexpected presentation dependency "..path)
   return assert(loadfile(CLIENT_ROOT.."/ui/modern/"..path))()
  end
  function s.load(file)assert(loadfile(CLIENT_ROOT.."/ui/"..pack.."/"..file))()end
@@ -211,8 +211,28 @@ for _,name in ipairs({"Map","Minimap"})do
 end
 
 do
- local s=rig("modern");s.settings["map.npcMarks"]="0";s.load("minimap.lua");s.frame("Minimap")
+ local s=rig("modern");s.settings["map.npcMarks"]="0";s.load("minimap.lua")
+ local hud=dofile("lib/hud.lua")
+ local window,changes=hud.Window,0
+ hud.Window=function(screen,title,opts,body)opts.idleFade={fadeChange=true};window(screen,title,opts,body)end
+ hud.FadeChanged=function(key)equal(key,"Minimap");changes=changes+1 end
+ s.frame("Minimap")
  equal(s.npcReads,0,"A minimap with no NPC marks/state initiated an NPC read")
+ equal(changes,0,"Opening the minimap counted as a change")
+ s.settings["map.npcMarks"]="1";s.frame("Minimap")
+ equal(changes,1,"Showing Find marks did not wake the minimap")
+ FIND_STATE.sel=44;s.frame("Minimap")
+ equal(changes,2,"Selecting a Find mark did not wake the minimap")
+ s.rows[1].x=12;s.time=s.time+1;s.frame("Minimap")
+ equal(changes,2,"A moving Find mark woke the minimap")
+ FIND_STATE.sel=nil;s.frame("Minimap")
+ equal(changes,3,"Clearing the selected mark did not wake the minimap")
+ s.playerX=5;s.frame("Minimap")
+ equal(changes,4,"Moving did not wake the minimap")
+ s.frame("Minimap")
+ equal(changes,4,"Standing still woke the minimap")
+ s.playerY=5;s.frame("Minimap")
+ equal(changes,5,"Moving along the other axis did not wake the minimap")
  s.restore()
 end
 

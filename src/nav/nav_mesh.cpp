@@ -229,7 +229,9 @@ std::shared_ptr<const InputGeometry> InputGeometry::from_collision(const game::C
         glm::vec3 lo = glm::min(t.v0, glm::min(t.v1, t.v2)), hi = glm::max(t.v0, glm::max(t.v1, t.v2));
         return glm::any(glm::lessThan(hi, keep->first)) || glm::any(glm::greaterThan(lo, keep->second));
     };
-    for (const game::CollisionTriangle& t : mesh.triangles()) {
+    const std::size_t tri_n = mesh.triangle_count();
+    for (std::size_t ti = 0; ti < tri_n; ++ti) {
+        const game::CollisionTriangle t = mesh.triangle_at(static_cast<std::uint32_t>(ti));
         if (!sane_triangle(t) || outside(t)) continue;
         if (t.flags & game::kTriangleLadderSlab) continue; // the movement's stand-in; the mesh keeps the rungs
         // Passable triangles never stop the sweep and are not walked on, but a water surface is swum on: it is
@@ -411,7 +413,9 @@ std::vector<LadderBox> find_ladders(const game::CollisionMesh& mesh) {
     };
     std::vector<Run> runs;
     bool open = false;
-    for (const game::CollisionTriangle& t : mesh.triangles()) {
+    const std::size_t tri_n = mesh.triangle_count();
+    for (std::size_t ti = 0; ti < tri_n; ++ti) {
+        const game::CollisionTriangle t = mesh.triangle_at(static_cast<std::uint32_t>(ti));
         if (!(t.flags & game::kTriangleLadder)) {
             open = false;
             continue;

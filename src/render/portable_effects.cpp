@@ -145,7 +145,8 @@ const rhi::Effects* PortableEffects::compose(
     std::vector<rhi::Draw>& scene, PortableZone& zone, std::size_t first_instance,
     const FlyCamera& camera, const glm::mat4& projection, int width, int height, double seconds,
     const SceneOptions& options, const SceneLighting& light, const ColorGrade& grade,
-    const Daylight& sky, float storm, PortableSkyFrame atmosphere, bool actor_casters) {
+    const Daylight& sky, float storm, PortableSkyFrame atmosphere, bool actor_casters,
+    std::span<const rhi::Draw> faded_casters) {
     effects_ = {};
     atlas_shadows_.reset();
     shadow_view_count_ = 0;
@@ -248,9 +249,10 @@ const rhi::Effects* PortableEffects::compose(
     // posed buffers of visible actors and props without another skin or upload.
     auto instances = [&](const glm::mat4& view, const Frustum* shadow) {
         const auto first_pass = passes_.size();
-        for (auto i = first_instance; i < scene.size(); ++i) {
-            if (!solid(scene[i])) continue;
-            auto& d = passes_.emplace_back(scene[i]);
+        for (auto i = std::min(first_instance, scene.size()); i < scene.size() + faded_casters.size(); ++i) {
+            const auto& draw = i < scene.size() ? scene[i] : faded_casters[i - scene.size()];
+            if (!solid(draw)) continue;
+            auto& d = passes_.emplace_back(draw);
             glm::mat4 model(1.0f);
             if (d.light[15] == 10.0f) {
                 for (int j = 0; j < 3; ++j)
@@ -284,7 +286,7 @@ const rhi::Effects* PortableEffects::compose(
         // drawn over the kept maps: a character makes its cascades busy). Busy before the first drawing, without a
         // query, and with a posed instance among the draws (where it stands is not known here). The objects are asked
         // about then too: a number made up for such a frame would count as a change to them when the instance leaves.
-        const bool instance_casters = std::any_of(scene.begin() + static_cast<std::ptrdiff_t>(
+        const bool instance_casters = !faded_casters.empty() || std::any_of(scene.begin() + static_cast<std::ptrdiff_t>(
                                                       std::min(first_instance, scene.size())),
                                                   scene.end(), [](const rhi::Draw& d) { return solid(d); });
         const auto stands = [&](const glm::mat4& kept) {

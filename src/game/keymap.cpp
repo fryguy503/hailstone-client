@@ -19,6 +19,23 @@ const char* const kNames[kKeyCommands] = {
 #undef HAILSTONE_KEY_COMMAND
 };
 
+// Client commands use the same two key banks and conflict display as RoF2 commands.
+struct PingKey {
+    const char* name;
+    const char* label;
+    KeyCombo key;
+};
+constexpr PingKey kPingKeys[] = {
+    {"PING_WHEEL", "Ping wheel", {0x22}}, // G
+    {"PING_ALERT", "Ping alert", {0x02, true, true}}, // Ctrl+Shift+1..6
+    {"PING_ASSIST", "Ping assist", {0x03, true, true}},
+    {"PING_MOVE", "Ping moving here", {0x04, true, true}},
+    {"PING_MANA", "Ping low mana", {0x05, true, true}},
+    {"PING_REGROUP", "Ping regroup", {0x06, true, true}},
+    {"PING_CAMP", "Ping camp", {0x07, true, true}},
+};
+static_assert(std::size(kPingKeys) == kKeySlots - kPingKeyFirst);
+
 struct DefaultBinding {
     int set, bank, slot;
     std::uint32_t code;
@@ -98,12 +115,19 @@ std::int32_t KeyCombo::to_int() const {
 }
 
 const char* command_name(int command) {
+    if (is_ping_command(command)) return kPingKeys[command - kPingKeyFirst].name;
     return command >= 0 && command < kKeyCommands ? kNames[command] : "";
+}
+
+const char* command_label_fallback(int command) {
+    return is_ping_command(command) ? kPingKeys[command - kPingKeyFirst].label : command_name(command);
 }
 
 std::optional<int> command_by_name(std::string_view name) {
     for (int i = 0; i < kKeyCommands; ++i)
         if (name == kNames[i]) return i;
+    for (int i = kPingKeyFirst; i < kKeySlots; ++i)
+        if (name == command_name(i)) return i;
     return std::nullopt;
 }
 
@@ -121,6 +145,7 @@ std::uint32_t command_label_eqstr(int command) {
 }
 
 std::uint32_t command_category(int command) {
+    if (is_ping_command(command)) return 0x2; // Commands
     for (const Label& l : kLabels)
         if (l.command == command) return l.category;
     return 0;
@@ -154,6 +179,7 @@ const std::vector<int>& listed_commands() {
             if (l.command >= 0 && l.command < kKeyCommands && !key_command_dropped(l.command) &&
                 std::find(v.begin(), v.end(), l.command) == v.end())
                 v.push_back(l.command);
+        for (int cmd = kPingKeyFirst; cmd < kKeySlots; ++cmd) v.push_back(cmd);
         return v;
     }();
     return list;
@@ -231,6 +257,10 @@ void KeyMap::reset_defaults(bool use_wasd, bool set3) {
     keys_[0][static_cast<std::size_t>(KeyCommand::TOGGLETARGET)] = KeyCombo{};
     keys_[0][static_cast<std::size_t>(KeyCommand::TARGETNPC)] = KeyCombo{0x0f};  // Tab
     keys_[1][static_cast<std::size_t>(KeyCommand::TARGETNPC)] = KeyCombo{0x42};  // F8
+    // Hailstone uses G for the wheel. The original's unlisted TOGGLE_PETITION has no action here.
+    keys_[0][static_cast<std::size_t>(KeyCommand::TOGGLE_PETITION)] = {};
+    for (int cmd = kPingKeyFirst; cmd < kKeySlots; ++cmd)
+        keys_[0][static_cast<std::size_t>(cmd)] = kPingKeys[cmd - kPingKeyFirst].key;
     defaults_[0] = keys_[0];
     defaults_[1] = keys_[1];
     state_.fill(false);
@@ -269,30 +299,43 @@ bool KeyMap::bind(int command, int bank, const KeyCombo& combo) {
 }
 
 void KeyMap::load(const Config& config) {
-    for (int cmd = 0; cmd < kKeyCommands; ++cmd) {
+    std::array<bool, std::size(kPingKeys)> saved{};
+    for (int cmd = 0; cmd < kKeySlots; ++cmd) {
+        if (!named_key_command(cmd)) continue;
         for (int bank = 0; bank < 2; ++bank) {
             std::string legacy = std::string("KEYMAP_") + command_name(cmd) + (bank == 1 ? "_2" : "");
-            std::int32_t v = parse_keymap_text(config.get_string(legacy, "*NONE*"));
-            if (v > 0 || v == -1) {
-                keys_[bank][static_cast<std::size_t>(cmd)] = KeyCombo::from_int(v == -1 ? 0 : v);
-                continue;
-            }
-            std::int32_t stored = config.get_int(keymapping_key(cmd, bank), -1);
-            if (stored != -1) keys_[bank][static_cast<std::size_t>(cmd)] = KeyCombo::from_int(stored);
+            const auto v = parse_keymap_text(config.get_string(legacy, "*NONE*"));
+            const auto stored = v > 0 ? v : v == -1 ? 0 : config.get_int(keymapping_key(cmd, bank), -1);
+            if (stored == -1) continue;
+            keys_[bank][static_cast<std::size_t>(cmd)] = KeyCombo::from_int(stored);
+            if (bank == 0 && is_ping_command(cmd)) saved[static_cast<std::size_t>(cmd - kPingKeyFirst)] = true;
         }
+    }
+    // A new default must not fire alongside a player's existing binding on an older profile.
+    // An explicit binding still allows sharing a chord, like the rest of the Controls page.
+    for (int cmd = kPingKeyFirst; cmd < kKeySlots; ++cmd) {
+        auto& key = keys_[0][static_cast<std::size_t>(cmd)];
+        if (!saved[static_cast<std::size_t>(cmd - kPingKeyFirst)] && key.bound() && shared_binding(cmd, key)) key = {};
     }
 }
 
+bool KeyMap::shared_binding(int command, const KeyCombo& key) const {
+    for (int cmd = 0; cmd < kKeySlots; ++cmd)
+        if (cmd != command && (binding(cmd, 0) == key || binding(cmd, 1) == key)) return true;
+    return false;
+}
+
 void KeyMap::save(Config& config) const {
-    for (int cmd = 0; cmd < kKeyCommands; ++cmd)
+    for (int cmd = 0; cmd < kKeySlots; ++cmd)
         for (int bank = 0; bank < 2; ++bank) save_binding(config, cmd, bank);
 }
 
 void KeyMap::save_binding(Config& config, int command, int bank) const {
-    if (command < 0 || command >= kKeyCommands || bank < 0 || bank > 1) return;
+    if (!named_key_command(command) || bank < 0 || bank > 1) return;
     config.erase(std::string("KEYMAP_") + command_name(command) + (bank == 1 ? "_2" : ""));
     const KeyCombo& key = binding(command, bank);
-    if (key == default_binding(command, bank)) config.erase(keymapping_key(command, bank));
+    if (key == default_binding(command, bank) && !(is_ping_command(command) && key.bound() && shared_binding(command, key)))
+        config.erase(keymapping_key(command, bank));
     else config.set_int(keymapping_key(command, bank), key.to_int());
 }
 
@@ -320,7 +363,7 @@ void KeyMap::key_up(std::uint8_t code, std::vector<Event>& out) {
 void KeyMap::release_all(std::vector<Event>& out) {
     for (int cmd = 0; cmd < kKeySlots; ++cmd)
         if (state_[static_cast<std::size_t>(cmd)]) {
-            out.push_back({cmd, false});
+            out.push_back(Event::cancel(cmd));
             state_[static_cast<std::size_t>(cmd)] = false;
         }
 }

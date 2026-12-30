@@ -3,6 +3,7 @@ modern = modern or { windows = {}, resetAll = false }
 if modern.unitFrames then return modern.unitFrames end
 
 local T = dofile("lib/theme.lua")
+local Fade = dofile("lib/idle_fade.lua")
 local API = hs.UI
 local F = {}
 modern.unitFrames = F
@@ -166,6 +167,24 @@ local function visuals(frame)
   return fields
 end
 
+-- Idle fading belongs to a whole HUD window, including a frame that still uses its stock renderer.
+local fadeFields = {
+  choice("fadeMode", "Idle fading", "Use global", Fade.modes),
+  toggle("fadeHover", "Show on hover", true),
+  toggle("fadeChange", "Show on change", true),
+  integer("fadeOpacity", "Idle opacity (%)", 20, 0, 100),
+  integer("fadeDelay", "Stay visible (ms)", 3000, 0, 30000),
+  integer("fadeDuration", "Fade duration (ms)", 500, 0, 3000),
+  toggle("fadeCombat", "In combat", false),
+  toggle("fadeTarget", "Have a target", false),
+  toggle("fadePet", "Have a pet", false),
+}
+local fadeKeys = {}
+for _, field in ipairs(fadeFields) do
+  field.fadeOption = field.key ~= "fadeMode"
+  fadeKeys[field.key] = true
+end
+
 local function show(frame)
   local fields = {
     toggle("hidden", "Hide frame", false),
@@ -194,8 +213,14 @@ local function show(frame)
   elseif frame == "Target" then
     fields[#fields + 1] = toggle("hideNoTarget", "Hide without a target", true)
     fields[#fields + 1] = toggle("showCorpse", "Show corpse targets", true)
+    fields[#fields + 1] = toggle("showAssistMismatch", "Assist mismatch", true)
+    fields[#fields + 1] = choice("assistSource", "Assist Source", "auto",
+      { "auto", "raid", "raid1", "raid2", "raid3", "group" })
   elseif frame == "Pet" then
     fields[#fields + 1] = toggle("hideNoPet", "Hide without a pet", false)
+  end
+  if builtins[frame] then
+    for _, field in ipairs(fadeFields) do fields[#fields + 1] = field end
   end
   return fields
 end
@@ -586,6 +611,8 @@ local function presetValues(frame, name)
 end
 
 local castVisibility = { castMode = true, showPulsingSongs = true }
+-- Changing the assist to follow works with the stock Target and survives a change of appearance.
+local targetAssist = { showAssistMismatch = true, assistSource = true }
 local legacyPlayerCast = {
   castMode = "castMode", showPulsingSongs = "showPulsingSongs", showCastName = "showCastName",
   castHeight = "cast.height", castWidth = "cast.width", castColor = "cast.color",
@@ -595,7 +622,8 @@ local function stock(frame, record)
   if not record then return true end
   if record.preset ~= F.presets[1] or record.edits.match then return false end
   for key in pairs(record.edits) do
-    if not positionKeys[key] and not (frame == "Cast" and castVisibility[key]) then return false end
+    if not positionKeys[key] and not fadeKeys[key] and not (frame == "Cast" and castVisibility[key])
+        and not (frame == "Target" and targetAssist[key]) then return false end
   end
   return true
 end
@@ -609,6 +637,7 @@ local function decode(raw)
     if builtins[frame] and presets[name] then
       local record = { preset = name, edits = {} }
       for key, value in values:gmatch("([%w_.%-]+)=([^;]+);") do
+        if key == "fade" and value == "true" and not record.edits.fadeMode then record.edits.fadeMode = "Custom" end
         local moved = frame == "Player" and legacyPlayerCast[key]
         local field = moved and lookups.Cast[moved] or lookups[frame][key]
         local v = allowed(field, value)
@@ -982,6 +1011,9 @@ local function stage(values, frame, name, scope)
       local record, old = { preset = name, edits = {} }, values[unit]
       if old then
         for key in pairs(positionKeys) do record.edits[key] = old.edits[key] end
+        if unit == "Target" then
+          for key in pairs(targetAssist) do record.edits[key] = old.edits[key] end
+        end
         if name ~= F.presets[1] then record.edits.dockMode = old.edits.dockMode end
       end
       values[unit] = (name ~= F.presets[1] or next(record.edits)) and record or nil
@@ -1117,7 +1149,7 @@ function F.EditDraft(frame, key, value)
       local field = lookups[frame][key]
       if key == "width" then
         refreshDraftWidths(data)
-      elseif field.kind == "color" or key == "opacity" or key == "trackOpacity" or key:match("%.opacity$") then
+      elseif fadeKeys[key] or field.kind == "color" or key == "opacity" or key == "trackOpacity" or key:match("%.opacity$") then
         refreshDraftPaint(frame, key, field, data)
       else
         invalidateDraft()
@@ -1286,6 +1318,48 @@ function F.Get(frame, includeStock)
   if not configs[frame] then configs[frame] = config(frame, record, records) end
   if includeStock then return configs[frame], styled end
   return configs[frame]
+end
+
+-- Keep the built-in look when only its fade was edited. Each HUD holds its own last set of visible values.
+function F.HudConfig(opts)
+  local frame = opts.managed
+  local cfg = F.Get(frame)
+  local record = records[frame]
+  local edits = record and record.edits
+  -- Inheriting a fade doesn't require building a stock frame's full styling and bar geometry.
+  local custom = edits and edits.fadeMode == "Custom"
+  local fade = Fade.resolve(custom and (cfg or configs[frame] or F.Get(frame, true)) or edits)
+  opts.idleFade, opts.fadeOff, opts.fadeChanged = fade, edits and edits.fadeMode == "Off", false
+  if fade and fade.fadeChange then
+    opts.fadeValues = opts.fadeValues or {}
+    opts.fadeIndex = 0
+  else
+    opts.fadeValues = nil
+  end
+  return cfg
+end
+
+-- Compare scalars in display order. Pass the length before a variable list so losing its last row is a change.
+-- Only the identity of an effect matters here, never its timer, counters or blinking opacity.
+function F.Watch(opts, ...)
+  local values, at = opts.fadeValues, opts.fadeIndex
+  for i = 1, select("#", ...) do
+    local value = select(i, ...)
+    at = at + 1
+    if values[at] ~= value then
+      opts.fadeChanged = true
+      values[at] = value
+    end
+  end
+  opts.fadeIndex = at
+end
+
+function F.WatchEffects(opts, effects, count)
+  F.Watch(opts, count)
+  for i = 1, count do
+    local effect = effects[i]
+    F.Watch(opts, effect.source, effect.id, effect.spell)
+  end
 end
 
 function F.Preview(frame)
@@ -1797,7 +1871,8 @@ local function drawBar(c, row, x, y, s, prefix, unit)
     local box = row.clip
     ui.PushClipRect(x + box.x * s, y + box.y * s, x + (box.x + box.w) * s, y + (box.y + box.h) * s, true)
   end
-  if b.texture == "Hailstone" and b.fill == "Left to right" then
+  local texture = entry.visionTexture or b.texture
+  if texture == "Hailstone" and b.fill == "Left to right" then
     local opts = row.barOpts
     if not opts then opts = {}; row.barOpts = opts end
     opts.radius, opts.alpha, opts.fillAlpha = c.barRadius, alpha, b.opacity / 100
@@ -1811,14 +1886,14 @@ local function drawBar(c, row, x, y, s, prefix, unit)
       local opacity = alpha * b.opacity / 100
       local vertical = b.fill == "Bottom to top" or b.fill == "Top to bottom"
       local fillRadius = math.min(radius, (x1 - x0) / 2, (y1 - y0) / 2)
-      if b.texture == "Soft gradient" then
+      if texture == "Soft gradient" then
         softGradient(x0, y0, x1, y1, color, opacity, fillRadius)
-      elseif b.texture == "Pips" then
+      elseif texture == "Pips" then
         drawPips(rx, ry, rw, rh, x0, y0, x1, y1, s, vertical, color, opacity, fillRadius)
       else
         ui.DrawRectFilled(x0, y0, x1, y1, color[1], color[2], color[3], opacity, radius)
       end
-      if b.texture == "Segmented" then
+      if texture == "Segmented" then
         for i = 1, 4 do
           if vertical then
             local yy = ry + rh * i / 5
@@ -1828,7 +1903,7 @@ local function drawBar(c, row, x, y, s, prefix, unit)
             if xx > x0 and xx < x1 then ui.DrawLine(xx, y0, xx, y1, 0, 0, 0, alpha * 0.45, 1) end
           end
         end
-      elseif b.texture == "Diagonal stripes" then
+      elseif texture == "Diagonal stripes" then
         diagonalStripes(rx, ry, rw, rh, x0, y0, x1, y1, s, opacity, fillRadius)
       end
     end

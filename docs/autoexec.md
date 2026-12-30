@@ -19,6 +19,9 @@ the global one, not as well as them. Within a folder, an `autoexec/` subfolder i
 in `Config\Autoexec\` before `Config\`. File and folder names match in any case on every system, but only the ASCII
 letters A to Z fold: a name with other letters (`Bärbel.cfg`) must be written in the file's own case.
 
+An add-on can ask for a line in `InGame.cfg`, as E3 does for `/mono e3`. Hailstone shows it and asks which of the three
+folders to add it in, or not at all (docs/addons.md "InGame.cfg lines").
+
 Nothing is read from the game folder, and a server cannot put a file in any of these folders: the files a server
 sends go to the profile's `assets/`, `scripts/` and `plugins/` folders and `hailstone.cfg` only.
 

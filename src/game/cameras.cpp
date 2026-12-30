@@ -204,10 +204,32 @@ std::optional<float> SitCameraAnimation::sample_time(float duration) {
     return elapsed_ ? std::optional(duration - *elapsed_) : std::nullopt;
 }
 
-glm::vec3 wheel_follow_position(const glm::vec3& eye, const glm::vec3& back, float distance, const CameraSweep& sweep) {
-    const glm::vec3 wanted = eye + back * distance;
+glm::vec3 wheel_follow_position(const glm::vec3& eye, const glm::vec3& back, float distance, const CameraSweep& sweep,
+                                int type, int shoulder_offset) {
+    glm::vec3 wanted = eye + back * distance;
+    if (is_shoulder_camera(type)) {
+        // Screen right stays horizontal even when looking up or down. Sweep the whole diagonal from the eye
+        // so a wall beside the player can pull the camera in just like a wall behind them.
+        const glm::vec3 right = glm::cross(glm::vec3(0, 0, 1), back);
+        const float length = glm::length(right);
+        const float side = type == kCameraRightShoulder ? 1.0f : -1.0f;
+        if (length > 0.0f) wanted += right * (side * distance * static_cast<float>(shoulder_offset) / (100.0f * length));
+    }
     if (!sweep) return wanted;
     return sweep(eye, wanted, kSweepRadius).value_or(eye);
+}
+
+float wheel_zoom_target(float distance, float notches, float max_distance) {
+    if (notches == 0.0f) return distance;
+    const float target = distance - notches * std::clamp(distance * 0.25f, 2.0f, 4.0f);
+    // Outward always leaves first person, however small the wheel's fraction.
+    if (target < kWheelNearest) return notches > 0.0f ? 0.0f : std::min(kWheelNearest, max_distance);
+    return std::min(target, max_distance);
+}
+
+float ease_wheel_distance(float drawn, float target, float dt) {
+    const float next = drawn + (target - drawn) * (1.0f - std::exp(-18.0f * std::max(dt, 0.0f)));
+    return std::abs(target - next) < 0.01f ? target : next;
 }
 
 CameraPose update_camera(int type, GameCamera& cam, const CameraTarget& target, const CameraSweep& sweep) {
@@ -221,28 +243,27 @@ CameraPose update_camera(int type, GameCamera& cam, const CameraTarget& target, 
     }
 }
 
-int toggle_view_next(int type) {
-    int next = (type == kCameraWheelFollow || type == kCameraIsometric ? 0 : type) + 1;
-    return next < 6 ? next : 0;
+int toggle_view_next(int type, bool shoulders) {
+    if (shoulders) {
+        if (type == kCameraFirstPerson || type == kCameraWheelFollow) return kCameraRightShoulder;
+        if (type == kCameraRightShoulder) return kCameraLeftShoulder;
+    }
+    if (type == kCameraWheelFollow || is_shoulder_camera(type) || type == kCameraIsometric) return kCameraOverhead;
+    return type < kCameraTether ? type + 1 : kCameraFirstPerson;
 }
 
-void select_camera(CameraSelection& s, int type) {
-    if (type != kCameraWheelFollow) {
-        if (s.distance > 0.0f) s.pad_distance = s.distance;
+void select_camera(CameraSelection& s, int type, float max_distance) {
+    if (s.type == type) return;
+    if (s.type == kCameraWheelFollow && s.distance > 0.0f) s.pad_distance = s.distance;
+    s.type = type;
+    if (is_wheel_camera(type)) {
+        // From a centered view, move sideways at the current zoom. From first person, start close.
+        const float saved = is_shoulder_camera(type) ? s.shoulder_distance : s.pad_distance;
+        const float zoom = s.distance > 0.0f ? s.distance : saved;
+        s.set_zoom(std::min(std::max(zoom, 1.0f), max_distance));
+    } else {
         s.distance = 0.0f;
     }
-    s.type = type;
-}
-
-void select_behind(CameraSelection& s, float max_distance) {
-    if (s.type == kCameraWheelFollow) return;
-    s.distance = std::clamp(s.pad_distance, 1.0f, max_distance);
-    s.type = kCameraWheelFollow;
-}
-
-void restore_camera(CameraSelection& s, int saved, float max_distance) {
-    if (saved == kCameraWheelFollow) select_behind(s, max_distance);
-    else select_camera(s, saved);
 }
 
 bool camera_active(int type) { return type == kCameraChase || type == kCameraUser1 || type == kCameraUser2; }

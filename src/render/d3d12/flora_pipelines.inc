@@ -11,8 +11,62 @@
 //   TEXCOORD0..3    the instance (render::FloraPlant)
 #include "dx12/flora_portable.h"
 #include "dx12/flora_vs.h"
+#include "dx12/lawn_cull.h"
+#include "dx12/lawn_cull_ms.h"
 #include "dx12/lawn_portable.h"
 #include "dx12/lawn_vs.h"
+
+// Skipping hidden grass (render/lawn_cull.h, shaders/lawn_cull.comp as Vulkan's, over the module's conventional depth):
+//   b0 the push block, t0 the scene's depth (Texture2DMS in lawn_cull_ms), u1 the tiles, t2 the plants, u3 those kept,
+//   u4 the draws' commands
+struct LawnCullPipelines {
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> programs[2];    // one sample, more
+    ComPtr<ID3D12CommandSignature> commands[2]; // plain, indexed (render::LawnCommand)
+
+    void ensure(ID3D12Device* device, bool multisampled) {
+        if (!root) {
+            D3D12_DESCRIPTOR_RANGE depth{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+            D3D12_ROOT_PARAMETER params[6]{};
+            params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            params[0].Constants = {0, 0, sizeof(render::LawnCullPush) / 4};
+            params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            params[1].DescriptorTable = {1, &depth};
+            for (UINT i = 2; i < 6; ++i) {
+                params[i].ParameterType = i == 3 ? D3D12_ROOT_PARAMETER_TYPE_SRV : D3D12_ROOT_PARAMETER_TYPE_UAV;
+                params[i].Descriptor = {i - 1, 0};
+            }
+            D3D12_STATIC_SAMPLER_DESC point{};
+            point.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+            point.AddressU = point.AddressV = point.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+            point.MaxAnisotropy = 1;
+            point.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+            D3D12_ROOT_SIGNATURE_DESC desc{6, params, 1, &point, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+            ComPtr<ID3DBlob> blob;
+            check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr),
+                  "serialize lawn cull signature");
+            check(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)),
+                  "create lawn cull signature");
+            for (UINT i = 0; i < 2; ++i) {
+                D3D12_INDIRECT_ARGUMENT_DESC argument{};
+                argument.Type = i ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+                D3D12_COMMAND_SIGNATURE_DESC command{};
+                command.ByteStride = sizeof(render::LawnCommand);
+                command.NumArgumentDescs = 1;
+                command.pArgumentDescs = &argument;
+                check(device->CreateCommandSignature(&command, nullptr, IID_PPV_ARGS(&commands[i])),
+                      "create lawn command signature");
+            }
+        }
+        auto& program = programs[multisampled];
+        if (program) return;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
+        pso.pRootSignature = root.Get();
+        if (multisampled) pso.CS = {dxbc_lawn_cull_ms, sizeof(dxbc_lawn_cull_ms)};
+        else pso.CS = {dxbc_lawn_cull, sizeof(dxbc_lawn_cull)};
+        check(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&program)), "create lawn cull");
+    }
+};
 
 struct FloraPipelines {
     static constexpr UINT kShadowViews = 5; // t0..t4 space1

@@ -9,6 +9,7 @@
 
 #include "game/coords.h"
 #include "game/doors.h"
+#include "game/keymap.h"
 #include "game/slash_commands.h"
 #include "game/world_state.h"
 #include "mq/nav_commands.h"
@@ -407,7 +408,11 @@ Commands::Commands(CommandEnv env) : env_(std::move(env)) {
             say("Usage: /keypress <eqcommand|key> [hold|release]");
             return;
         }
-        if (!allowed(movement_key(key) ? plugin::kCapMove : plugin::kCapActions, env_, "/keypress " + key)) return;
+        std::uint32_t need = movement_key(key) ? plugin::kCapMove : plugin::kCapActions;
+        // A queued ping can speak after the caller's scope ends. Check /ping's permissions before queuing either edge.
+        if (const auto command = game::command_by_key_name(key); command && game::is_ping_command(*command))
+            need |= plugin::kCapCommands | plugin::kCapChat;
+        if (!allowed(need, env_, "/keypress " + key)) return;
         int m = iequals(mode, "hold") ? 1 : iequals(mode, "release") ? 2 : 0;
         if (!env_.keypress || !env_.keypress(key, m))
             say("Invalid key name: " + key);

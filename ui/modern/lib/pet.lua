@@ -12,6 +12,7 @@ local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local buffmenu = dofile("lib/buffmenu.lua")
 local vitals = dofile("lib/vitals.lua")
+local petLayout = dofile("lib/pet_layout.lua")
 local T = hud.T
 local C = T.color
 local M = {}
@@ -20,7 +21,7 @@ local WINDOW = M.WINDOW
 local MANAGED = "Pet"
 local MENU = { block = "pet" } -- (the pet's buffs: the Blocked Pet Buffs window)
 local BUTTONS, PER_ROW = 14, 4
-local MAX_BUFFS = 85
+local MAX_BUFFS, DASHBOARD_BUFFS = 85, 97 -- Stock grid, paged dashboard (net::kPetBuffWindowSlots)
 local ICON, BUFF_COLUMNS, BUFF_GAP = 22, 9, 3
 local BUTTON_H, BUTTON_GAP = 24, 4
 local FOLD_H = 22
@@ -34,7 +35,7 @@ local FOLD_OPEN, FOLD_CLOSED = "\xE2\x96\xBE Pet commands", "\xE2\x96\xB8 Pet co
 -- The children's names, made once, and each one's hit box id.
 local BUTTON_IDS, BUFF_IDS, HIT = {}, {}, {}
 for i = 0, BUTTONS - 1 do BUTTON_IDS[i + 1] = "Pet" .. i .. "_Button" end
-for i = 0, MAX_BUFFS - 1 do BUFF_IDS[i + 1] = "PetBuff" .. i end
+for i = 0, DASHBOARD_BUFFS - 1 do BUFF_IDS[i + 1] = "PetBuff" .. i end
 local OTHER_IDS = { "Pet2HPGauge", "Pet3HPGauge" }
 for _, list in ipairs({ BUTTON_IDS, BUFF_IDS, OTHER_IDS }) do
   for _, id in ipairs(list) do HIT[id] = "##" .. id end
@@ -61,6 +62,7 @@ local NO_OPTS = {}
 -- The draw's options, in a field: a fresh table stored in a file-level local is made old at once (Lua's generational
 -- collector) and only a major collection frees it, with all it holds (a plugin's state and closures each frame).
 local drawn = { opts = NO_OPTS }
+local dashboard, style
 local mainRead = false
 local othersHeight = 0
 
@@ -90,6 +92,7 @@ end
 
 local function read_target()
   local fraction, name, raw = API.character.Gauge(41)
+  target.stockFraction, target.stockName, target.raw = fraction, name, raw
   local hasTarget = raw ~= nil and raw >= 0
   target.fraction = hasTarget and fraction or nil
   if not hasTarget or name == "" then name = nil end
@@ -109,11 +112,12 @@ local function gather()
     if main.present then read_exact(main, 1) else main.current, main.maximum = nil, nil end
     if cfg.showPetTarget then read_target() else target.fraction, target.name, target.caption = nil, nil, nil end
   else
-    mode = vitals.Mode(HP_DISPLAY, "percent")
+    mode = style and dashboard.hpMode() or vitals.Mode(HP_DISPLAY, "percent")
     main.hpText.text, main.hpText.right = nil, nil
     if main.present then main.hpText.text, main.hpText.right = vitals.Read(mode, 16, main.fraction) end
+    read_target()
   end
-  if not cfg or cfg.showPetCommands then
+  if not style and (not cfg or cfg.showPetCommands) then
     for i = 1, BUTTONS do
       local id = BUTTON_IDS[i]
       local text = API.windows.Text(WINDOW, id)
@@ -125,7 +129,7 @@ local function gather()
     end
   end
   if not cfg or (cfg.showAuras and (cfg.showBuffs or cfg.showDebuffs)) then
-    for i = 1, MAX_BUFFS do
+    for i = 1, style and DASHBOARD_BUFFS or MAX_BUFFS do
       local id = BUFF_IDS[i]
       local b = buffSlots[i]
       local spell, ms, name, good, _, pet, slot = API.buffs.Slot(WINDOW, id, false, true, nil, b and b.name)
@@ -140,7 +144,7 @@ local function gather()
       end
     end
   end
-  if not cfg or cfg.showOtherPets then
+  if style == "Pack" or (not style and (not cfg or cfg.showOtherPets)) then
     for i, id in ipairs(OTHER_IDS) do
       if API.windows.ChildShown(WINDOW, id) == true then
         local frac, name = API.windows.ChildGauge(WINDOW, id)
@@ -152,7 +156,7 @@ local function gather()
           if cfg then
             read_exact(o, i + 1)
           else
-            o.hpText.text, o.hpText.right = vitals.Read(mode, 16, frac, i + 1)
+            o.hpText.text, o.hpText.right = vitals.Read(style and "percent" or mode, 16, frac, i + 1)
             othersHeight = othersHeight + 18 + (o.hpText.text and READOUT_H or 0)
           end
         end
@@ -217,6 +221,22 @@ local function draw_commands(x, by, w, pad, s)
   return by
 end
 
+local function buff_hit(b, ix, yy, size, s, width, tooltips)
+  local tex, u0, v0, u1, v1 = API.windows.ChildArt(WINDOW, b.id, "decal")
+  if type(tex) ~= "userdata" then tex = nil end
+  T.Icon(ix, yy, size, s, tex, u0, v0, u1, v1, b.good and C.good or C.bad, ICON_OPTS)
+  T.Hit(HIT[b.id], ix, yy, ix + width, yy + size, false)
+  if tooltips and ui.IsItemHovered() then
+    ui.SetTooltip(b.name .. "\n" .. T.LongDuration(b.ms) .. "\n" .. buffmenu.Hint(MENU, b))
+  end
+  if ui.IsItemClicked(ui.Mouse.Left) and (style or ui.GetIO().alt) then
+    buffmenu.Inspect(b)
+  elseif ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
+    buffmenu.Open(WINDOW, b, MENU)
+    T.TakeRightClick()
+  end
+end
+
 local function draw_buffs(x, y, icon, gap, columns, s)
   local size, step = icon * s, (icon + gap) * s
   local tooltips = not cfg or cfg.showAuraTooltips
@@ -227,19 +247,7 @@ local function draw_buffs(x, y, icon, gap, columns, s)
     local ix = x + ((k - 1) % columns) * step
     local yy = y + ((k - 1) // columns) * step
     if bottom and yy >= bottom then break end
-    local tex, u0, v0, u1, v1 = API.windows.ChildArt(WINDOW, b.id, "decal")
-    if type(tex) ~= "userdata" then tex = nil end
-    T.Icon(ix, yy, size, s, tex, u0, v0, u1, v1, b.good and C.good or C.bad, ICON_OPTS)
-    T.Hit(HIT[b.id], ix, yy, ix + size, yy + size, false)
-    if tooltips and ui.IsItemHovered() then
-      ui.SetTooltip(b.name .. "\n" .. T.LongDuration(b.ms) .. "\n" .. buffmenu.Hint(MENU, b))
-    end
-    if ui.IsItemClicked(ui.Mouse.Left) and ui.GetIO().alt then
-      buffmenu.Inspect(b)
-    elseif ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
-      buffmenu.Open(WINDOW, b, MENU)
-      T.TakeRightClick()
-    end
+    buff_hit(b, ix, yy, size, s, size, tooltips)
     if times and b.ms and b.ms >= 0 and b.ms < 60000 then
       local seconds = math.floor(b.ms / 1000)
       if b.seconds ~= seconds then b.seconds, b.duration = seconds, T.Duration(b.ms) end
@@ -309,10 +317,17 @@ local function custom_size()
   return cfg.width, math.max(32, height + 2 * cfg.padding)
 end
 
+local HUD_OPTS
 -- (hud.Window asks for the size only while the window is drawn: the contents are read then)
 local function size()
   gather()
+  if HUD_OPTS.fadeValues then
+    UF.Watch(HUD_OPTS, main.present, main.name, main.fraction, target.name, target.fraction, nOthers)
+    for i = 1, nOthers do UF.Watch(HUD_OPTS, others[i].name, others[i].fraction) end
+    UF.WatchEffects(HUD_OPTS, buffs, nBuffs)
+  end
   local opts = drawn.opts
+  if style then return dashboard.size(style, opts, nBuffs, nOthers) end
   showCommands = not cfg or cfg.showPetCommands
   open = showCommands and (not opts.fold or ui.GetSetting(opts.fold, "0") == "1")
   commandColumns = cfg and cfg.petCommandColumns or PER_ROW
@@ -342,7 +357,7 @@ local function stock_body(x, y, w, s)
     C.pet, main.hpText.text and main.hpText or nil)
   if T.Hit(main.hit, x + pad, by, x + w - pad, by + hpHeight) then API.windows.ClickChild(WINDOW, main.child, "left") end
   by = by + hpHeight + 4 * s
-  local tf, tname, traw = API.character.Gauge(41)
+  local tf, tname, traw = target.stockFraction, target.stockName, target.raw
   local ttext = (traw ~= nil and traw ~= -1 and tname and tname ~= "") and tname or "No target"
   T.Text(x + pad, by, "\xC2\xBB " .. T.Fit(ttext, w * 0.55, T.font.tiny), C.muted, T.font.tiny)
   T.Bar("pet.target", x + w * 0.6, by + 4 * s, x + w - pad, by + 9 * s, s, (traw ~= -1) and tf or nil, C.hp)
@@ -447,15 +462,22 @@ local function custom_body(x, y, w, h, s)
 end
 
 local function body(x, y, w, h, s)
-  if cfg then custom_body(x, y, w, h, s) else stock_body(x, y, w, s) end
+  if style then
+    dashboard.draw(x, y, w, h, s, drawn.opts, buff_hit)
+    buffmenu.Draw(WINDOW)
+  elseif cfg then custom_body(x, y, w, h, s)
+  else stock_body(x, y, w, s) end
 end
 
-local HUD_OPTS = {
+HUD_OPTS = {
   managed = MANAGED,
   size = size,
   menu = function()
+    petLayout.Menu()
     if ui.MenuItem("Unit Frame Manager") then UF.Open(MANAGED) end
-    if not cfg then
+    if style then
+      dashboard.menu()
+    elseif not cfg then
       vitals.Menu("Pet HP", HP_DISPLAY, "percent")
       ui.TextDisabled("Exact values require server support.")
     end
@@ -465,15 +487,22 @@ local HUD_OPTS = {
 HUD_OPTS.showOverride = function(shown, layout)
   if not shown then return false end
   UF = UF or dofile("lib/unit_frames.lua")
-  cfg = UF.Get(MANAGED)
-  if cfg and not layout then
+  cfg = UF.HudConfig(HUD_OPTS)
+  -- A dashboard shares the window's idle fade but has its own design and visibility.
+  local selected = petLayout.Current()
+  style = selected ~= "Stock" and selected or nil
+  if cfg and not style and not layout then
     if not UF.Allowed(cfg) then return false end
     if cfg.hideNoPet then
       read_main()
       if not main.present then return false end
     end
   end
-  HUD_OPTS.panel = not cfg
+  if style then
+    dashboard = dashboard or dofile("lib/pet_dashboard.lua")(hud, UF, vitals, petLayout, main, target, others, buffs)
+    cfg = nil
+  end
+  HUD_OPTS.panel = not cfg and not style
   HUD_OPTS.inputs = not cfg or not cfg.clickThrough
   return true
 end

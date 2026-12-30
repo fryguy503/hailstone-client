@@ -4,6 +4,7 @@
 // later). Coordinates are EQ world units in the files' own Z-up frame; the
 // renderer converts to its own frame.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -143,6 +144,22 @@ inline bool armor_attachment(std::string_view name) {
     return true;
 }
 
+// Where a ground picture is moss or grass, by the zone's own ground map: kGrass, kMoss, kRock (a cliff's detail) or 0 for
+// anything else, `width` x `height`, the picture's top row first.
+struct GrassMap {
+    static constexpr std::uint8_t kGrass = 1, kRock = 2, kMoss = 3;
+    std::uint32_t width = 0, height = 0;
+    std::vector<std::uint8_t> grass;
+    // `x`, `y` in [0, 1): across and down the picture.
+    std::uint8_t at(float x, float y) const {
+        if (width == 0 || height == 0 || grass.size() < std::size_t{width} * height) return 0;
+        const auto cell = [](float f, std::uint32_t n) {
+            return f > 0.0f ? std::min(static_cast<std::uint32_t>(f * static_cast<float>(n)), n - 1) : 0u;
+        };
+        return grass[std::size_t{cell(y, height)} * width + cell(x, width)];
+    }
+};
+
 struct Material {
     std::string name;
     BlendMode blend = BlendMode::Opaque;
@@ -174,6 +191,9 @@ struct Material {
     // map's file) the entries its pixels pick per vertex.
     std::vector<DetailLayer> detail_layers;
     std::string detail_palette;
+    // An EQG terrain material's ground map (assets/eqg_zone.cpp, read_grass_maps): where the zone's own files lay moss
+    // or grass on it. For the zone flora's +map rule only; null for every other material.
+    std::shared_ptr<const GrassMap> grass_map;
     std::uint32_t banner_base_tint = 0; // a guild banner's cloth colour; tint_layer is its emblem on UV2
     // An M2 batch's: its colour, transparency and texture motion over time; null for every other material.
     std::shared_ptr<const MaterialAnimation> animation;
@@ -228,8 +248,10 @@ struct Mesh {
     // Each vertex's uv2.x is the height (model z) it sways in the wind as, not its own (render/zone_renderer.cpp
     // sway_plant): a generated tree's branch, its needle sprays and its clump move as one piece (texpack/trees.h).
     bool sway_heights = false;
-    // An animated flag's or banner's cloth: one per vertex, 1 for those the file's own animation moves (wld::MeshAnimation), 0 for
-    // the pole's or bar's. Empty for every other mesh. The wind ripples it (render/zone_geometry.h flag_cloth).
+    // A flag's or banner's cloth: one per vertex, 1 for those the file's own animation moves (wld::MeshAnimation), or
+    // without one (and in every EQG zone) the sheet's (assets/cloth_sheet.h), 0 for the pole's or bar's. Empty for every other mesh, but a
+    // terrain mesh has it for the banners built into it (built_in_cloth). The wind ripples it (render/zone_geometry.h
+    // flag_cloth, built_in_cloths).
     std::vector<std::uint8_t> cloth;
 };
 

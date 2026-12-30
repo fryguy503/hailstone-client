@@ -266,7 +266,7 @@ TEST_CASE("character files: /outputfile may not take the names of the files kept
     // Every file CharacterFiles names, in any case, and the UI packs' layouts.
     CharacterFiles f{std::filesystem::path("c")};
     for (const auto& p : {f.ui_ini(), f.hot_buttons(), f.trader_prices(), f.barter_lines(), f.barter_log(),
-                          f.address_book(), f.ignore_list(), f.guild_notes(), f.chat_ini(), f.options_ini(),
+                          f.address_book(), f.ignore_list(), f.guild_notes(), f.recent_teammates(), f.chat_ini(), f.options_ini(),
                           f.chat_history(), f.scripts_ini(), f.kept_items(), f.sell_items(), f.settings(),
                           f.imgui_ini(), f.ui_settings("modern")}) {
         CAPTURE(p.filename().string());

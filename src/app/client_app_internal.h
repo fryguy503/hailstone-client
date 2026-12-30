@@ -12,6 +12,9 @@
 #include "app/client_restart.h"
 #include "app/updater.h"
 #include "app/frame_pace.h"
+#include "app/stream_options.h"
+#include "app/stream_session.h"
+#include "platform/stream_window.h"
 #include "app/config_save_debounce.h"
 #include "app/debug_hide.h"
 #include "assets/animation_packs.h"
@@ -22,7 +25,9 @@
 #include "game/effect_hooks.h"
 #include "app/device_loss.h"
 #include "app/graphics_apply.h"
+#include "app/group_indicator_options.h"
 #include "app/hud_refresh.h"
+#include "platform/input_swallow.h"
 #include "platform/process.h"
 #include "core/ascii_case.h"
 #include "core/step_clock.h"
@@ -49,6 +54,7 @@
 #include "app/client_app.h"
 #include "app/chat_bubble_feed.h"
 #include "app/chat_bubble_renderer.h"
+#include "app/camp_prompt.h"
 #include "app/close_camp.h"
 #include "app/login_token_session.h"
 #include "app/input_script.h"
@@ -85,6 +91,7 @@
 #include <imgui_internal.h> // /debug_hudstats: the windows' names
 
 #include "app/character_import_ui.h"
+#include "app/settings_profile_session.h"
 #include "core/file_writer.h"
 #include "core/character_import_source.h"
 #include "game/character_import.h"
@@ -124,6 +131,8 @@
 #include "game/zone_ladders.h"
 #include "game/combat.h"
 #include "game/accessibility.h"
+#include "game/chat_speech.h"
+#include "platform/chat_speech.h"
 #include "game/qol_options.h"
 #include "game/picking.h"
 #include "game/zoning.h"
@@ -146,6 +155,7 @@
 #include "game/mechanics/character.h"
 #include "game/scaled_ambient.h"
 #include "game/light_list.h"
+#include "app/grass_tweaks.h"
 #include "app/light_tweaks.h"
 #include "render/scene_lighting.h"
 #include "game/scene_fog.h"
@@ -164,6 +174,7 @@
 #include "render/ambient_probe.h"
 #include "render/atmosphere.h"
 #include "render/camera.h"
+#include "render/camera_fade.h"
 #include "render/cover_map.h"
 #include "render/fire_renderer.h"
 #include "render/flora_renderer.h"
@@ -222,6 +233,7 @@
 #include "app/character_look_model.h"
 #include "game/login_scene_camera.h"
 #include "app/zone_prepare.h"
+#include "app/night_life.h"
 #include "app/switch_particles.h"
 #include "audio/audio_system.h"
 #include "audio/listener.h"
@@ -240,6 +252,7 @@
 
 #include <bit>
 #include <lua.hpp>
+#include "ui/cursor_locator.h"
 #include "ui/imgui_layer.h"
 #include "ui/lua/window_replay.h"
 #include "core/web_url.h"
@@ -250,11 +263,14 @@
 #include "app/navigator.h"
 #include "app/navigator_env.h"
 #include "ui/asset_picker.h"
+#include "core/mq_login_db.h"
+#include "platform/file_dialog.h"
 #include "core/asset_folder_choice.h"
 #include "mq/chat_text_filter.h"
 #include "mq/popup.h"
 #include "mq/typed_escapes.h"
 #include "app/player_commands.h"
+#include "app/ping_control.h"
 
 namespace hailstone::app {
 
@@ -264,7 +280,6 @@ using Clock = std::chrono::steady_clock;
 
 // Movement itself is the original's (app/player_movement.h,
 // game/mechanics/movement.h); app/zone_move_world.h is the collision probes around it.
-constexpr float kNameplateRange = 250.0f;
 constexpr float kMaxCameraDistance = 60.0f;
 // Hailstone: the Graphics options' Max Camera Zoom (display.max_camera_distance) has the NMS /fov's range.
 constexpr int kMinCameraZoomSetting = 10;
@@ -354,12 +369,14 @@ public:
           login_startup_(early_login_start(options, config_, config_path_, game_, addon_switches_,
                                            shared_cache_started_mib_, workers_.get(), login_scene_prep_)),
           choice_(options.renderer.empty() ? config_.get_string("display.renderer", "vulkan") : options.renderer),
-          window_(choice_.open(window_desc(options, &config_, login_startup_.hold))),
+          window_(choice_.open(window_desc(options, &config_))),
           display_(choice_, window_, options.validation, device_options_, start_upscaler_setting(options, config_)),
           ui_(make_ui(options)) {
         core::wipe(options.login_launch.ticket); // opts_ owns the only application copy now
-        login_window_hidden_ = login_startup_.hold && window_.hidden(); // never on Wayland (can_draw_hidden)
-        login_hold_available_ = login_window_hidden_;
+        if (login_startup_.cover) {
+            login_cover_.start();
+            window_.set_input_blocked(true);
+        }
         log_memory("startup: window, renderer, fonts");
         if (!display_.portable()) display_.screenshot_generated(options.screenshot_generated);
         apply_window_icon(window_);
@@ -623,7 +640,7 @@ public:
         };
         aenv.set_max_camera_distance = [this](float d) {
             max_camera_distance_ = d;
-            camera_distance_ = std::min(camera_distance_, d);
+            camera_selection_.set_zoom(std::min(camera_distance_, d));
         };
         aenv.hot_button = [this](int bar, int page, int button) -> std::optional<std::string> {
             return actions_ui_ ? actions_ui_->hot_button_spec(bar, page, button) : std::nullopt;
@@ -672,6 +689,7 @@ public:
             [this](std::uint32_t id) { left_click_spawn(id); },
             [this](std::uint32_t id) { right_click_spawn(id); }, [this] { return actions_ui_.get(); }});
         player_commands_->add_to(automation_->hooks());
+        automation_->set_beacon_command([this](std::string_view args) { ping_command(args); });
         // MQ's /beep: a sound only, as /echo writes only (beep_command).
         automation_->hooks().add_command(plugin::Hooks::kClient, "/beep", [this](std::string_view args) {
             beep_command(args);
@@ -1435,20 +1453,15 @@ public:
                 conn_->ui_message("[debug_timeday] the light and sky follow the game's time again");
             }
         });
-        // /debug_framedump: the next frame as the Direct3D 12 module drew it (render::Renderer::dump_next_frame), under
+        // /debug_framedump: the next frame as the renderer drew it (render::Display::dump_next_frame), under
         // <data>/debug/framedump-<time>: its log (frame.txt: the passes' order, the zone's runs, the scene's draws, where
         // each depth image was read) and the depth images read back (.f32), for a renderer bug a picture cannot show.
         automation_->hooks().add_command(plugin::Hooks::kClient, "/debug_framedump", [this](std::string_view) {
-            auto* module = display_.portable();
-            if (!module) {
-                if (conn_) conn_->ui_message("[debug_framedump] only with the Direct3D 12 or OpenGL renderer");
-                return;
-            }
             const auto now = std::chrono::system_clock::now();
             const auto folder = platform::data_dir() / "debug" /
                                 std::format("framedump-{:%Y%m%d-%H%M%S}",
                                             std::chrono::floor<std::chrono::seconds>(now));
-            module->dump_next_frame(folder,
+            display_.dump_next_frame(folder,
                                     {std::format("zone {}", zone_ ? zone_->name : std::string()),
                                      std::format("camera position {} {} {} yaw {} pitch {} near {}", camera_.position.x,
                                                  camera_.position.y, camera_.position.z, camera_.yaw, camera_.pitch,
@@ -1611,7 +1624,7 @@ public:
         }
         load_precipitation();
         view_ = game::compute_view_distance({}, opts_.clip_plane);
-        camera_distance_ = opts_.camera_distance;
+        camera_distance_ = drawn_camera_distance_ = opts_.camera_distance;
         camera_type_ = camera_distance_ > 0.0f ? game::kCameraWheelFollow : game::kCameraFirstPerson;
         // The isometric camera when it was the one in use (hailstone.ini camera.iso, /camera).
         if (config_.get_bool("camera.iso", false)) set_camera_type(game::kCameraIsometric);
@@ -1676,6 +1689,11 @@ private:
     void box_copy_undo();
     void box_save_passwords();
     void box_add_account(); // the box set screen's New account (ui::box_add_account), then saved
+    // The box set screen's import of a MacroQuest login.db (ui/mq_import.h): the picker (or the path typed), and the
+    // import once the player chose; update_mq_import takes the picker's answer and the file, read on the reader thread.
+    void box_mq_pick();
+    void box_mq_import();
+    void update_mq_import();
     // Once a frame: the launch's windows (their processes, their status files), the next start, the panel's view
     // and its buttons; on the login screen, which accounts' windows run.
     void update_box_launch();
@@ -1800,6 +1818,8 @@ private:
     void addons_login_action(ui::LoginAction action);
     // Deletes a hand-placed add-on the player asked to remove (app/client_app_addons.cpp).
     void remove_manual_row(const ui::AddonRowView& row);
+    void update_addon_cfg_ask(const std::vector<InstalledAddon>& installed, const std::string& profile);
+    void answer_addon_cfg(const std::string* place); // the place's key; null: the lines stay out
     // Find servers (app/client_app_server_index.cpp, docs/server-index.md): the view, from the add-on manager's
     // status as update_addons() has it, and its buttons.
     void update_server_index_view(const AddonsStatus& st);
@@ -1893,6 +1913,12 @@ private:
     bool client_command(std::string_view handler, const std::string& args);
     void open_character_import();
     void draw_character_import();
+    void open_settings_profiles();
+    void close_settings_profiles(bool leaving);
+    void draw_settings_profiles();
+    bool profiles_available() const;
+    void load_settings_profiles(std::optional<ProfileEvent> event);
+    void show_settings_profiles();
     void close_character_import();
     bool character_import_target_active() const;
     CharacterImportUi::Preview preview_character_import(const CharacterImportUi::Choice& choice);
@@ -1959,8 +1985,8 @@ private:
     // The login screen's scene (app/client_app_login_scene.cpp): prepared and loaded through LoginSceneGate, dressed
     // and framed for the picked character, dropped when the screen, the option or the server changes.
     void update_login_scene();
-    void update_login_hold(const LoginSceneWish& wish);
-    void release_login_hold(LoginHoldRelease why);
+    void update_login_cover(const LoginSceneWish& wish);
+    void stop_login_cover(LoginCoverEnd why);
     void prepare_login_scene(const LoginSceneWish& wish);
     void advance_login_scene_prepare();
     LoginSceneRequest login_scene_request() const;
@@ -2013,11 +2039,10 @@ private:
     // A movement key command (game/mechanics/controls.h execute_movement_command) to the controls; CENTERVIEW's
     // CameraAngle = 0 in the first person camera is here, as the pitch is pitch_.
     void movement_command(int command, bool down, bool accept);
-    // SetCameraType @0x48adf0 (game/cameras.h): another type than 6 puts the camera behind the player's distance
-    // to 0. TOGGLECAM's cycle (CDisplay::ToggleView) is game::toggle_view_next. Into or out of the isometric camera
-    // (7) the field of view changes to its own and back.
+    // SetCameraType @0x48adf0 (game/cameras.h). Into or out of the isometric camera (7) the field of view
+    // changes to its own and back.
     void set_camera_type(int type);
-    void apply_camera_selection(const game::CameraSelection& s);
+    void apply_shoulder_offset(int value);
     // /camera (Hailstone's own): which camera, and the isometric camera's settings.
     void camera_command(const std::string& args);
     // CDisplay::ToggleView @0x494160 (TOGGLECAM, the hot button's): the next camera of game::toggle_view_next.
@@ -2028,7 +2053,7 @@ private:
     // Cameras 1..5: the spawn they follow (the player, as drawn this frame), and their update into camera_.
     game::CameraTarget camera_target(const glm::vec3& feet) const;
     void update_game_camera(const glm::vec3& feet);
-    // unk_EQCamera_SetPosition's sweep for the cameras 1..6 (game/cameras.h).
+    // unk_EQCamera_SetPosition's sweep for the third-person cameras (game/cameras.h).
     game::CameraSweep camera_sweep() const;
     const game::Spawn* view_actor() const;
     std::uint8_t view_actor_posture(const game::Spawn& actor) const;
@@ -2074,6 +2099,7 @@ private:
     }
     void receive_chat_bubble(const net::ChatEvent& event);
     void draw_chat_bubbles(const glm::mat4& view_proj, Clock::time_point now);
+    void draw_group_indicators(const glm::mat4& view_proj);
     void clear_chat_bubbles();
     // The 3D target indicator (app/target_ring.cpp, game/target_indicator.h): the ring at the target's feet, drawn
     // on the world depth snapshot after opaque characters and before begin_translucent.
@@ -2126,6 +2152,19 @@ private:
     void release_pad_game_input();
     // The original's key map (app/actions_ui.h, game/keymap.h): one command started or ended by a key.
     void key_command(const game::KeyMap::Event& e);
+    PingControl pings_;
+    void update_pings();
+    void ping_command(std::string_view args);
+    void ping_key(const game::KeyMap::Event& e);
+    bool ping_mouse(bool left_pressed, bool right_pressed);
+    PingTarget ping_actor(std::uint32_t id) const;
+    PingTarget ping_at_cursor(bool ground_only, bool fallback);
+    void choose_ping(game::pings::Kind kind, PingAim aim);
+    void send_ping(game::pings::Kind kind, PingTarget target);
+    void show_ping(const game::pings::Ping& ping);
+    void draw_ping_controls();
+    void draw_ping_markers(const glm::mat4& view_proj);
+    void add_ping_rings(render::TargetRingBatch& batch) const;
     void chat_key(int slot);
     void screen_keys();
     // __ExecuteCmd(0x1ec) (key 492, /facepick): the player customization window.
@@ -2145,6 +2184,9 @@ private:
     // (render::PointShadows::set_dynamic).
     render::SceneLighting scene_lighting(const game::SceneLight& scene, const render::Daylight& sky,
                                          render::DynamicShadowLights* moving = nullptr) const;
+    // This frame's fireflies and wisps and their lights, before scene_lighting. On this thread, before the grass is
+    // recorded or built.
+    void update_night_life(bool shows, bool outdoor, float hour, double seconds);
     void lighting_command(std::string_view args);
     // MQ's window methods read in a line (mq::Context::window_act): a click goes as /notify sends it, DoOpen and
     // DoClose show or hide the stock window.
@@ -2193,6 +2235,10 @@ private:
     // The Light Tweaks sliders as they are, and a preset's applied and saved (app/light_tweaks.h).
     LightTweaks light_tweaks() const;
     void apply_light_tweaks(const LightTweaks& values);
+    // The same for the Grass sliders (app/grass_tweaks.h). A preset chosen over custom ones keeps those for Custom.
+    GrassTweaks grass_tweaks() const;
+    void apply_grass_tweaks(const GrassTweaks& values);
+    void choose_grass_tweaks(int entry);
     // The window mode, resolution, vertical sync, frame caps, field of view (hailstone.ini display.*); at start
     // and as the Options window changes them.
     std::optional<int> video_option(std::string_view name) const;
@@ -2305,7 +2351,8 @@ private:
     // display.shadow_keep (the sun cascades kept between frames: render/shadows.h ShadowCascadeCache),
     // display.bloom (0 off .. 1), display.brightness / contrast / gamma (the grade after the
     // tonemap), display.render_scale (percent, 33..100: below 100 the upscaler upscales), display.sharpness (0..1) and
-    // display.upscaler (off, the default | fsr1 | taa | fsr3, read at start-up: render/temporal.h). The Options window's Display page sets them
+    // display.upscaler (off, the default | fsr1 | fast | taa | fsr3; off, fsr1 and fast switch among each other at
+    // once, taa and fsr3 apply at start-up: render/temporal.h). The Options window's Display page sets them
     // (display_option / set_display_option).
     void apply_scene_options() {
         render::SceneOptions scene;
@@ -2320,6 +2367,9 @@ private:
         scene.quality = graphics_at_start_->quality;
         scene.modern_lighting = lighting_mode_ == render::LightingMode::Modern;
         scene.upscaler = graphics_at_start_->upscaler;
+        // Fast upscale: the same Fsr1 path as Off and FSR 1, so it switches at once without Apply.
+        scene.fast_upscale =
+            fast_upscale_available() && config_.get_string("display.upscaler", "off") == render::kUpscalerFast;
         // Frame generation (render/frame_gen.h): applied at once (the swapchain is made again); only with a temporal
         // upscaler, which the device checks. It keeps vertical sync on: off while a measuring run is not to be held.
         scene.frame_gen = config_.get_bool("display.frame_gen", false) && !perf_gather_.unheld();
@@ -2387,6 +2437,8 @@ private:
     DeviceLossPolicy renderer_restarts_;
     DeviceLossPolicy device_loss_; // recover_device: when to give up
     bool safe_graphics_ = false;   // recover_device: frame generation and upscalers off after a second lost device
+    // Fast upscale (SceneOptions::fast_upscale): Vulkan alone (Metal is Vulkan's module without portable()).
+    bool fast_upscale_available() const { return !display_.portable() && choice_.name() != "metal"; }
     // The upscalers after the client's: the renderer's own and those installed (render/upscaler_provider.h
     // upscaler_choices_after_client) and not switched off. The Options window asks every frame it is open, so the
     // folder is listed once and again only after the add-on manager changed something (update_addons).
@@ -2424,7 +2476,7 @@ private:
     void camp_finished(std::uint32_t kind);
     // HandleWindowCloseRequest @0x5f9660: the window's close button. In game it is Cmd_camp(local player, "desktop")
     // (/camp desk, with its checks; a second close during the camp abandons it); elsewhere the client quits.
-    void window_close_request();
+    void window_close_request(bool automated = false);
     // A link death (GameConnection::link_death): HandleWorldDisconnect's disconnected screen (CEverQuest::DisplayScreen
     // "Discon.bmp": eqstr 12353 on an empty screen) for its 3 s, and in game DoMainLoop's 16 s more; then on as a camp
     // ends (camp_finished with the camp kind) in game, else the front end.
@@ -2457,7 +2509,7 @@ private:
     std::optional<float> nameplate_pixel_depth(glm::vec2 at) const;
     // A spawn as the click tests see it (app/spawn_pick.h), its pose left to the caller.
     SpawnPickSource spawn_pick_source(std::uint32_t id, const game::Spawn& spawn) const;
-    std::optional<std::uint32_t> nameplate_at(glm::vec2 at) const;
+    std::optional<std::uint32_t> nameplate_at(glm::vec2 at, bool for_ping = false) const;
     bool activate_nameplate(std::uint32_t id);
     // CEverQuest::LeftClickedOnPlayer.
     void left_click_spawn(std::uint32_t id);
@@ -2516,6 +2568,13 @@ private:
     platform::Window window_;
     std::string window_title_; // what update_window_title() set last
     render::Display display_;
+    StreamOptions stream_options_;
+    StreamSession stream_session_;
+    platform::StreamWindow stream_window_;
+    void update_stream_output(bool in_world, bool pre_game, bool minimized);
+    void record_stream_output(const render::FrameTarget& target, Clock::time_point tick);
+    void blank_stream_output();
+    void stop_stream_output(std::string_view problem);
     std::unique_ptr<render::PortableZone> portable_zone_;
     // What a renderer module may let go in the zone in play (rhi::Effects::let_go, render/sun_shadow_need.h
     // module_let_go), worked out each frame in run().
@@ -2554,6 +2613,7 @@ private:
     // first use.
     std::unique_ptr<NameplateLayer> plate_layer_; // draw_nameplates, made at its first use
     nameplates::Renderer native_nameplates_;
+    PersonalFade personal_fade_;
     std::weak_ptr<void> native_nameplate_registry_;
     game::NameplateCanvasOwner native_nameplate_owner_ = 0;
     ChatBubbleFeed chat_bubbles_;
@@ -2573,10 +2633,12 @@ private:
     // draw_nameplates' lists, kept for their capacity (and the plates' strings for theirs): the first plate_count_.
     struct PlateEntry {
         std::uint32_t id = 0;
+        std::uint64_t incarnation = 0;
         NameplateText plate;
         glm::vec3 head{0.0f};
         float distance = 0;
         std::uint64_t canvas_owner = 0;
+        std::size_t managed_candidate = game::kCanvasMaxCandidates;
     };
     std::vector<PlateEntry> plates_;
     std::size_t plate_count_ = 0;
@@ -2600,6 +2662,7 @@ private:
     // The shown box's windows (step 5): before ui_, so it goes after it (the renderer destroys its textures).
     BoxRemoteDraw box_remote_draw_;
     BoxInputRouter box_input_; // the display's mouse and keys for the shown box's windows (step 4)
+    platform::InputSwallow diagnostic_keys_; // keep a captured key's repeats and text out of chat until release
     // A call of the display's own windows that acts on the character, sent to the shown box (app/box_ui_call.h); false
     // when it is not one, or the box's windows have not come yet (it runs here).
     DisplayOptionsFeed box_options_feed_; // the shown box's windows' options (app/box_options.h)
@@ -2611,7 +2674,10 @@ private:
     ui::ImGuiLayer ui_;
     bool quit_ = false;
     bool close_pending_ = false; // a window close request held through a loading screen
+    bool close_automated_ = false; // the held request came from an unattended exit
+    bool launcher_quit_ = false;
     CloseCamp close_camp_;       // a window close request's camp, made again when a zone change ended it
+    CampPrompt camp_prompt_;
 
     Screen screen_ = Screen::Login;
     // Where the player is, on a profiler's timeline: told at each frame's start, so that a section begins with a frame.
@@ -2725,6 +2791,7 @@ private:
     std::string box_pick_set_; // the set the in-game window shows ("" not picked yet)
     // The in-game window's ticks that differ from the set's own, by "<set>\n<account>" (lower case); this run only.
     std::map<std::string, bool> box_picks_;
+    std::map<std::string, bool> box_pick_headless_; // the same for its Box ticks (BoxEntry::headless)
     Clock::time_point box_pick_at_{};
     // update_box_self_status: the status file written (its folder and account; empty: none), what it said, and the
     // account's lock, held while this window plays it.
@@ -2739,6 +2806,8 @@ private:
     BoxStatus box_child_written_;
     platform::HeldLock box_child_lock_;
     bool box_child_lock_tried_ = false;
+    platform::FileDialog mq_dialog_;
+    std::future<MqLoginRead> mq_read_;
     Clock::time_point box_child_cmd_at_{};
     std::future<std::optional<std::string>> box_child_cmd_;
     std::optional<Clock::time_point> box_retry_at_;
@@ -2764,6 +2833,11 @@ private:
     bool addons_view_built_ = false;
     std::uint32_t addons_changes_ = 0;
     std::string addons_view_key_;
+    // The InGame.cfg question (app/addon_cfg.h): the add-on whose row's button asked for it ("" the one waiting, if
+    // any), and what the one shown was built for (its places are read from the disk only when that changes).
+    // addon_cfg_asked_: the add-on and lines the serial stands for, so one put away for later stays away.
+    std::string addon_cfg_wanted_, addon_cfg_key_, addon_cfg_profile_, addon_cfg_asked_;
+    std::uint32_t addon_cfg_serial_ = 0;
     std::set<std::string> addons_pending_notices_;
     std::set<std::string> addons_dismissed_notices_;
     std::vector<ServerAddon> server_addons_;
@@ -2919,20 +2993,27 @@ private:
         bool inherited_layout = false;
     };
     CharacterImportUi character_import_ui_;
+    SettingsProfilesUi profiles_ui_;
+    ProfileEvents profile_events_;
+    std::vector<ProfileEvent> profile_queue_;
+    std::optional<SettingsProfileSession> profile_session_;
+    std::future<SettingsProfileSession> profile_load_;
+    std::future<SettingsProfileSession> profile_apply_;
+    std::vector<std::optional<std::string>> profile_before_;
     std::vector<CharacterImportSource> character_import_sources_;
     std::optional<PendingCharacterImport> pending_character_import_;
     std::filesystem::path character_import_root_;
     std::filesystem::path character_import_target_;
     std::vector<game::KeyMap::Event> key_events_; // this frame's key commands
+    bool automated_input_ = false; // queued /keypress and socials can activate the player's UI controls
     // The gamepad (app/gamepad.h): its mode, settings and bindings; this frame's key commands from it; the left
-    // stick's movement as last sent; the group member its target_group gave last (0 yourself); the camera distance
-    // R3 brings back; the frames menu mode has had no window that asked for the pad open.
+    // stick's movement as last sent; the group member its target_group gave last (0 yourself);
+    // the frames menu mode has had no window that asked for the pad open.
     std::unique_ptr<Gamepad> gamepad_;
     std::vector<game::KeyMap::Event> pad_events_;
     game::StickMove pad_stick_;
     int pad_group_member_ = 0;
     std::unique_ptr<InputScript> input_script_; // --input-script (testing)
-    float pad_camera_distance_ = 20.0f;
     int pad_menu_idle_ = 0;
     // /keypress's commands for the next frame, and a tap's release for the one after.
     std::vector<game::KeyMap::Event> script_keys_, script_key_release_;
@@ -3129,6 +3210,10 @@ private:
     std::uint8_t& motion_body_wet_ = player_step_.body_wet; // this frame's BodyWet (+0xa2)
     std::unique_ptr<ZoneParticles> zone_particles_;         // the zone's torch and lantern flames (app/zone_particles.h)
     std::unique_ptr<SwitchParticles> switch_particles_;     // server-placed legacy particle switches
+    // The fireflies and wisps over the grass at night (app/night_life.h); null where the zone's rules ask for none.
+    std::unique_ptr<NightLife> night_life_;
+    std::vector<assets::NightSwarm> night_swarms_; // update_night_life's, kept for its memory
+    int night_life_amount_ = 100; // Hailstone's Fireflies and Wisps (display.night_life), percent
     // The modern lighting's flames in place of the zone's own (render/fire_renderer.h): the zone's, found when it
     // loads (assets/zone_fires.h), and this frame's with the doors' and ground objects' added.
     std::unique_ptr<render::FireRenderer> fire_renderer_;
@@ -3136,10 +3221,38 @@ private:
     // Options window's Radial Flora; display.grass).
     std::unique_ptr<render::FloraRenderer> flora_renderer_;
     bool grass_ = true;
-    // Hailstone's Flora Distance (display.flora_distance): how far the flora is drawn, in units.
+    // Hailstone's Flora Distance (display.flora_distance): how far the flora but the lawn is drawn, in units.
     float flora_reach_ = render::kFloraReach;
-    // Hailstone's Grass Density (display.grass_density, percent): how thick the lawn is (FloraRenderer::set_density).
-    int grass_density_ = 100;
+    // Hailstone's Close Grass Density and Far Grass Density (display.grass_density, display.grass_density_far; percent):
+    // how thick the lawn is near the player and where it has thinned out (render::LawnDensity).
+    int grass_density_ = GrassTweaks{}.density, grass_density_far_ = GrassTweaks{}.density_far;
+    // Hailstone's Close Grass Distance (display.grass_full_distance, units): how far the lawn stands whole.
+    int grass_full_distance_ = GrassTweaks{}.full_distance;
+    // Far Start Distance and Far End Distance (display.grass_far_start, display.grass_far_end; units): where it has thinned to
+    // the far density, and how far it is drawn.
+    int grass_far_start_ = GrassTweaks{}.far_start, grass_far_end_ = GrassTweaks{}.far_end;
+    GrassTweaks grass_fine_; // the ones in kGrassFineFields alone
+    int grass_fill_angle_ = GrassTweaks{}.fill_angle; // display.grass_fill_angle (render::lawn_fill_view)
+    // How far the camera is zoomed out for the grass (FloraSelection::set_zoom), eased over the wheel's steps.
+    float flora_zoom(bool in_game, float dt);
+    float flora_zoom_ = 0.0f;
+    int grass_slope_fade_ = GrassTweaks{}.slope_fade; // display.grass_slope_fade, units (render::lawn_layer_fade)
+    // display.grass_fade_amount and grass_fade_length (percent): render::GrassFade.
+    int grass_fade_amount_ = GrassTweaks{}.fade_amount, grass_fade_length_ = GrassTweaks{}.fade_length;
+    render::GrassFade grass_fade() const {
+        return {static_cast<float>(grass_fade_amount_) / 100.0f, static_cast<float>(grass_fade_length_) / 100.0f};
+    }
+    // Close Grass Length and Far Grass Length (display.grass_length, display.grass_length_far; percent, render::lawn_length).
+    int grass_length_ = GrassTweaks{}.length, grass_length_far_ = GrassTweaks{}.length_far;
+    int grass_moss_height_ = GrassTweaks{}.moss_height; // display.grass_moss_height, percent (render::moss_grass_height)
+    render::LawnLook lawn_look_; // the lawn on slopes and from above (render::kLawnLookOptions)
+    // Hailstone's Slope Limit (display.grass_slope_limit, degrees), and the limit the loaded zone's grass was grown by:
+    // where they differ, Apply (Option "apply_graphics") has the frame loop load the zone again in place.
+    int grass_slope_limit_ = GrassTweaks{}.slope_limit;
+    std::optional<float> flora_slope_grown_;
+    bool flora_reload_ = false;
+    std::optional<float> flora_slope_now() const { return assets::flora_max_slope(grass_slope_limit_); }
+    bool flora_slope_waits() const;
     ZoneParticles::Replacements saved_emitters_; // retain timed changes through a device rebuild
     std::size_t authored_lights_ = 0;
     bool fire_lights_dirty_ = false;
@@ -3229,13 +3342,21 @@ private:
     bool head_tracking_ = true; // Hailstone: models turn their heads to whom they look at (display.head_tracking)
     bool npc_looks_ = true;     // Hailstone: NPCs look at the player near them (display.npc_looks)
     bool target_plate_through_walls_ = false; // Hailstone: the target's name shown behind walls (display.target_plate_through_walls)
+    GroupIndicatorOptions group_indicator_options_;
+    game::Spawn group_indicator_snapshot_; // reuse owned storage across map visibility callbacks
     bool target_plate_highlight_ = true; // Hailstone: the target's name on a dark plate with a marker (display.target_plate_highlight)
     game::PlateStyle plate_style_;    // Hailstone: the name plates' font, size, edge and shrink (game/nameplate_style.h)
     game::QolOptions qol_;            // Hailstone: the Options window's QoL tab switches (game/qol_options.h)
     // Hailstone: colour vision, con labels, minimum text size and screen effects (game/accessibility.h), also put in
     // force for the process (game::set_accessibility) and the UI layer (ui::ImGuiLayer::set_min_text_size).
     game::Accessibility accessibility_;
+    ui::CursorHotkey cursor_hotkey_;
+    bool cursor_pulse_ = false;
     void apply_accessibility();
+    game::ChatSpeech chat_speech_;
+    mutable platform::ChatSpeech speech_output_; // the voice picker starts discovery on its first read
+    void save_chat_speech();
+    void speak_chat(std::string text);
     int show_names_ = 4;              // __ShowNames (/shownames 1..6, display.show_names): the player name sprite's parts
     bool spell_effects_ = true;       // ShowSpellEffects (/showspelleffects, display.spell_effects): spell particles
     // /debug_m2_spell_change's list: the spells last cast in the zone, the latest first, each once (their cues, as
@@ -3426,10 +3547,14 @@ private:
     std::optional<Clock::time_point> link_death_since_;
     // The player's AvatarHeight (+0x138, its spawn's heights): its z is feet_ + this.
     float& floor_offset_ = player_step_.floor_offset;
-    float camera_distance_ = 0.0f; // the camera behind the player's (6) distance; 0 outside it (the mouse wheel's)
+    game::CameraSelection camera_selection_;
+    float& camera_distance_ = camera_selection_.distance;
+    int shoulder_offset_ = game::kDefaultShoulderOffset;
+    // Wheel zoom glides to camera_distance_ (place_camera). At 0 the camera follows until it reaches the eye.
+    float drawn_camera_distance_ = 0.0f;
     // CDisplay::cameraType (game/cameras.h): 0 first person, 1..5 the original's other cameras (cameras_), 6 the
-    // camera behind the player (camera_distance_ > 0), 7 the isometric camera (iso_camera_).
-    int camera_type_ = game::kCameraFirstPerson;
+    // camera behind the player, 7 the isometric camera (iso_camera_), 9 and 10 the two shoulders.
+    int& camera_type_ = camera_selection_.type;
     std::uint32_t consciousness_changes_ = 0;
     std::uint32_t drunkenness_updates_ = 0;
     float drunk_fov_offset_ = 0.0f; // on top of camera_.fov_units (game::drunkenness_fov_offset)
@@ -3537,6 +3662,10 @@ private:
     Clock::time_point last_mouse_look_{}; // the last mouse look's time (the chase camera's height rate)
     // The Options window's Max Camera Zoom sets it (10..150, saved); the NMS patch's /fov too (not saved).
     float max_camera_distance_ = kMaxCameraDistance;
+    render::CameraFadeSettings camera_fade_settings_;
+    render::CameraFadeState camera_fade_state_;
+    glm::vec3 camera_focus_eye_{};
+    render::CameraFadeView update_camera_fade(bool in_game, float dt);
     render::FlyCamera camera_;
     std::optional<game::WorldState> pre_game_world_; // the model player's world (one spawn, kModelPlayerId)
     bool pre_game_loaded_ = false;                   // the select scene is the loaded zone
@@ -3546,9 +3675,7 @@ private:
     bool pre_game_hidden_ = true;                    // no character selected: the actor hidden (OnProcessFrame)
     // The login screen's scene: its gate, what it owns, and the picked row's parsed look.
     LoginSceneGate login_scene_gate_;
-    LoginHoldGate login_hold_;
-    bool login_window_hidden_ = false;    // created hidden for the first-frame hold; shown when it releases
-    bool login_hold_available_ = false;   // this launch started the hold (the window was made hidden)
+    LoginCover login_cover_;
     bool login_scene_early_job_ = false;  // login_scene_prep_ was started before the gate's first Prepare
     bool login_scene_first_prepare_ = true; // the launch's first preparation (no delay and no area at startup)
     bool login_scene_failed_ = false;     // the scene cannot appear for the current server and scene

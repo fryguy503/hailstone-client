@@ -9,8 +9,10 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -35,6 +37,8 @@ struct GroupState {
     std::array<GroupMember, kGroupSlots> slots{};
     std::string leader;
     bool active = false; // PcClient::Group != 0
+    // A zone change also clears the roster. Only a confirmed departure ends the group session.
+    std::uint64_t disband_serial = 0;
 
     // A pending invitation (__Inviter, PlayerClient::SetInvited).
     std::string inviter;
@@ -67,6 +71,51 @@ struct GroupState {
 
 private:
     mutable SpawnNameLookup spawns_;
+};
+
+// Hailstone keeps recent groups and private notes for one character on one
+// world. Only a confirmed roster adds people (game/recent_teammates.cpp).
+struct GuildState;
+
+struct RecentTeammate {
+    std::string name, guild;
+    std::uint32_t level = 0, class_id = 0, race = 0, gender = 2;
+
+    bool operator==(const RecentTeammate&) const = default;
+};
+
+struct RecentGroup {
+    std::string zone;
+    std::int64_t when = 0; // Unix seconds
+    std::vector<RecentTeammate> members; // up to five other players
+};
+
+class RecentTeammates {
+public:
+    static constexpr int kMaxGroups = 40;
+    static constexpr int kMaxNoteChars = 180;
+    static bool valid_note(std::string_view text);
+
+    void load(const std::filesystem::path& path);
+    void observe(const GroupState& group, const WorldState& world, const GuildState& guild,
+                 std::string_view me, std::int64_t now);
+
+    const std::vector<RecentGroup>& groups() const { return groups_; } // newest first
+    std::uint64_t character_id() const { return character_id_; } // changes when switching characters
+    std::uint64_t revision() const { return revision_; }
+    bool contains(std::string_view name) const;
+    const std::string& note(std::string_view name) const;
+    bool set_note(std::string_view name, std::string_view text);
+
+private:
+    void changed();
+
+    std::filesystem::path path_;
+    std::vector<RecentGroup> groups_;
+    std::unordered_map<std::string, std::string> notes_;
+    bool grouped_ = false;
+    std::uint64_t character_id_ = 0;
+    std::uint64_t revision_ = 0;
 };
 
 // One of the player's pets.

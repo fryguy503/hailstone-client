@@ -1005,6 +1005,7 @@ TEST_CASE("a skeleton without a mesh loads and dresses its held item, but shows 
     CHECK(bare->indices.empty());
     CHECK(bare->parts.empty()); // no draw parts for a bare meshless skeleton
     CHECK(bare->held_reach == 0.0f);
+    for (const auto& entry : bare->attachments) CHECK(entry.bone == -1);
     glm::vec3 lo, hi;
     CHECK_FALSE(dressed_bounds(*model, *bare, lo, hi));
 
@@ -1039,6 +1040,14 @@ TEST_CASE("a skeleton without a mesh loads and dresses its held item, but shows 
     CHECK(armed->vertices.size() == item_vertices);
     REQUIRE_FALSE(armed->parts.empty());
     CHECK(armed->parts.front().material < armed->materials.size());
+    const auto& primary = armed->attachments[0];
+    CHECK(primary.slot == AttachmentSlot::Primary);
+    CHECK(primary.bone == static_cast<int>(kRightHandBone));
+    CHECK(primary.index_count == armed->indices.size());
+    for (const auto& v : armed->vertices) {
+        CHECK(glm::all(glm::greaterThanEqual(v.position, primary.lo)));
+        CHECK(glm::all(glm::lessThanEqual(v.position, primary.hi)));
+    }
     for (const auto& v : armed->vertices) CHECK(v.bones[0] == kRightHandBone);
     REQUIRE(dressed_bounds(*model, *armed, lo, hi));
     CHECK(lo.x < hi.x); // the item gives the empty body usable bounds
@@ -1066,6 +1075,8 @@ TEST_CASE("a skeleton without a mesh loads and dresses its held item, but shows 
         REQUIRE(equipped);
         REQUIRE(equipped->vertices.size() == body.vertices.size() + armed->vertices.size());
         CHECK(equipped->held_reach > 0.0f);
+        CHECK(equipped->attachment_slot(0) == AttachmentSlot::Body);
+        CHECK(equipped->attachment_slot(equipped->parts.back().first_index) == AttachmentSlot::Primary);
         CHECK(equipped->held_reach == doctest::Approx(armed->held_reach));
     }
 
@@ -1087,6 +1098,8 @@ TEST_CASE("a skeleton without a mesh loads and dresses its held item, but shows 
             }
         }
         CHECK(small->held_reach == doctest::Approx(0.5f * armed->held_reach));
+        CHECK(small->attachments[0].lo == 0.5f * primary.lo);
+        CHECK(small->attachments[0].hi == 0.5f * primary.hi);
     }
 
     for (auto slot : kHeldSlots) a.material[slot] = kItemModel;
@@ -1094,6 +1107,9 @@ TEST_CASE("a skeleton without a mesh loads and dresses its held item, but shows 
     REQUIRE(both);
     CHECK(both->vertices.size() == kHeldSlots.size() * item_vertices);
     CHECK(both->parts.size() >= kHeldSlots.size());
+    CHECK(both->attachment_slot(both->parts.front().first_index) == AttachmentSlot::Primary);
+    CHECK(both->attachment_slot(both->parts.back().first_index) == AttachmentSlot::Secondary);
+    CHECK(both->attachments[1].bone == static_cast<int>(kLeftHandBone));
     for (auto hand : kHandBones)
         CHECK(static_cast<std::size_t>(std::count_if(both->vertices.begin(), both->vertices.end(), [hand](const auto& v) {
                   return v.bones[0] == hand;

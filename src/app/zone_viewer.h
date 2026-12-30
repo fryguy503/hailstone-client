@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <utility>
@@ -9,6 +10,7 @@
 #include <glm/vec3.hpp>
 
 #include "app/ui_demo.h"
+#include "game/iso_camera.h"
 #include "game/scene_fog.h"
 #include "render/fx_geometry.h"
 #include "render/scene_lighting.h"
@@ -31,6 +33,7 @@ struct Options {
     std::optional<glm::vec3> position;
     std::optional<float> yaw_deg;
     std::optional<float> pitch_deg;
+    std::optional<float> fov_deg; // --fov: degrees across, clamped 45 .. 120 as the client's display.fov
     std::string screenshot; // save this frame's image and exit (with --frames)
     bool screenshot_generated = false; // viewer: the screenshot is frame generation's in-between frame
     std::optional<glm::vec2> fog; // override fog start/end (viewer only)
@@ -100,6 +103,10 @@ struct Options {
     int zone_ahead_ms = -1; // viewer: --zone-ahead MS, the zone loaded as after a zone change (run_scene_viewer)
     int worker_threads = 0; // viewer: --worker-threads N, the frame's workers as display.worker_threads; 0 none
 };
+
+// The viewer's --fov: degrees across the width, clamped 45 .. 120 as the client's display.fov, to the camera's fov
+// units (512ths of a circle, game::iso_fov_units).
+inline float viewer_fov_units(float degrees) { return hailstone::game::iso_fov_units(std::clamp(degrees, 45.0f, 120.0f)); }
 
 // The viewer's --lighting as the client's lighting mode (none, full-bright, counts as classic).
 inline hailstone::render::LightingMode lighting_mode(const Options& o) {

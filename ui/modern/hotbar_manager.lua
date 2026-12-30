@@ -1,5 +1,6 @@
 local API = hs.UI
 local State = dofile("lib/hotbar_manager_state.lua")
+local Fade = dofile("lib/idle_fade.lua")
 local Layout = dofile("lib/hotbar_layout.lua")
 local Tiles = dofile("lib/hotbar_tiles.lua")
 local Bindings = dofile("lib/hotbar_manager_bindings.lua")
@@ -104,13 +105,18 @@ local function slider(label, key, object, min, max, suffix, width, s, change, au
   fieldLabel(label, width, s)
   local value = object[key]
   if auto and value == 0 then value = min end
-  ui.SetNextItemWidth(math.max(26 * s, ui.GetContentRegionAvail() - 43 * s))
+  local seconds = suffix == " ms"
+  ui.SetNextItemWidth(math.max(26 * s, ui.GetContentRegionAvail() - (seconds and 58 or 43) * s))
   ui.PushStyleColor(ui.Col.FrameBg, 0, 0, 0, 0)
   ui.PushStyleColor(ui.Col.FrameBgHovered, 0, 0, 0, 0)
   ui.PushStyleColor(ui.Col.FrameBgActive, 0, 0, 0, 0)
   ui.PushStyleColor(ui.Col.SliderGrab, 0, 0, 0, 0)
   ui.PushStyleColor(ui.Col.SliderGrabActive, 0, 0, 0, 0)
   local nextValue, changed = ui.SliderInt("##" .. key, value, min, max, "")
+  if changed and seconds then
+    local step = key == "fadeDelay" and 100 or 50
+    nextValue = math.floor(nextValue / step + 0.5) * step
+  end
   ui.PopStyleColor(5)
   local x, y, right, bottom = ui.GetItemRect(true)
   local left = x + 6 * s
@@ -126,7 +132,7 @@ local function slider(label, key, object, min, max, suffix, width, s, change, au
   ui.DrawCircleFilled(marker, middle, 6 * s, C.accent[1], C.accent[2], C.accent[3], alpha)
   ui.SameLine()
   local automatic = auto and nextValue == min
-  ui.Text(automatic and "Auto" or (tostring(nextValue) .. (suffix or "")))
+  ui.Text(automatic and "Auto" or seconds and string.format("%g s", nextValue / 1000) or (tostring(nextValue) .. (suffix or "")))
   if changed then (change or update)(key, automatic and 0 or nextValue) end
 end
 
@@ -136,9 +142,66 @@ local function option(label, key, object, values, width, s, change)
   if result then (change or update)(key, values[result]) end
 end
 
+local allBarModes = { "Use UI global", "Custom", "Off" }
+local function fadeSettings(values, width, s, change, scope)
+  local all = scope == "all"
+  columnTitle(all and "All hotbars" or "Idle fading")
+  fieldLabel(all and "Idle fading" or "Source", width, s)
+  local picked = choose("fadeMode", indexOf(Fade.modes, values.fadeMode), all and allBarModes or Fade.modes)
+  if picked then change("fadeMode", Fade.modes[picked]) end
+  if all then
+    ui.BeginDisabled(values.fadeMode == "Off")
+    toggle("Fade numbered bars together", "fadeTogether", values, change)
+    if ui.IsItemHovered() then
+      ui.SetTooltip("Bars set to Use global share hover and content changes.\nCustom, Off and window-menu Fades stay independent.")
+    end
+    ui.EndDisabled()
+  end
+  if values.fadeMode == "Off" then return end
+  if values.fadeMode == "Use global" then
+    if values.legacyFade or (scope == "bar" and ui.GetSetting("hud.fades." .. State.window(State.selected)) == "1") then
+      ui.TextWrapped("Following Fades in the window menu.")
+    elseif scope == "bar" then
+      ui.TextWrapped("Following all hotbars. Edit Global settings to change the default.")
+    else
+      ui.TextWrapped("Following UI global. Edit Idle fading in Options > Interface.")
+    end
+    return
+  end
+  toggle("Show on hover", "fadeHover", values, change)
+  toggle("Show on change", "fadeChange", values, change)
+  if ui.IsItemHovered() then ui.SetTooltip("Show when the contents change. Timers and counts are ignored.") end
+  slider("Idle opacity", "fadeOpacity", values, 0, 100, "%", width, s, change)
+  slider("Stay visible", "fadeDelay", values, 0, 30000, " ms", width, s, change)
+  slider("Fade duration", "fadeDuration", values, 0, 3000, " ms", width, s, change)
+end
+
+local function keepVisible(values, change)
+  if values.fadeMode ~= "Custom" then return end
+  columnTitle("Keep visible while")
+  toggle("In combat", "fadeCombat", values, change)
+  toggle("Have a target", "fadeTarget", values, change)
+  toggle("Have a pet", "fadePet", values, change)
+end
+
+local function fadeEditor(values, width, s, change)
+  local wide = width >= 475 * s
+  local columnWidth = wide and (width - 12 * s) / 2 or width
+  if ui.BeginChild("##idle-fade", columnWidth, 0, false) then
+    fadeSettings(values, columnWidth, s, change)
+    if not wide then keepVisible(values, change) end
+  end
+  ui.EndChild()
+  if wide then
+    ui.SameLine(0, 12 * s)
+    if ui.BeginChild("##keep-visible", columnWidth, 0, false) then keepVisible(values, change) end
+    ui.EndChild()
+  end
+end
+
 local spellControls = {
   button = button, toggle = toggle, slider = slider, option = option, fieldLabel = fieldLabel, choose = choose,
-  scale = hud.WindowScale,
+  scale = hud.WindowScale, fadeEditor = fadeEditor,
 }
 
 local function pageOption(label, key, value, optional, width, s, change)
@@ -209,6 +272,7 @@ local function firstColumn(bar, width, s, context)
     option("Target", "targetRule", bar, State.targets, width, s)
     toggle("Click-through", "clickThrough", bar, update)
     toggle("Show tooltips", "tooltip", bar, update)
+    keepVisible(bar, update)
     ui.TextWrapped("Visibility and mouse settings leave keyboard bindings active.")
   elseif tab == 3 then
     columnTitle("Base page")
@@ -267,12 +331,7 @@ local function secondColumn(bar, width, s)
     ui.EndDisabled()
     toggle("Show bar frame", "frame", bar, update)
   elseif tab == 2 then
-    columnTitle("Hover fade")
-    toggle("Fade while idle", "fade", bar, update)
-    ui.BeginDisabled(not bar.fade)
-    slider("Idle opacity", "fadeOpacity", bar, 0, 100, "%", width, s)
-    slider("Fade delay", "fadeDelay", bar, 0, 2000, " ms", width, s)
-    ui.EndDisabled()
+    fadeSettings(bar, width, s, update, "bar")
   elseif tab == 3 then
     columnTitle("Temporary overrides")
     pageOption("Shift held", "shiftPage", bar.shiftPage, true, width, s)
@@ -305,6 +364,11 @@ end
 
 local function drawGlobal(width, s)
   local globals = State.settings()
+  local wide = width >= 510 * s
+  if wide then
+    width = (width - 20 * s) / 2
+    ui.BeginChild("##bar-behavior", width, 0, false)
+  end
   columnTitle("Placement")
   toggle("Snap bars to grid", "snap", globals, State.setGlobal)
   fieldLabel("Grid spacing", width, s)
@@ -315,6 +379,14 @@ local function drawGlobal(width, s)
   option("Button lock override", "buttonLockOverride", globals, State.buttonLockOverrides, width, s, State.setGlobal)
   option("Tooltips", "tooltipPolicy", globals, State.tooltipPolicies, width, s, State.setGlobal)
   option("Out-of-range cue", "rangeCue", globals, State.rangeCues, width, s, State.setGlobal)
+  if wide then
+    ui.EndChild()
+    ui.SameLine(0, 20 * s)
+    ui.BeginChild("##bar-fading", width, 0, false)
+  end
+  fadeSettings(globals, width, s, State.setGlobal, "all")
+  keepVisible(globals, State.setGlobal)
+  if wide then ui.EndChild() end
 end
 
 local function drawProfiles(width, s)
@@ -483,6 +555,10 @@ local function drawManagedEditor(editor, width, s)
   ui.PushFont(T.font.normal)
   ui.Text(editor.title)
   ui.PopFont()
+  if width >= 475 * s then ui.SameLine() end
+  if button(editor.fading and "Layout" or "Fading", 72 * s, 26 * s, editor.fading) then
+    editor.fading = not editor.fading
+  end
   if width >= 360 * s then ui.SameLine(width - 210 * s) end
   if button("Reset window", 95 * s, 26 * s) then WindowSettings.reset(editor.window) end
   if width >= 210 * s then ui.SameLine() end
@@ -492,19 +568,27 @@ local function drawManagedEditor(editor, width, s)
   local discipline = section == "discipline"
   local wide = width >= 475 * s
   local _, room = ui.GetContentRegionAvail()
-  local fieldsHeight = math.min((wide and (discipline and 156 or 122) or 258) * s, math.max(49 * s, room - 125 * s))
+  local desired = editor.fading and (wide and 208 or 335) or (wide and (discipline and 156 or 122) or 258)
+  local fieldsHeight = math.min(desired * s, math.max(49 * s, room - 125 * s))
   local columnWidth = wide and (width - 12 * s) / 2 or width
-  if ui.BeginChild("##window-layout", columnWidth, fieldsHeight, false) then
-    windowLayoutControls(settings, discipline, s)
-    if not wide then windowAppearanceControls(settings, discipline, s) end
-  end
-  ui.EndChild()
-  if wide then
-    ui.SameLine(0, 12 * s)
-    if ui.BeginChild("##window-appearance", columnWidth, fieldsHeight, false) then
-      windowAppearanceControls(settings, discipline, s)
+  if editor.fading then
+    if ui.BeginChild("##window-fading", width, fieldsHeight, false) then
+      fadeEditor(settings, width, s, windowUpdate)
     end
     ui.EndChild()
+  else
+    if ui.BeginChild("##window-layout", columnWidth, fieldsHeight, false) then
+      windowLayoutControls(settings, discipline, s)
+      if not wide then windowAppearanceControls(settings, discipline, s) end
+    end
+    ui.EndChild()
+    if wide then
+      ui.SameLine(0, 12 * s)
+      if ui.BeginChild("##window-appearance", columnWidth, fieldsHeight, false) then
+        windowAppearanceControls(settings, discipline, s)
+      end
+      ui.EndChild()
+    end
   end
 
   local _, previewHeight = ui.GetContentRegionAvail()
@@ -611,6 +695,7 @@ local function close()
   WindowSettings.revert()
   SpellSettings.revert()
   SpellEditor.close()
+  managedEditors.actions.fading, managedEditors.discipline.fading = false, false
   ActionsWindow.ResetPreview()
   API.windows.Show(WINDOW, false)
   closing, opened = false, false

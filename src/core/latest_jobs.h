@@ -109,12 +109,14 @@ public:
         idle_.wait(lock, [this] { return idle() || stopped_; });
     }
     // Runs the next job on the calling thread, beside the object's own: how a caller lends another thread. False when
-    // none is queued or stop() has begun. A key's jobs may then run at once, the superseded one's result still
-    // dropped. stop() waits for a job run here, not for the call to return: the caller must be done with the object
-    // before it goes.
-    bool run_one() {
+    // none is queued, stop() has begun, or `wanted` is set and returns false. `wanted` is called with the queue's
+    // lock held, before a job is taken: it must not call into the queue. A key's jobs may then run at once, the
+    // superseded one's result still dropped. stop() waits for a job run here, not for the call to return: the caller
+    // must be done with the object before it goes.
+    bool run_one(const std::function<bool()>& wanted = {}) {
         std::unique_lock lock(mutex_);
         if (stopping_ || queue_.empty()) return false;
+        if (wanted && !wanted()) return false;
         run_next(lock);
         return true;
     }

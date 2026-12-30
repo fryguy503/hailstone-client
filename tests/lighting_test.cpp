@@ -519,6 +519,9 @@ TEST_CASE("automatic_tonemap: AgX modern, soft for the smooth classic lighting, 
 }
 
 namespace zone_surface_test {
+using uint = std::uint32_t;
+using glm::ivec2;
+using glm::vec2;
 using glm::min;
 using glm::max;
 using glm::abs;
@@ -528,6 +531,23 @@ using glm::vec4;
 using glm::clamp;
 using glm::mix;
 #include "../shaders/zone_surface.glsl"
+}
+
+TEST_CASE("terrain detail: shared corners preserve tile seams and anisotropic footprints") {
+    using namespace zone_surface_test;
+    unsigned turns = 0;
+    const vec2 uv(0.125f, 0.375f), dx(0.25f, 0.125f), dy(-0.125f, 0.5f);
+    for (int i = -32; i <= 32; ++i) {
+        const auto frame = terrain_transform({i, -5});
+        const auto offset = vec2(frame.z, frame.w);
+        auto at = [&](vec2 p) { return terrain_turn(frame, p) + offset; };
+        CHECK(glm::fract(at(uv)) == glm::fract(at(uv + vec2(64, -64))));
+        CHECK(at(uv + dx) - at(uv) == terrain_turn(frame, dx));
+        CHECK(at(uv + dy) - at(uv) == terrain_turn(frame, dy));
+        CHECK(glm::dot(terrain_turn(frame, dx), terrain_turn(frame, dy)) == glm::dot(dx, dy));
+        turns |= frame.x > 0 ? 1u : frame.x < 0 ? 2u : frame.y > 0 ? 4u : 8u;
+    }
+    CHECK(turns == 15u);
 }
 
 TEST_CASE("masonry detail sharpens transitions without overshooting the local brightness range") {

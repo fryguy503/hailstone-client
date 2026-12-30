@@ -15,6 +15,7 @@ struct PlateBox {
     float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
     float depth = 0.0f; // distance along the view direction; smaller is nearer
     bool front = false; // target: drawn last and never faded
+    bool covers = true; // false: too faint to see, so it fades no name behind it
 };
 
 inline constexpr float kPlateFadeFrom = 0.10f;

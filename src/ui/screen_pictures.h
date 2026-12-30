@@ -30,7 +30,8 @@ struct ScreenPicture {
 };
 
 // Draws it over the whole main viewport, scaled to cover it: centred across and held to the top, so a wide screen
-// cuts the overhang off the bottom (a title at the top stays whole) and a tall one off the sides.
-void draw_screen_picture(ImDrawList* list, const ScreenPicture& picture);
+// cuts the overhang off the bottom (a title at the top stays whole) and a tall one off the sides. `alpha` below 1
+// fades the picture with no black fill behind it (it already covers the viewport).
+void draw_screen_picture(ImDrawList* list, const ScreenPicture& picture, float alpha = 1.0f);
 
 } // namespace hailstone::ui

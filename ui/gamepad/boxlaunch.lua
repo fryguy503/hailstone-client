@@ -4,7 +4,8 @@
 -- starts one that ended again), X closes it, Y stops starting more.
 -- Start characters (hs.BoxSets): the server's box sets, X the next one; its characters, A ticks one (the ticks start
 -- from the set's own and are not saved; one already online, or this window's, is greyed out), Y starts the ticked
--- ones, each in a window of its own, and moves to the logged in characters.
+-- ones, each in a window of its own, and moves to the logged in characters. RT starts the focused one as a box, with no
+-- window, or in a window again (not saved either).
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local W = dofile("lib/window.lua")
@@ -14,6 +15,7 @@ local WIN = "BoxLaunchWnd"
 local listState = {}
 local setsState = {}
 local wasShown = false
+local focusedPick = nil -- the sets page's focused row last frame (its RT hint)
 local focusedRow = nil -- the playing list's focused row last frame (its RT hint)
 local page = nil -- 1 sets, 2 playing (nil: chosen when the window opens)
 
@@ -51,9 +53,11 @@ local function drawSets(p, x0, y0, y1, cw)
     T.textIn(tx, ry0 + T.px(28), rx1 - T.px(320), ry1, T.fit(r.username .. (r.tag ~= "" and ("  \194\183  " .. r.tag) or ""),
       rx1 - tx - T.px(340)), C.dim, 0)
     T.unfont()
-    if fixed then
+    if fixed or r.headless then
       T.font(18)
-      T.textIn(rx1 - T.px(300), ry0, rx1 - T.px(20), ry1, r.self and "This window" or "Online", C.faint, 1)
+      T.textIn(rx1 - T.px(300), ry0, rx1 - T.px(20), ry1,
+        r.self and "This window" or r.online and (r.headless and "Online, as a box" or "Online") or "As a box",
+        fixed and C.faint or C.dim, 1)
       T.unfont()
     end
   end, function(i)
@@ -62,6 +66,9 @@ local function drawSets(p, x0, y0, y1, cw)
   end)
   return row
 end
+
+-- Whether RT can change how the row starts (a box or a window): not one online, or this window's.
+local function canBox(r) return r and not (r.online or r.self) end
 
 -- RT's command on a launch row (step 4b): Camp on a box in the world, Enter world on one at character select whose
 -- entry names a character; nil when it has none (a window). A box this window does not reach over the link hears it
@@ -144,6 +151,8 @@ ui.window("Box Set", function()
     hints = { { "a", "Tick" }, { "lb", "Logged in" }, { "b", "Close" } }
     if #p.sets > 1 then table.insert(hints, 2, { "x", "Next set" }) end
     if p.ticked > 0 and #p.missing == 0 then table.insert(hints, 2, { "y", "Start" }) end
+    local r = focusedPick and p.rows[focusedPick]
+    if canBox(r) then table.insert(hints, 2, { "rt", r.headless and "In a window" or "As a box" }) end
   else
     local rows = v and v.rows or {}
     subtitle = v and string.format("Logged in characters: %s, %d of %d in the world", v.set, v.inWorld, #rows)
@@ -160,7 +169,10 @@ ui.window("Box Set", function()
     local wx, wy = ui.GetWindowPos()
     ui.SetCursorPos(x0 - wx, y0 - wy)
     if page == 1 then
-      drawSets(p, x0, y0, y1, cw)
+      focusedPick = drawSets(p, x0, y0, y1, cw)
+      if not switched and focusedPick and canBox(p.rows[focusedPick]) and W.pressed("rt") then
+        API.pregame.BoxSetsDo("toggleBox", focusedPick)
+      end
       if not switched and p.blocked == "" then
         if W.pressed("x") and #p.sets > 1 then
           API.pregame.BoxSetsDo("pick", p.selected % #p.sets + 1)

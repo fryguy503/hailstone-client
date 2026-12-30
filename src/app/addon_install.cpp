@@ -468,6 +468,16 @@ ParsedRegistry parse_registry(const fs::path& file) {
             if (rest != "0" && rest != "1") bad = true;
             else a.switched_off = rest == "1";
         }
+        // (read leniently: a line that is not one is left out)
+        else if (what == "ingame" || what == "ingame_asked") {
+            if (addon_cfg_line_ok(rest)) (what == "ingame" ? a.ingame : a.ingame_asked).emplace_back(rest);
+        } else if (what == "ingame_added") {
+            // "<file>\t<line>"
+            const std::size_t tab = rest.find('\t');
+            if (tab != std::string_view::npos && is_safe_zip_path(rest.substr(0, tab)) &&
+                addon_cfg_line_ok(rest.substr(tab + 1)))
+                a.ingame_added.push_back({std::string(rest.substr(tab + 1)), std::string(rest.substr(0, tab))});
+        }
         // ("auto", up to 0.7.0-beta, was written as 1 for every install without asking the player: it is read as off)
         else if (what == "author") a.author = std::string(rest);
         else if (what == "title") {
@@ -627,6 +637,24 @@ bool set_addon_enabled(const fs::path& data_dir, std::string_view name, bool ena
     return false;
 }
 
+bool set_addon_cfg(const fs::path& data_dir, std::string_view name, const std::vector<std::string>& asked,
+                   const std::vector<AddonCfgLine>& added) {
+    const auto lock = lock_addons(data_dir);
+    if (!lock) {
+        log::warn("Add-ons: {}'s InGame.cfg lines are not recorded: {}", name, kAddonsBusy);
+        return false;
+    }
+    auto registry = read_addon_registry(data_dir);
+    if (!registry.writable()) return false;
+    for (auto& addon : registry.addons) {
+        if (!iequal(addon.name, name)) continue;
+        addon.ingame_asked = asked;
+        addon.ingame_added = added;
+        return write_installed_addons(data_dir, registry.addons);
+    }
+    return false;
+}
+
 namespace {
 constexpr std::string_view kManualSwitchesFile = "switched-off.txt";
 constexpr std::string_view kManualSwitchesHeader =
@@ -743,6 +771,9 @@ std::string registry_text(const std::vector<InstalledAddon>& addons) {
         for (const auto& h : a.hosts) text += "hosts " + addon_host_slot_text(h) + "\n";
         if (a.kind == AddonKind::Hosted) text += "host " + a.host + "\nslot " + a.slot + "\n";
         if (a.pack_key) text += "pack_key " + pack_key_hex(*a.pack_key) + "\n";
+        for (const auto& l : a.ingame) text += "ingame " + l + "\n";
+        for (const auto& l : a.ingame_asked) text += "ingame_asked " + l + "\n";
+        for (const auto& l : a.ingame_added) text += "ingame_added " + l.file + "\t" + l.line + "\n";
         for (const auto& f : a.files) text += "file " + to_hex(f.sha256) + " " + std::to_string(f.size) + " " + f.path + "\n";
     }
     return text;
@@ -1675,6 +1706,8 @@ bool apply_addon(const fs::path& data_dir, const InstalledAddon& addon, std::str
     // the update downloaded).
     if (old) {
         entry.auto_update = old->auto_update;
+        entry.ingame_asked = old->ingame_asked;
+        entry.ingame_added = old->ingame_added;
         if (entry.source == old->source && entry.key == old->key) entry.kept_removal = old->kept_removal;
         // Once installed as managed, updates retain the player's activation control until removal/reinstallation.
         // Dropping a manifest flag must not turn a disabled addon into an ordinary autorun script.

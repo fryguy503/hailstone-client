@@ -5,9 +5,10 @@
 namespace hailstone::app {
 
 std::optional<std::uint32_t> pick_nameplate(const std::vector<NameplateHit>& hits, glm::vec2 at,
-                                           const std::function<bool(const NameplateHit&)>& eligible) {
+                                           const std::function<bool(const NameplateHit&)>& eligible, bool for_ping) {
     if (!std::isfinite(at.x) || !std::isfinite(at.y)) return std::nullopt;
     for (auto hit = hits.rbegin(); hit != hits.rend(); ++hit) {
+        if (hit->ping_only && !for_ping) continue;
         const auto& box = hit->bounds;
         if (at.x >= box.x && at.x <= box.z && at.y >= box.y && at.y <= box.w && eligible(*hit)) return hit->id;
     }

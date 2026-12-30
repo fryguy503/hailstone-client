@@ -36,9 +36,16 @@ const char* map_source_name(MapSource s);
 
 struct MapFiles {
     MapSource source = MapSource::None;
+    std::optional<std::filesystem::path> native; // <zone>.hsmap, all four layers in one file
     std::string dir;                                        // "" maps itself, else the maps directory used
     std::array<std::optional<std::filesystem::path>, 4> layers; // layer 0..3, those the place has
 };
+
+class MapView;
+// .hsmap version 1, docs/layout.md "Maps". Leaves the view unchanged on failure.
+// The caller supplies the world bounds and measures the labels after loading.
+bool read_native_map(std::string_view bytes, MapView& view);
+std::optional<std::string> write_native_map(const MapView& view);
 
 // The files of `zone`'s map (layer names from map_layer_file_name), from the first place that has any of them.
 MapFiles find_map_files(const MapFolders& f, std::string_view zone, std::string_view skin);

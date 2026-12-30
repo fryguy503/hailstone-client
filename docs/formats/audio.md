@@ -429,3 +429,18 @@ Running without sound:
 - Without a device (none present, `SDL_AUDIODRIVER=dummy`) the client runs silently.
 - `SDL_AUDIODRIVER=disk` writes the output to a file (`SDL_AUDIO_DISK_OUTPUT_FILE`), to check sound without speakers.
 - `tools/audiodump` renders an XMI sequence, a sound or a zone's sounds at a position into a WAV offline.
+
+## Native world ambience
+
+A `.hszone` can have a sibling `<zone>.hsaudio` text file. Its absence means no zone emitters. The first
+line is `HSAUDIO 1`. Each following line contains six tab-separated fields in order.
+
+| Field | Value |
+|---|---|
+| File | Sibling WAV file, up to 64 characters including `.wav`. The stem allows lowercase ASCII letters, digits, underscores and hyphens. |
+| X, Y, Z | Three finite world coordinates (north, west, up), each within ±1,000,000. |
+| Radius | Distance in world units, greater than 14 and at most 10,000. |
+| Period | 0 always, 1 day, 2 night. |
+
+The sound worker accepts LF and CRLF, skips malformed rows and missing waves, and reads the first 4,096 rows
+of files up to 1 MiB. Waves loop at gain 0.48 with a 14-unit inner radius and 700/1,200 ms fades in and out.

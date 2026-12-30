@@ -311,6 +311,10 @@ TEST_CASE("Modern login screen: the scene card at the left, centred without scen
         login.scene = true;
         login.scene_side = true;
         s.host.login = &login;
+        // The interface gives the scene its free area in its first frame, before any frame is presented: a login
+        // cover start without one ends before the first black frame (app/login_cover.h).
+        s.frames(1);
+        REQUIRE(login.scene_area);
         REQUIRE(luaL_dostring(s.lua.state(), R"lua(
 NOTE_DRAWN = false
 CLASS_COLOR, CLASS_LINES = {}, {}
@@ -327,6 +331,7 @@ ui.TextColored = function(r, g, b, a, text, ...)
   return textColored(r, g, b, a, text, ...)
 end
 ui.Checkbox = function(id, value, ...)
+  if id == "Vulkan only##streamer_mode" and CLICK_STREAM then CLICK_STREAM = false; return not value, true end
   if id == "##login_character" then
     SEEN_CHECK = true
     CHECK_VALUE = value
@@ -361,12 +366,15 @@ end
         };
         bool has_login_character = false;
         int login_character_option = 0;
+        int streamer_mode = 0;
         s.host.find_option = [&](std::string_view name) -> std::optional<int> {
             if (has_login_character && name == "login_character") return login_character_option;
+            if (name == "streamer_mode") return streamer_mode;
             return std::nullopt;
         };
         s.host.set_option = [&](std::string_view name, int value) {
             if (name == "login_character") login_character_option = value;
+            if (name == "streamer_mode") streamer_mode = value;
         };
 
         // With sceneSide the sign-in card stands at the left (x = 16, 550 wide); the scene area starts beside it at
@@ -480,9 +488,10 @@ end
         CHECK(s.lua.run_for_test("", "return SEEN_LABELS['Show character'] == true and "
                                      "SEEN_LABELS['Shows your picked character here from the start. Takes extra work when Hailstone starts and more power'] "
                                      "== true and SEEN_CHECK == true and CHECK_VALUE == false") == "true");
-        REQUIRE(luaL_dostring(s.lua.state(), "CLICK_CHECK = true") == LUA_OK);
+        REQUIRE(luaL_dostring(s.lua.state(), "CLICK_CHECK = true; CLICK_STREAM = true") == LUA_OK);
         s.frames(2);
         CHECK(login_character_option == 1);
+        CHECK(streamer_mode == 1);
 
         s.display_size = ImVec2(700, 900);
         s.frames(3);

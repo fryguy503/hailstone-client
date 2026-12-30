@@ -5,7 +5,9 @@
 #include <map>
 #include <system_error>
 
+#include "core/byte_io.h"
 #include "core/game_dir.h"
+#include "core/native_world.h"
 #include "game/map_data.h"
 
 namespace hailstone::game {
@@ -46,22 +48,121 @@ std::optional<fs::path> subdir(const fs::path& dir, std::string_view name) {
 MapFiles look(const MapFolders& f, MapSource s, std::string_view zone, std::string_view dir) {
     MapFiles out;
     out.dir = std::string(dir);
+    const auto folder = subdir(s == MapSource::Own ? f.own : s == MapSource::Global ? f.global : fs::path{}, dir);
+    auto find = [&](const std::string& name) -> std::optional<fs::path> {
+        if (s == MapSource::Own || s == MapSource::Global) return folder ? find_in(*folder, name) : std::nullopt;
+        if (!f.game) return std::nullopt;
+        std::string rel = dir.empty() ? "maps/" + name : "maps/" + std::string(dir) + "/" + name;
+        if (f.game->from_overlay(rel) != (s == MapSource::Server)) return std::nullopt;
+        return f.game->find(rel);
+    };
+    if (f.game && uses_native_world(*f.game, zone)) out.native = find(std::string(zone) + ".hsmap");
+    if (out.native) {
+        out.source = s;
+        return out;
+    }
     for (int layer = 0; layer < 4; ++layer) {
-        std::string name = map_layer_file_name(zone, layer);
         auto& slot = out.layers[static_cast<std::size_t>(layer)];
-        if (s == MapSource::Own || s == MapSource::Global) {
-            if (auto d = subdir(s == MapSource::Own ? f.own : f.global, dir)) slot = find_in(*d, name);
-        } else if (f.game) {
-            std::string rel = dir.empty() ? "maps/" + name : "maps/" + std::string(dir) + "/" + name;
-            // The GameDir's lookup comes from its highest layer: the server's when the overlay has the file.
-            if (f.game->from_overlay(rel) == (s == MapSource::Server)) slot = f.game->find(rel);
-        }
+        slot = find(map_layer_file_name(zone, layer));
         if (slot) out.source = s;
     }
     return out;
 }
 
+constexpr std::size_t kMaxLines = 500000;
+constexpr std::size_t kMaxLabels = 4096;
+
+bool valid_point(const glm::vec3& p) {
+    return glm::all(glm::lessThanEqual(glm::abs(p), glm::vec3(1000000.0f)));
+}
+bool valid_label(const MapLabel& label) {
+    return label.size >= 1 && label.size <= 3 && !label.text.empty() && label.text.size() <= 1024 &&
+           label.text.find('\0') == std::string::npos && valid_point(label.pos);
+}
 } // namespace
+
+bool read_native_map(std::string_view bytes, MapView& view) {
+    ByteReader r(bytes.data(), bytes.size());
+    try {
+        if (r.fixed_string(5) != "HSMAP" || r.le<std::uint8_t>() != 1) return false;
+        const auto lines = r.le<std::uint32_t>();
+        const auto labels = r.le<std::uint32_t>();
+        if (lines > kMaxLines || labels > kMaxLabels || 28 * lines + 20 * labels > r.remaining()) return false;
+        auto point = [&] {
+            const glm::vec3 world{r.f32(), r.f32(), r.f32()};
+            return world_to_map(world);
+        };
+        auto style = [&](int& layer, std::uint32_t& color) {
+            layer = r.le<std::uint8_t>();
+            color = 0xff;
+            for (int i = 0; i < 3; ++i) color = (color << 8) | r.le<std::uint8_t>();
+            return layer <= 3;
+        };
+        // Parse privately so even a truncated last label leaves the old view intact.
+        MapView parsed;
+        for (std::uint32_t i = 0; i < lines; ++i) {
+            auto& line = parsed.lines.emplace_front();
+            if (!style(line.layer, line.color)) return false;
+            line.start = point();
+            line.end = point();
+            if (!valid_point(line.start) || !valid_point(line.end)) return false;
+        }
+        for (std::uint32_t i = 0; i < labels; ++i) {
+            auto& label = parsed.labels.emplace_front();
+            if (!style(label.layer, label.color)) return false;
+            label.pos = point();
+            label.size = r.le<std::uint8_t>();
+            const auto length = r.le<std::uint16_t>();
+            if (length == 0 || length > 1024) return false;
+            label.text = r.fixed_string(length);
+            if (label.text.size() != length || !valid_label(label)) return false;
+            label.id = ++parsed.next_label_id;
+        }
+        if (!r.empty()) return false;
+        view.clear();
+        view.lines.swap(parsed.lines);
+        view.labels.swap(parsed.labels);
+        view.next_label_id = parsed.next_label_id;
+        view.relayout = true;
+        return true;
+    } catch (const std::out_of_range&) {
+        return false;
+    }
+}
+
+std::optional<std::string> write_native_map(const MapView& view) {
+    if (view.lines.size() > kMaxLines || view.labels.size() > kMaxLabels) return std::nullopt;
+    ByteWriter w;
+    w.fixed_string("HSMAP", 5);
+    w.le<std::uint8_t>(1);
+    w.le(static_cast<std::uint32_t>(view.lines.size()));
+    w.le(static_cast<std::uint32_t>(view.labels.size()));
+    auto style = [&](int layer, std::uint32_t color) {
+        w.le(static_cast<std::uint8_t>(layer));
+        for (int shift : {16, 8, 0}) w.le(static_cast<std::uint8_t>(color >> shift));
+        return layer >= 0 && layer <= 3;
+    };
+    auto point = [&](const glm::vec3& map) {
+        const auto p = map_to_world(map);
+        w.f32(p.x);
+        w.f32(p.y);
+        w.f32(p.z);
+    };
+    // Oldest first on disk preserves the painting order after edits and reloads.
+    for (auto it = view.lines.rbegin(); it != view.lines.rend(); ++it) {
+        if (!style(it->layer, it->color) || !valid_point(it->start) || !valid_point(it->end)) return std::nullopt;
+        point(it->start);
+        point(it->end);
+    }
+    for (auto it = view.labels.rbegin(); it != view.labels.rend(); ++it) {
+        if (!style(it->layer, it->color) || !valid_label(*it)) return std::nullopt;
+        point(it->pos);
+        w.le(static_cast<std::uint8_t>(it->size));
+        w.le(static_cast<std::uint16_t>(it->text.size()));
+        w.fixed_string(it->text, it->text.size());
+    }
+    return std::string(reinterpret_cast<const char*>(w.data().data()), w.size());
+}
 
 const char* map_source_name(MapSource s) {
     switch (s) {

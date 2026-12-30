@@ -42,8 +42,11 @@ bool ring_on_ground(const TargetRing& ring, const RingGround& ground) {
 
 rhi::Ring ring_instance(const TargetRing& ring) {
     const float band = ring_height_range(ring);
+    // One turn fits in eight radians. Carry the pattern in the same float so the four rows shared by all
+    // renderers and the ground's uniform block keep their layout. See ring_cover in ring_look.glsl.
+    const float spin = ring.spin + 8.0f * static_cast<float>(ring.pattern);
     const glm::vec4 rows[4]{glm::vec4(ring.feet, ring.radius), ring.color,
-                            glm::vec4(ring.width, ring.spin, ring.facing, band),
+                            glm::vec4(ring.width, spin, ring.facing, band),
                             glm::vec4(ring.pulse, ring.flash, ring.xray, ring.glow)};
     rhi::Ring out{};
     float* fields[4]{out.feet, out.color, out.shape, out.cues};

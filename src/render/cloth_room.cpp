@@ -13,7 +13,7 @@
 namespace hailstone::render {
 namespace {
 
-// The mesh without the triangles its own animation moves (assets::Mesh::cloth).
+// The mesh without its cloth (assets::Mesh::cloth).
 assets::Mesh without_cloth(const assets::Mesh& mesh) {
     assets::Mesh out = mesh;
     if (mesh.cloth.size() != mesh.vertices.size()) return out;
@@ -56,6 +56,15 @@ ClothSurroundings::ClothSurroundings(const assets::Zone& zone) {
         low = glm::min(low, at);
         high = glm::max(high, at);
     }
+    for (const auto& mesh : zone.terrain) {
+        if (mesh.cloth.size() != mesh.vertices.size()) continue;
+        for (std::size_t v = 0; v < mesh.cloth.size(); ++v) {
+            const glm::vec2 at(mesh.vertices[v].position);
+            if (!mesh.cloth[v] || !(std::abs(at.x) + std::abs(at.y) < 1e5f)) continue;
+            low = glm::min(low, at);
+            high = glm::max(high, at);
+        }
+    }
     if (low.x > high.x) return;
     constexpr float kMargin = kClothSight + 64.0f; // a cloth hangs a little off its placement's point
     low_ = low - kMargin;
@@ -65,7 +74,7 @@ ClothSurroundings::ClothSurroundings(const assets::Zone& zone) {
 
     std::vector<glm::vec3> found;
     for (const auto& mesh : zone.terrain) {
-        assets::cover_triangles(mesh, nullptr, false, found);
+        assets::cover_triangles(mesh.cloth.empty() ? mesh : without_cloth(mesh), nullptr, false, found);
         keep(found);
     }
     std::unordered_map<const assets::Mesh*, assets::Mesh> still;

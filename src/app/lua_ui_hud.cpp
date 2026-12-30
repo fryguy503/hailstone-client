@@ -22,6 +22,7 @@
 #include "app/lua_ui_windows.h"
 #include "ui/dev_screens.h"
 #include "core/ascii_case.h"
+#include "core/ui_revision.h"
 #include "game/accessibility.h"
 #include "game/augments.h"
 #include "game/combat.h"
@@ -133,6 +134,25 @@ bool member_role(const game::GroupMember& m, int role) {
     return role == 1 ? m.main_tank : role == 2 ? m.main_assist : m.puller;
 }
 
+bool group_pins_enabled(const UiHost& host) {
+    // A headless box owns its Group window but has no local world overlay to draw these pins.
+    // Showing everyone hides the controls without changing the viewer's individual selections.
+    return !host.display_presents && host.get_option && host.get_option("group_indicators") > 0 &&
+           host.get_option("group_indicator_all") == 0;
+}
+
+// A pin belongs to the viewer, independent of the server's role assignments and the current target.
+bool set_group_pin(UiHost& host, const std::string& name, bool on) {
+    if (!host.conn || !group_pins_enabled(host)) return false;
+    const auto& group = host.conn->group();
+    if (!group.active || !group.has_member(name) || iequals(name, self_name(*host.conn))) return false;
+    host.group_indicator_pins.retain(group);
+    host.group_indicator_pins.set(name, on);
+    // Native child clicks can also change the checkmark without an input event or a group packet.
+    core::ui_revision::bump(core::ui_revision::Source::Ui);
+    return true;
+}
+
 // The group role menu of a member (CGroupWnd's "Roles" submenu, built in its constructor @0x67bc00 and added by
 // CGroupWnd::sub_0067ac60 @0x67ac60; the player's own in CPlayerWnd::sub_00717f60 @0x717f60). Hailstone's
 // differences from RoF2, each deliberate:
@@ -141,7 +161,7 @@ bool member_role(const game::GroupMember& m, int role) {
 // - Everyone in a group gets the menu, with the role rows greyed for all but the leader: the original adds Roles
 //   only for the group leader (the Group window's test: FUN_00443670 in 0x67ac60) and gives the others no Roles
 //   row at all.
-// - The original's first row, "Leader" (item 100: /makeleader), is left out: this menu is roles only.
+// - The original's first row, "Leader" (item 100: /makeleader), is left out.
 // - A mercenary's Main Assist and Puller rows are greyed: the original offers them and refuses the click with
 //   eqstr 7607 ("A NPC cannot be that role.", CGroupWnd::WndNotification @0x67c620). send_group_role still refuses.
 // - A click goes through GameConnection::send_group_role, which checks leadership and CanUseCommandNow as
@@ -186,6 +206,14 @@ std::vector<UiHost::MenuRow> group_role_rows(UiHost& host, const std::string& na
 bool open_member_roles(UiHost& host, const std::string& name, float x, float y) {
     auto rows = group_role_rows(host, name);
     if (rows.empty()) return false;
+    if (group_pins_enabled(host) && !iequals(name, self_name(*host.conn))) {
+        UiHost::MenuRow pin;
+        pin.text = "Show offscreen arrow";
+        pin.check = host.group_indicator_pins.pinned(name);
+        // Recheck the member by name if the server replaced the roster while the menu was open.
+        pin.act = [&host, name, on = !pin.check] { set_group_pin(host, name, on); };
+        rows.insert(rows.begin(), std::move(pin));
+    }
     // Hailstone's own, first: a member played by a box this window can show is attached to.
     if (auto attach = box_attach_menu_row(host, name)) rows.insert(rows.begin(), std::move(*attach));
     UiHost::MenuRow heading;
@@ -436,6 +464,12 @@ public:
             out.enabled = on;
             return;
         }
+        if (const int n = index_after(id, "Hailstone_GroupPin"); n >= 1 && n <= 5) {
+            const auto* m = group_pins_enabled(host) ? other_member(c, n - 1) : nullptr;
+            out.enabled = out.shown = m != nullptr;
+            if (m) out.checked = host.group_indicator_pins.pinned(m->name);
+            return;
+        }
         if (const int n = index_after(id, "Hailstone_PartyMember"); n >= 1 && n <= 5) {
             const auto* member = other_member(c, n - 1);
             if (!member) return;
@@ -512,7 +546,10 @@ public:
         else if (id == "InviteButton") c.group_invite();
         else if (id == "DeclineButton" || id == "DisbandButton") c.group_disband();
         else if (id == "LFGButton") c.group_search_toggle_from_group_window(); // the group finder
-        else if (int pet_row = index_after(id, "PetGauge"); pet_row >= 1 && pet_row <= 5) {
+        else if (int pin_row = index_after(id, "Hailstone_GroupPin"); pin_row >= 1 && pin_row <= 5) {
+            const auto* m = other_member(c, pin_row - 1);
+            return m && set_group_pin(host, m->name, !host.group_indicator_pins.pinned(m->name));
+        } else if (int pet_row = index_after(id, "PetGauge"); pet_row >= 1 && pet_row <= 5) {
             if (!c.in_zone_before_exit()) return false;
             const auto* member = other_member(c, pet_row - 1);
             const auto* pet = member ? c.group_member_pet(*member) : nullptr;
@@ -1262,6 +1299,7 @@ HotButtonInfo hot_button_info(UiHost& host, const game::HotButton& b, std::strin
                b.slot < game::kSocialPages * game::kSocialButtons) {
         const game::Social& s = host.hot_buttons->social(b.slot);
         info.color = social_text_color(s.color);
+        info.social_slot = b.slot;
         if (s.is_lua() && host.scripts) {
             ui::lua::paint::note(ui::lua::paint::kVolatile, "Lua social face"); // (its script's, any time)
             info.lua = true;

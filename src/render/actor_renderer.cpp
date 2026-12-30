@@ -1308,6 +1308,7 @@ void ActorRenderer::prepare(const FrameInfo& frame, std::span<const ActorDraw> a
         }
         using Priority = ActorPalette::Priority;
         const auto id = i < prepared_ids_.size() ? prepared_ids_[i] : 0u;
+        if (id && visible) prepared_[i].fade = camera_fade_.get(id);
         const bool focus = id && (id == player_id_ || id == target_id_);
         auto priority = !visible ? Priority::Shadow : focus ? Priority::Focus : Priority::Visible;
         if (priority == Priority::Visible && pose_view_ && prepared_[i].radius > prepared_[i].body_radius &&
@@ -1426,9 +1427,7 @@ void ActorRenderer::draw_layer(const FrameInfo& frame, std::uint32_t cascade, co
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, sets, 0, nullptr);
     // The parts without an alpha test need no pixel shader; the mirror's colours every part.
     const VkPipeline cutout = mirror ? mirror_pipeline_ : shadow_pipeline_;
-    const VkPipeline solid = !mirror && shadow_solid_pipeline_ && vk_.draws_tile_part(tile_part::kSolidShaders)
-                                 ? shadow_solid_pipeline_
-                                 : cutout;
+    const VkPipeline solid = !mirror && shadow_solid_pipeline_ ? shadow_solid_pipeline_ : cutout;
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
     ActorView view;
     if (mirror) {
@@ -1600,9 +1599,8 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
     int bound_pipeline = -1;
     // Character Lamp Light, Fast: its pipelines in a frame whose records upload_lighting wrote.
     const bool lamp_sum = lamp_records_frame_ == vk_.frames_begun() && lamp_pipelines_[0] != VK_NULL_HANDLE;
-    // The opaque parts without an alpha test, where they have a pipeline of their own.
-    const VkPipeline solid =
-        vk_.draws_tile_part(tile_part::kSolidShaders) ? solid_pipelines_[lamp_sum ? 1 : 0] : VK_NULL_HANDLE;
+    // The opaque parts without an alpha test, where they have a pipeline of their own (the scene's renderer only).
+    const VkPipeline solid = scene_ ? solid_pipelines_[lamp_sum ? 1 : 0] : VK_NULL_HANDLE;
     constexpr int kSolidPass = 3; // bound_pipeline for it
     // Only what can show in this view (posed for a shadow is not seen), tested once for the passes.
     if (!seen_view_ || *seen_view_ != view_proj) {
@@ -1621,7 +1619,7 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
     // The dynamic states set only when they change (unknown on entry: another renderer set them last). A two-sided
     // part leaves the front face as it is (nothing reads it without culling), once it has been set in this record.
     int cull = -1, front = -1;
-    const auto draw_part = [&](int pass, const Prepared& p, std::size_t part_index) {
+    const auto draw_part = [&](int pass, const Prepared& p, std::size_t part_index, float opacity) {
         const auto& part = p.gpu->parts[part_index];
         if (!bound_set) {
             VkDescriptorSet sets[3] = {frame_set(frame), vk_.shadow_set(), vk_.lamp_grid(frame)};
@@ -1645,7 +1643,7 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
             front = static_cast<int>(want_front);
         }
         const auto surface = p.surface_offset != 0 ? p.surface_offset + static_cast<std::uint32_t>(part_index) : 0u;
-        const ActorPush pc = actor_part_push(part, p.bone_offset, surface, p.alpha, texture_time_ms_, dye_boost_);
+        const ActorPush pc = actor_part_push(part, p.bone_offset, surface, p.alpha, texture_time_ms_, dye_boost_, opacity);
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
                            &pc);
         vkCmdDrawIndexed(cmd, part.index_count, 1, part.first_index, 0, 0);
@@ -1662,14 +1660,17 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
                     if (seen_[i] != which) continue;
                     const Prepared& p = prepared_[i];
                     static_assert(static_cast<int>(Pass::Opaque) == 0 && static_cast<int>(Pass::Blended) == 1);
-                    const bool faded = p.alpha < 1.0f;
+                    const bool faded = p.alpha < 1.0f || p.fade.body < 1.0f;
+                    const bool gear = actor_gear_fades(p.fade);
                     const auto [first_part, end_part] =
-                        pass_part_range(p.gpu->pass_offsets, pass, faded, p.surface_offset != 0);
+                        pass_part_range(p.gpu->pass_offsets, pass, faded, p.surface_offset != 0 || gear);
                     bool any = false;
                     for (std::size_t part_index = first_part; part_index < end_part; ++part_index) {
                         const auto& part = p.gpu->parts[part_index];
                         if (part_hidden(p, part_index)) continue;
-                        if (!part_in_pass(pass, part.pass == Pass::Opaque, faded, part_faded(p, part_index))) continue;
+                        const float opacity = gear ? p.fade.opacity(part.slot) : p.fade.body;
+                        if (!part_in_pass(pass, part.pass == Pass::Opaque, faded,
+                                          opacity < 1.0f || part_faded(p, part_index))) continue;
                         if (pass == 0 &&
                             actor_opaque_state_group(part.two_sided, p.eqg, solid ? part.alpha_ref : 0.0f) != group)
                             continue;
@@ -1679,7 +1680,7 @@ void ActorRenderer::record(const FrameInfo& frame, const glm::mat4& view_proj, c
                             vkCmdBindIndexBuffer(cmd, p.gpu->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
                             any = true;
                         }
-                        draw_part(pass, p, part_index);
+                        draw_part(pass, p, part_index, opacity);
                     }
                 }
             }
@@ -2260,19 +2261,22 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     // its alpha the coverage and writes it as gl_SampleMask (shaders/actor.frag). Not fixed-function
     // alpha-to-coverage, which with discard lost zone geometry on Radeon RX 9070 XT (zone_renderer.cpp).
     const VkBool32 coverage = vk_.scene_samples() != VK_SAMPLE_COUNT_1_BIT ? VK_TRUE : VK_FALSE;
-    // constant_id 2: the additive pass (actor.frag kAdditive); 4: Character Lamp Light, Fast (kLampSum).
+    // constant_id 2: the additive pass (actor.frag kAdditive); 4: Character Lamp Light, Fast (kLampSum);
+    // 7: kLampFirst, the lamp's reach test before the carried lamp's evenness (the scene's renderer only).
     // 5: an opaque actor covering a ring painted by the ground clears its reactive mark.
     // 6: kScenePass (shaders/ao_share.glsl), 0 opaque, 1 blended, 2 additive.
+    // 5 stays the last entry: without the scene's motion it is left out by kSpecCount - 1.
     const bool motion = scene_ && vk_.scene_motion();
     const bool tile_motion = motion && vk_.caps().tile_memory;
-    constexpr std::uint32_t kSpecCount = 7;
+    constexpr std::uint32_t kSpecCount = 8;
     const VkSpecializationMapEntry spec_entries[kSpecCount] = {
         {0, 0, sizeof(VkBool32)}, {2, sizeof(VkBool32), sizeof(VkBool32)},
         {3, 2 * sizeof(VkBool32), sizeof(VkBool32)}, {1, 3 * sizeof(VkBool32), sizeof(VkBool32)},
         {4, 4 * sizeof(VkBool32), sizeof(VkBool32)}, {6, 5 * sizeof(VkBool32), sizeof(std::int32_t)},
-        {5, 6 * sizeof(VkBool32), sizeof(VkBool32)}};
+        {7, 6 * sizeof(VkBool32), sizeof(VkBool32)}, {5, 7 * sizeof(VkBool32), sizeof(VkBool32)}};
     VkBool32 spec_values[kSpecCount] = {VK_FALSE, VK_FALSE, scene_ ? VK_FALSE : VK_TRUE,
-                                        static_cast<VkBool32>(vk_.scene_samples()), VK_FALSE, 0, VK_FALSE};
+                                        static_cast<VkBool32>(vk_.scene_samples()), VK_FALSE, 0,
+                                        scene_ ? VK_TRUE : VK_FALSE, VK_FALSE};
     VkSpecializationInfo spec{tile_motion ? kSpecCount : kSpecCount - 1, spec_entries, sizeof(spec_values), spec_values};
     stages[1].pSpecializationInfo = &spec;
 
@@ -2285,7 +2289,7 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         spec_values[0] = pass == 0 ? (scene_ ? coverage : VK_TRUE) : VK_FALSE;
         spec_values[1] = pass == 2 ? VK_TRUE : VK_FALSE;
         spec_values[5] = static_cast<VkBool32>(pass);
-        spec_values[6] = tile_motion && pass == 0 ? VK_TRUE : VK_FALSE;
+        spec_values[7] = tile_motion && pass == 0 ? VK_TRUE : VK_FALSE;
         ms.alphaToCoverageEnable = VK_FALSE;
         VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         dss.depthTestEnable = VK_TRUE;
@@ -2337,7 +2341,7 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         VkPipeline* pipeline = lamp_sum ? &lamp_pipelines_[pass] : &pipelines_[pass];
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, pipeline, lamp_sum ? "actor lamp sum" : "actor"),
                  "vkCreateGraphicsPipelines (actors)");
-        if (pass != 0 || !scene_ || !vk_.caps().tile_memory) continue;
+        if (pass != 0 || !scene_) continue;
         PipelineShader solid_fs(d, scene_shader(vk_, shader_dir, "actor_solid.frag.spv"));
         stages[1].module = solid_fs;
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &solid_pipelines_[lamp_sum ? 1 : 0], "actor (solid)"),
@@ -2433,12 +2437,11 @@ void ActorRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     sinfo.layout = layout_;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), sinfo, &shadow_pipeline_, "actor shadow"),
              "vkCreateGraphicsPipelines (actor shadows)");
-    if (vk_.caps().tile_memory) {
-        sinfo.stageCount = 1;
-        vk_check(make_pipeline(d, vk_.pipeline_cache(), sinfo, &shadow_solid_pipeline_, "actor shadow (solid)"),
-                 "vkCreateGraphicsPipelines (solid actor shadows)");
-        sinfo.stageCount = 2;
-    }
+    // Without a pixel shader: for the parts without an alpha test.
+    sinfo.stageCount = 1;
+    vk_check(make_pipeline(d, vk_.pipeline_cache(), sinfo, &shadow_solid_pipeline_, "actor shadow (solid)"),
+             "vkCreateGraphicsPipelines (solid actor shadows)");
+    sinfo.stageCount = 2;
 
     // The lights' shadow cubes (draw_point_shadow): the same, writing the distance, with no bias.
     PipelineShader pvs(d, shader_dir / "actor_point_shadow.vert.spv");

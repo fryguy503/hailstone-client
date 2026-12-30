@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <string>
 
 #include "assets/wld.h"
@@ -132,6 +133,36 @@ std::uint8_t sky_color_entry(float z) {
 std::optional<std::vector<std::byte>> Sky::read_file(std::string_view name) const {
     if (archive && archive->contains(name)) return archive->read(name);
     return std::nullopt;
+}
+
+std::optional<Sky> load_zone_sky(const GameDir* game, int index) {
+    if (game) return load_sky(*game, index);
+    if (index <= 0) return std::nullopt;
+    Sky sky;
+    sky.index = 1; // The renderer's procedural atmosphere, sun and volumetric clouds.
+    auto& dome = sky.dome.emplace();
+    auto& mesh = dome.mesh;
+    mesh.materials.emplace_back(); // Untextured gradient when modern rendering is disabled.
+    constexpr std::uint32_t sides = 32, bands = 24;
+    constexpr float pi = std::numbers::pi_v<float>;
+    for (std::uint32_t i = 0; i <= bands; ++i) {
+        const float elevation = pi * (static_cast<float>(i) / bands - 0.5f);
+        const float r = i == 0 || i == bands ? 0.0f : std::cos(elevation);
+        const float z = std::sin(elevation);
+        for (std::uint32_t j = 0; j < sides; ++j) {
+            const float angle = 2.0f * pi * static_cast<float>(j) / sides;
+            auto& vertex = mesh.vertices.emplace_back();
+            vertex.position = {r * std::cos(angle), r * std::sin(angle), z};
+            dome.color_entry.push_back(static_cast<std::uint8_t>(16.0f * (1.0f - std::max(z, 0.0f))));
+            if (i == bands) continue;
+            const auto a = i * sides + j;
+            const auto b = i * sides + (j + 1) % sides;
+            if (i > 0) mesh.indices.insert(mesh.indices.end(), {a, b, a + sides});
+            if (i + 1 < bands) mesh.indices.insert(mesh.indices.end(), {b, b + sides, a + sides});
+        }
+    }
+    mesh.parts.push_back({0, static_cast<std::uint32_t>(mesh.indices.size()), 0, false});
+    return sky;
 }
 
 std::optional<Sky> load_sky(const GameDir& game, int index) {

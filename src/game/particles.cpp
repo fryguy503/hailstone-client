@@ -14,6 +14,13 @@ namespace {
 
 constexpr float kTurn = 2.0f * std::numbers::pi_v<float>;
 
+// Hailstone (not in the original): how far below its centre a particle's drawn lower edge reaches.
+float lower_half_height(const Particle& p, std::uint32_t billboard) {
+    if (billboard == 2) return 0.0f; // flat on the horizontal plane
+    if (billboard == 1) return 0.5f * p.length * std::abs(p.axis.z); // streak along its axis
+    return 0.5f * std::abs(p.height * p.size_factor * p.ramp_height);
+}
+
 } // namespace
 
 SpellParticleSettings spell_particle_settings(std::optional<float> density, std::optional<float> opacity) {
@@ -509,6 +516,14 @@ void ParticleSystem::spawn(Emitter& e, std::int32_t count, float offset_scale) {
         p.rotation0 = d.random_rotation ? random(0.0f, 1000.0f) : 0.0f;
         p.spin = random(d.spin, d.spin2);
         p.rank = birth_rank(births_++);
+        // Hailstone (not in the original): the floor it falls onto, where it is born. The position matches update's
+        // formula with no drift yet.
+        p.floor = e.floor;
+        if (p.floor) {
+            p.position = p.origin + axes[2] * p.axial +
+                         axes[0] * (p.radius * cmath_cos(p.azimuth)) + axes[1] * (p.radius * cmath_sin(p.azimuth));
+            p.over_floor = p.position.z >= *p.floor;
+        }
         e.particles.push_back(p);
     }
 }
@@ -545,6 +560,9 @@ void ParticleSystem::update(float dt, const AttachmentFn& attachment) {
             actor_alpha = e.held_alpha;
         } else if (e.actor != 0 && attachment)
             if (auto at = attachment(e.actor, e.point)) {
+                // Hailstone (not in the original): only an emitter with gravity stops at the floor; another one on the
+                // same point may ignore the floor the attachment carries.
+                e.floor = d.gravity > 0.0f ? at->floor : std::nullopt;
                 actor_alpha = std::isfinite(at->alpha) ? std::clamp(at->alpha, 0.0f, 1.0f) : 0.0f;
                 if (!e.point_only) {
                     const float actor = at->actor_scale * at->particle_scale;
@@ -619,6 +637,7 @@ void ParticleSystem::update(float dt, const AttachmentFn& attachment) {
             const glm::mat3& follow_axes = frame.follow_axes;
             const bool same_color = d.color_start == d.color_end;
             for (auto& p : e.particles) {
+                const float previous_z = p.position.z;
                 // Motion (0x10074740..): each velocity takes its acceleration, then moves the particle; the axial,
                 // transverse and radial steps and gravity's and the wind's are scaled by the size scale, the orbit not.
                 // Transverse motion and gravity drift in the world; the radius is not held at the axis.
@@ -642,7 +661,6 @@ void ParticleSystem::update(float dt, const AttachmentFn& attachment) {
                 const glm::vec3& base = d.follow_attachment ? follow_origin : p.origin;
                 p.position = base + p.drift + axes[2] * p.axial +
                              axes[0] * (p.radius * cmath_cos(p.azimuth)) + axes[1] * (p.radius * cmath_sin(p.azimuth));
-                p.hidden = d.negative_radial != 1 && p.radius < 0.0f;
                 p.axis = axes[2];
                 p.length = p.height * size_scale;
                 // Ramps (0x10074aff..): opacity min(fade in x fade out, max) x the emitter's; size grow x shrink; the
@@ -654,6 +672,21 @@ void ParticleSystem::update(float dt, const AttachmentFn& attachment) {
                 p.size_factor = d.scale1 * size_scale * ramp_in(d.grow) * ramp_out(d.shrink);
                 p.ramp_height = ramp_out(d.shrink_x);
                 p.ramp_width = ramp_out(d.shrink_y);
+                // Hailstone (not in the original): vanishes once its lower edge falls through its floor. A particle
+                // that was never above its floor (born under it, or rising from there) keeps falling as before.
+                const std::optional<float>& floor = d.follow_attachment ? e.floor : p.floor;
+                if (floor && !p.landed) {
+                    const float half = lower_half_height(p, d.billboard);
+                    const bool down = p.position.z < previous_z;
+                    if (down && ((p.clear_of_floor && p.position.z - half < *floor) ||
+                                 (p.over_floor && p.position.z < *floor)))
+                        p.landed = true;
+                    else {
+                        p.over_floor = p.over_floor || p.position.z >= *floor;
+                        p.clear_of_floor = p.clear_of_floor || p.position.z - half >= *floor;
+                    }
+                }
+                p.hidden = (d.negative_radial != 1 && p.radius < 0.0f) || p.landed;
                 // The colour: each channel start + round((end - start) x age / life).
                 glm::vec3 rgb = glm::vec3(d.color_start);
                 if (!same_color && p.lifetime > 0.0f) {

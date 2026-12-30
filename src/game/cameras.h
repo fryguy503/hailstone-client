@@ -32,7 +32,20 @@ enum CameraType : int {
     kCameraTether = 5,
     kCameraWheelFollow = 6, // this client's camera behind the player
     kCameraIsometric = 7,   // this client's isometric camera (game/iso_camera.h)
+    // Hailstone's two shoulder views use wheel-follow controls. Leave 8 for RoF2's missile camera.
+    kCameraRightShoulder = 9,
+    kCameraLeftShoulder = 10,
 };
+
+constexpr bool is_shoulder_camera(int type) {
+    return type == kCameraRightShoulder || type == kCameraLeftShoulder;
+}
+
+constexpr bool is_wheel_camera(int type) { return type == kCameraWheelFollow || is_shoulder_camera(type); }
+
+// Sideways as a percentage of the distance behind the eye. Zero keeps the original camera cycle.
+inline constexpr int kDefaultShoulderOffset = 25;
+inline constexpr int kMaxShoulderOffset = 40;
 
 // A camera object: its fields, and the position the update leaves (+0x04..+0x0c) and the one before (+0x1c..+0x24).
 struct GameCamera {
@@ -96,25 +109,39 @@ private:
 // stopped where unk_EQCamera_SetPosition's sweep (radius 0.25, the zone and its objects) stops, as cameras 1..5 are.
 // It used to step the distance down by a fifth until the line behind was clear, so in a small room it jumped between
 // those steps as the player moved. A refused sweep leaves the camera at the eye. Without a sweep: the full distance.
-glm::vec3 wheel_follow_position(const glm::vec3& eye, const glm::vec3& back, float distance, const CameraSweep& sweep);
+// The shoulder views include the sideways displacement in the same sweep.
+glm::vec3 wheel_follow_position(const glm::vec3& eye, const glm::vec3& back, float distance, const CameraSweep& sweep,
+                                int type = kCameraWheelFollow, int shoulder_offset = kDefaultShoulderOffset);
 
-// CDisplay::ToggleView @0x494160 (not drunk): the camera after `type`: 0 -> 1 -> .. -> 5 -> 0, and this client's own
-// cameras (the wheel-follow 6, the isometric 7) count as 0.
-int toggle_view_next(int type);
+// Hailstone's mouse wheel zoom between first person and the follow views. The wheel sets the distance asked for, and the
+// drawn one glides to it, so the notches blend into one motion.
+inline constexpr float kWheelNearest = 2.0f;     // the nearest distance the wheel asks for; nearer is first person
+inline constexpr float kWheelFirstPerson = 1.0f; // the drawn distance at which the glide enters or leaves first person
+// The distance asked for after `notches` (positive zooms in; a fine wheel sends fractions): a quarter of the distance
+// a notch, 2 to 4 units, up to `max_distance`. 0 is first person.
+float wheel_zoom_target(float distance, float notches, float max_distance);
+// The drawn distance `dt` seconds later: 95% of the way in a sixth of a second, whatever the frame rate.
+float ease_wheel_distance(float drawn, float target, float dt);
 
-// Which camera is active and the wheel camera's distance (0 outside camera 6), with the distance it returns to.
+// CDisplay::ToggleView @0x494160: 0 -> 1 -> .. -> 5 -> 0. Hailstone adds both shoulders before overhead
+// from first person and centered wheel-follow. Isometric still leaves for overhead.
+int toggle_view_next(int type, bool shoulders);
+
+// The two shoulders share a zoom, independent of the centered view the pad brings back.
 struct CameraSelection {
     int type = kCameraFirstPerson;
     float distance = 0.0f;
     float pad_distance = 20.0f;
+    float shoulder_distance = 8.0f;
+
+    // Remember the last positive zoom even when scrolling all the way into first person.
+    void set_zoom(float target) {
+        distance = target;
+        if (is_shoulder_camera(type) && target > 0.0f) shoulder_distance = target;
+    }
 };
-// Any camera but 6: the wheel camera's distance is kept to return to, then 0.
-void select_camera(CameraSelection& s, int type);
-// Camera 6 at the kept distance (1..max); nothing when it is already active.
-void select_behind(CameraSelection& s, float max_distance);
-// KnockedOut saves the active camera and selects overhead; GetConscious selects the saved one again: camera 6 comes
-// back at its distance, as select_behind brings it.
-void restore_camera(CameraSelection& s, int saved, float max_distance);
+// Also used on recovery from knockout. Leaving a wheel view keeps its last zoom for the return.
+void select_camera(CameraSelection& s, int type, float max_distance);
 
 // Camera virtual +0x2c: true for the chase and user cameras only (0x5aa530); the zoom and camera turn keys need it.
 bool camera_active(int type);

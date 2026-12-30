@@ -354,72 +354,174 @@ local function fadeSettings()
   return globals
 end
 
--- window -> its fade: the alpha it fades from and to, since when, the last time the mouse was over it and its rectangle
+-- Windows normally keep their own transition. Linked bars share a transition,
+-- but each still reports hover from inside its own window.
 local fades = {}
+local hotbars
+local function contextActive(c)
+  if not (c.fadeCombat or c.fadePet or c.fadeTarget) then return false end
+  hotbars = hotbars or dofile("lib/hotbar_layout.lua")
+  local ctx = hotbars.context()
+  return (c.fadeCombat and (ctx.combat or ctx.autoAttack or ctx.autoFire))
+      or (c.fadePet and ctx.pet) or (c.fadeTarget and ctx.target)
+end
 
--- A window's opacity this frame: its own Opacity setting times the Options window's Window Transparency, or with
--- the window's Fades box ticked (hud.fades.<window>) the Fade-to Transparency once the mouse has been away for the
--- Fade Delay, eased over the Fade Duration either way, as CXWnd::OnProcessFrame fades a window with Fades on.
--- The clock (and the mouse) is read only while the window fades or eases: a settled window without Fades reads
--- neither, so a cached HUD can keep it without running it (docs/dev-ui.md "Kept windows").
-local function windowAlpha(key, k, layout, appearance, ownOpacity)
-  if appearance and appearance.editing then return 1 end
-  local g = fadeSettings()
+-- Earlier bars have already drawn. Invalidate them and ask any later bars
+-- that still receive this frame's old alpha to draw again as well.
+local function wakeGroup(group)
+  if group.pending then return end
+  group.pending = true
+  ui.Invalidate()
+end
+
+-- For controls whose contents are first known in the body, after Begin has taken the frame's alpha.
+function hud.FadeChanged(key)
   local f = fades[key]
-  if not f then
-    f = { from = g.alpha, to = g.alpha } -- (since nil: settled; over nil: the mouse's time over it starts afresh)
-    fades[key] = f
+  f = f and (f.group or f)
+  if f and f.onChange then
+    if f.members then wakeGroup(f) end
+    f.changed = true
+    ui.RedrawIn(0)
   end
-  local target = g.alpha
-  local opacity = ownOpacity or (appearance and appearance.opacity) or num(k.alpha, 1.0)
-  local fade = appearance and appearance.fade
-  if fade == nil then fade = Setting(k.fades) == "1" end
+end
+
+function hud.ForgetFade(key)
+  local f = fades[key]
+  if f and f.group then
+    local group = f.group
+    group.members[key] = nil
+    if f.hovered then wakeGroup(group) end
+    if not next(group.members) then
+      group.from, group.to = 1, 1
+      group.since, group.over, group.held, group.changed = nil, nil, nil, nil
+    end
+  end
+  fades[key] = nil
+end
+
+-- A state stays active until it ends. A change is a pulse. Both get the full hold after fading back in.
+local function transition(f, peak, idle, duration, delay, fade, c, opts)
+  local target = peak
   local now
-  if fade and not layout then
-    now = ui.GetTime()
-    local r = f.rect
-    local mx, my = ui.GetMousePos()
-    local delay = appearance and appearance.fadeDelay or g.delay
-    if not r or not f.over or (mx >= r[1] and mx < r[3] and my >= r[2] and my < r[4]) then
+  if fade then
+    f.onHover = not c or c.fadeHover
+    f.onChange = c and c.fadeChange
+    local held = (f.onHover and f.hovered) or (c and (opts.fadeActive or contextActive(c)))
+    local pulse = f.onChange and (opts.fadeChanged or f.changed)
+    if held or f.held or pulse or not f.over then
+      now = ui.Clock()
       f.over = now
-    elseif now - f.over > delay then
-      target = appearance and appearance.fadeOpacity and opacity > 0
-        and g.alpha * math.min(1, appearance.fadeOpacity / opacity) or g.to
+      if f.to ~= target then f.over = now + duration
+      elseif f.since then f.over = math.max(now, f.since + duration) end
+    end
+    f.held, f.changed = held, false
+    if not held then
+      now = now or ui.Clock()
+      local left = f.over + delay - now
+      if left > 0 then ui.RedrawIn(left)
+      elseif not pulse then target = idle
+      else ui.RedrawIn(0) end
     end
   else
-    f.over = nil -- the delay starts afresh when Fades is ticked
+    f.over, f.held, f.hovered, f.changed, f.onHover, f.onChange = nil, nil, nil, nil, nil, nil
   end
-  if target == f.to and not f.since then return opacity * f.to end
-  now = now or ui.GetTime()
-  local t = (f.since and g.duration > 0) and math.min(1, (now - f.since) / g.duration) or 1
+  if target == f.to and not f.since then return f.to end
+  now = now or ui.Clock()
+  local t = (f.since and duration > 0) and math.min(1, (now - f.since) / duration) or 1
   local current = f.from + (f.to - f.from) * t
   if target ~= f.to then
-    f.from, f.to, f.since, current = current, target, now, current
+    f.from, f.to, f.since = current, target, now
+    if duration == 0 then current, f.since = target, nil end
   elseif t >= 1 then
     f.since = nil -- eased all the way: settled
   end
-  return opacity * current
+  if f.since then ui.RedrawIn(0) end
+  return current
 end
 
--- Where a window was drawn this frame, for its fade's mouse-over test next frame.
-local function noteRect(key, x, y, w, h)
-  local f = fades[key]
-  if not f then return end
-  local r = f.rect
-  if not r then
-    r = {}
-    f.rect = r
+-- A bar can report a change after earlier bars have drawn. Sample the group
+-- once per frame, carrying its next redraw deadline to every cached bar.
+function hud.NewFadeGroup()
+  local group = { members = {}, from = 1, to = 1 }
+  function group.advance()
+    group.pending, group.hovered = false, false
+    for _, member in pairs(group.members) do
+      if member.hovered then group.hovered = true; break end
+    end
+    local c = group.config
+    return transition(group, 1, 0, c.fadeDuration / 1000, c.fadeDelay / 1000, true, c, group)
   end
-  r[1], r[2], r[3], r[4] = x, y, x + w, y + h
+  return group
+end
+
+local function windowAlpha(key, k, layout, opts, managed)
+  local appearance = opts.appearance
+  if appearance and appearance.editing then hud.ForgetFade(key); return 1 end
+  local g = fadeSettings()
+  local opacity = managed and managed.opacity / 100 or (appearance and appearance.opacity) or num(k.alpha, 1.0)
+  local c = opts.idleFade
+  -- Keep the legacy frame-menu Fades setting until the player explicitly overrides it.
+  if c and c.uiGlobal and Setting(k.fades) == "1" then c = nil end
+  local group = (c and not layout and not opts.fadeActive and opts.fadeGroup) or nil
+  local f = fades[key]
+  if f and f.group ~= group then hud.ForgetFade(key); f = nil end
+  if not f then
+    f = { from = g.alpha, to = g.alpha, group = group }
+    fades[key] = f
+    if group then group.members[key] = f end
+  end
+  if group then
+    group.config = c
+    f.onHover = c.fadeHover
+    local visible = ui.FrameShared(group, group.advance)
+    if group.pending then ui.RedrawIn(0) end
+    local idle = math.min(opacity, c.fadeOpacity / 100)
+    return g.alpha * (idle + (opacity - idle) * visible)
+  end
+  local fade = appearance and appearance.fade
+  if opts.fadeOff then fade = false
+  elseif c then fade = true end
+  if fade == nil then fade = Setting(k.fades) == "1" end
+  local duration = opts.fadeOff and 0 or c and c.fadeDuration / 1000 or g.duration
+  local delay = c and c.fadeDelay / 1000 or (appearance and appearance.fadeDelay) or g.delay
+  local idle = c and c.fadeOpacity / 100 or (appearance and appearance.fadeOpacity)
+  local target = idle and opacity > 0 and g.alpha * math.min(1, idle / opacity) or g.to
+  return opacity * transition(f, g.alpha, target, duration, delay, fade and not layout, c, opts)
+end
+
+-- Ask inside the real window so a cached HUD can keep it until the mouse enters or leaves.
+local function noteHover(key, clickThrough)
+  local f = fades[key]
+  if not f or not f.onHover then return end
+  local over = ui.IsWindowHovered(ui.HoveredFlags.ChildWindows | ui.HoveredFlags.AllowWhenBlockedByActiveItem)
+  if clickThrough then
+    -- NoInputs windows never become ImGui's hovered window. A move over the
+    -- world won't invalidate their cached draw, so sample just these areas.
+    ui.RedrawIn(0.05)
+    local x, y = ui.GetWindowPos()
+    local w, h = ui.GetWindowSize()
+    over = ui.IsMouseHoveringRect(x, y, x + w, y + h)
+  end
+  if over ~= f.hovered then
+    if f.group and (over or f.hovered) then wakeGroup(f.group) end
+    f.hovered = over
+    if over or f.held then ui.RedrawIn(0) end
+  end
 end
 
 -- (from its right-click menu, while open: the window stays in full view)
-local function fadesMenuItem(key)
-  if fades[key] then fades[key].over = ui.GetTime() end
+local function fadesMenuItem(key, opts)
+  local f = fades[key]
+  if f then (f.group or f).over = ui.Clock() end
+  if opts.frameFade then opts.frameFade:menu(); return end
   local on = ui.GetSetting("hud.fades." .. key) == "1"
+  if opts.fadeOff or (opts.idleFade and not (opts.idleFade.uiGlobal and on)) then
+    ui.TextDisabled("Fades (set in manager)")
+    return
+  end
   if ui.MenuItem("Fades", on) then ui.SetSetting("hud.fades." .. key, on and "0" or "1") end
   if ui.IsItemHovered() then
-    ui.SetTooltip("Fade to the Options window's Fade-to Transparency when the mouse leaves (Options > Display > Windows)")
+    ui.SetTooltip("Fade to the Options window's Fade-to Transparency when the mouse leaves (Options > Interface > Windows)")
   end
 end
 
@@ -444,7 +546,7 @@ local function menu(window, title, opts)
   ui.SetNextItemWidth(180)
   v, changed = ui.SliderFloat("Opacity##win", num("hud.alpha." .. window, 1.0), 0.15, 1.0)
   if changed then ui.SetSetting("hud.alpha." .. window, string.format("%.2f", v)) end
-  fadesMenuItem(window)
+  fadesMenuItem(window, opts)
   if opts.menu then
     ui.Separator()
     opts.menu()
@@ -603,6 +705,7 @@ end
 --                                default layout (lib/layout.lua) does not place; neither: the screen's middle
 --   opts.fit = true              (with resizable) the layout sizes the frame until the player does (the chat)
 --   opts.panel = false           no panel behind the body (the body draws its own pieces)
+--   opts.blankTop() -> height    reserved but empty space above the body in design pixels, left to the world for clicks
 --   opts.menu()                  extra rows for the right-click menu
 --   opts.frameMenu = true        use the frame menu on an unhandled right click, including without Alt
 --   opts.locked() -> true        override the stored frame lock with the caller's effective lock (hotbar draft)
@@ -614,6 +717,11 @@ end
 --   opts.onResetPosition()        clears extra position settings when Reset position is selected
 --   opts.moveGrid() -> g or nil  an alternate drag grid, in screen pixels
 --   opts.appearance               optional opacity, fade, fadeOpacity, fadeDelay (seconds), and editing (full alpha)
+--   opts.idleFade                 resolved manager settings (percent, milliseconds)
+--   opts.frameFade                per-window settings edited on the frame menu instead of a manager
+--   opts.fadeGroup                optional shared transition for bars inheriting the same settings
+--   opts.fadeOff                  explicitly override both inherited and frame-menu fades
+--   opts.fadeChanged, fadeActive  a content change this draw, or an interaction to keep visible
 --   opts.editorHandle = true     the body owns the frame's input while editing
 --   opts.behindEditor = true     keep the focusable HUD behind a separate editing panel
 --   opts.excludeFromLayout      the editor revealed a frame that should not take up room in the default layout
@@ -648,9 +756,11 @@ function hud.Window(screen, title, opts, body)
   wasShown[key] = shown and true or false
   if not shown then
     opened[key] = nil
+    hud.ForgetFade(key)
     return
   end
-  if opts.hideWhen and not layout and not opened[key] and opts.hideWhen() then return end
+  if opts.hideWhen and not layout and not opened[key] and opts.hideWhen() then hud.ForgetFade(key); return end
+  if opts.frameFade then opts.frameFade:apply(opts) end
   local k = keysOf(key)
   local locked = hud.Locked(key)
   if opts.locked then locked = opts.locked() end
@@ -722,9 +832,10 @@ function hud.Window(screen, title, opts, body)
     if tx then x, y = tonumber(tx), tonumber(ty) end
   end
 
-  -- The frame sits where its setting says; moving it (below) changes the setting.
-  ui.SetNextWindowPos(math.floor(x), math.floor(y), ui.Cond.Always)
-  ui.SetNextWindowSize(w, h, ui.Cond.Always)
+  -- Keep the full rectangle for layout, attachments and dragging. Only the visible part takes the mouse.
+  local blank = not layout and opts.blankTop and math.floor(opts.blankTop() * s + 0.5) or 0
+  ui.SetNextWindowPos(math.floor(x), math.floor(y) + blank, ui.Cond.Always)
+  ui.SetNextWindowSize(w, h - blank, ui.Cond.Always)
   local flags = ui.WindowFlags.NoDecoration | ui.WindowFlags.NoBackground | ui.WindowFlags.NoSavedSettings
       | ui.WindowFlags.NoScrollWithMouse | ui.WindowFlags.NoFocusOnAppearing | ui.WindowFlags.NoMove
   if opts.inputs == false and (opts.editorHandle or not layout) then flags = flags | ui.WindowFlags.NoInputs end
@@ -733,23 +844,30 @@ function hud.Window(screen, title, opts, body)
   -- (its size is set here every frame, so the auto-resize has nothing to do)
   if rolled or opts.allowSmall then flags = flags | ui.WindowFlags.AlwaysAutoResize end
 
-  local alpha = windowAlpha(key, k, layout, opts.appearance)
-  noteRect(key, x, y, w, h)
+  local alpha = windowAlpha(key, k, layout, opts)
+  -- Out of sight, and the mouse does not bring it back: a click there is the world's, not a hidden button's.
+  local faded = fades[key]
+  if alpha < 0.01 and not layout and not opts.editorHandle and faded and (faded.over or faded.group) and not faded.onHover then
+    flags = flags | ui.WindowFlags.NoInputs
+  end
   noteManagedRect(opts.managed, x, y, w, h, windowName(k, title))
   style.Push() -- menus and tooltips
   ui.PushStyleVar(ui.StyleVar.WindowPadding, 0, 0)
   ui.PushStyleVar(ui.StyleVar.WindowBorderSize, 0)
-  ui.PushStyleVar(ui.StyleVar.Alpha, alpha)
+  -- Begin skips the body at exactly zero. Keep its hit area and change detection even when all pixels round to zero.
+  ui.PushStyleVar(ui.StyleVar.Alpha, math.max(alpha, 0.001))
   local failure = nil -- an error in the body: raised once the window is closed and the style popped
   local visible = ui.Begin(windowName(k, title), nil, flags)
+  noteHover(key, opts.inputs == false)
   ui.PopStyleVar(3)
   local closeNow = false -- Esc closes it (lib/escape.lua): once its Begin and End are done
   if not opts.editorHandle and (opts.onClose or (opts.closable ~= false and screen)) then closeNow = esc.Frame(key) end
   if visible then
     local wx, wy = ui.GetWindowPos()
+    wy = wy - blank
     ui.SetWindowFontScale(hudScale * ownScale)
     T.ResetRightClick()
-    ui.PushStyleVar(ui.StyleVar.Alpha, alpha)
+    ui.PushStyleVar(ui.StyleVar.Alpha, math.max(alpha, 0.001))
     if drags[key] ~= nil and not ui.IsMouseDown(ui.Mouse.Left) then drags[key] = nil end
     -- this frame, for moveBy and hud.DragItem
     if not st then
@@ -1077,6 +1195,7 @@ function hud.Dialog(screen, title, opts, body)
   local D = rollable and Setting("hud.dock") == "1" and API.session.InGame() and dockTable() or nil
   local names = D and dockNamesOf(key)
   if not shown then
+    fades[key] = nil
     if D then dockRemove(D, names.id) end
     -- closed in the game (not at a camp, whose windows come back as they were left): with Always unrolled it forgets
     -- its roll-up
@@ -1113,6 +1232,7 @@ function hud.Dialog(screen, title, opts, body)
         return
       end
       dockNote(D, names.id, title, names.mark)
+      fades[key] = nil
       dockMark(names.mark)
       return
     end
@@ -1196,10 +1316,10 @@ function hud.Dialog(screen, title, opts, body)
     ui.SetNextWindowSize(math.min((savedW or dw) * s, io.width), math.min((savedH or dh) * s, io.height),
       ui.Cond.Always)
   end
-  local alpha = windowAlpha(key, k, false, nil, managed and managed.opacity / 100)
+  local alpha = windowAlpha(key, k, false, opts, managed)
   style.Push(colors)
   ui.PushStyleVar(ui.StyleVar.WindowPadding, 10 * s, 8 * s)
-  ui.PushStyleVar(ui.StyleVar.Alpha, alpha)
+  ui.PushStyleVar(ui.StyleVar.Alpha, math.max(alpha, 0.001))
   local flags = ui.WindowFlags.NoSavedSettings | ui.WindowFlags.NoResize
       | ui.WindowFlags.NoScrollbar | ui.WindowFlags.NoScrollWithMouse
   if locked then flags = flags | ui.WindowFlags.NoMove end
@@ -1219,12 +1339,9 @@ function hud.Dialog(screen, title, opts, body)
   elseif esc.Frame(key) then open = false end
   ui.PopStyleVar(2)
   if rollable and ui.IsWindowCollapsed() ~= rolled then ui.SetSetting(k.rolled, rolled and "" or "1") end
-  -- its place and rectangle (the fade's mouse-over test), rolled up too: only the title bar is there then
+  -- A rolled up dialog still has its title bar.
   local wx, wy = ui.GetWindowPos()
-  do
-    local ww, wh = ui.GetWindowSize()
-    noteRect(key, wx, wy, ww, wh)
-  end
+  noteHover(key)
   if not restored and not locked and (math.abs(wx - x) >= 1 or math.abs(wy - y) >= 1) then
     ui.SetSetting(k.pos, string.format("%d,%d", math.floor(wx), math.floor(wy)))
   end
@@ -1240,7 +1357,7 @@ function hud.Dialog(screen, title, opts, body)
     local fb = (colors or T.color).frameBorder
     ui.PushStyleColor(ui.Col.Border, fb[1], fb[2], fb[3], fb[4])
     ui.PushStyleVar(ui.StyleVar.FrameBorderSize, 1)
-    ui.PushStyleVar(ui.StyleVar.Alpha, alpha) -- the contents fade with the window (not its menu, below)
+    ui.PushStyleVar(ui.StyleVar.Alpha, math.max(alpha, 0.001)) -- child windows still run when fully faded
     ui.SetWindowFontScale(ownScale)
     T.ResetRightClick()
     local cx, cy = ui.GetCursorScreenPos()
@@ -1343,7 +1460,7 @@ function hud.Dialog(screen, title, opts, body)
       ui.SetNextItemWidth(180)
       v, changed = ui.SliderFloat("Opacity##dlg", num("hud.alpha." .. key, 1.0), 0.3, 1.0)
       if changed then ui.SetSetting("hud.alpha." .. key, string.format("%.2f", v)) end
-      fadesMenuItem(key)
+      fadesMenuItem(key, opts)
       if opts.menu then
         ui.Separator()
         opts.menu()

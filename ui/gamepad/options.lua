@@ -9,16 +9,17 @@
 --   Colors        the character's class colors: A opens the picker or resets the defaults
 --   Chat Filters  what the chat shows of each kind of message (the stock window's FilterList)
 --   Chat Colors   the chat's user colours: A opens the picker on one, or resets the defaults
---   Camera        the isometric camera's (the iso_* options, docs/isometric.md)
+--   Camera        shoulder offset, obstruction fading and the isometric camera (docs/isometric.md)
 --   Advanced      this computer's: the shared asset cache, the asset folder (read only; the login screen picks another)
 --   Addons        settings from active add-ons, grouped by owner and their chosen section
 --   Controls      the mouse's settings, then the key bindings: A waits for the keyboard's next key for a command, X
---                 for its alternate key; the Show filter and Default Keys
+--                 for its alternate key; the Show filter, Default Keys and Keybinding Diagnostics
 -- Every row is changed with the D-pad left / right (or A); the mouse clicks a row (right click: back).
 local API = hs.UI
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
+local K = dofile("lib/keyboard.lua")
 local interfaceStatus = dofile("lib/interface_status.lua")
 local V = dofile("lib/sound_volumes.lua")
 local vitals = dofile("lib/vitals.lua")
@@ -38,7 +39,7 @@ local TEST_LABEL = "Test"
 
 local function contributedRows(rows, targets)
   local groups, result = {}, {}
-  local ringHeld = false
+  local heldColors = {}
   local activate = API.Supports("contributions", "Activate") and API.contributions.Activate or nil
   if API.Supports("contributions", "List") then
     for _, item in ipairs(API.contributions.List(OW)) do
@@ -68,9 +69,9 @@ local function contributedRows(rows, targets)
       local group = r.option and groups["setting:" .. r.option]
       if group and group.disabled then
         r.disabled, r[3] = true, nil
-        if r.option:find("^target_ring_color_") then ringHeld = true end
+        if r.colorGroup then heldColors[r.colorGroup] = true end
       end
-      if r.ringDefault then r.disabled = ringHeld end -- (puts every colour back: not while one is held)
+      if r.colorDefault then r.disabled = heldColors[r.colorDefault] end -- keep the reset off while a colour is held
       result[#result + 1] = r
       addNotices(group)
     end
@@ -117,6 +118,11 @@ end
 -- The tag after an extension's label (a row's `ext`).
 local EXT_TAG = "Hailstone"
 
+-- A line over the grass rows of one group, and over what follows them; none where there are no grass rows.
+local function grassHeading(text)
+  return API.settings.Option("grass") ~= nil and { note = text } or nil
+end
+
 local function optionRow(label, name, choices, values)
   local v = API.settings.Option(name)
   if v == nil then return nil end
@@ -125,7 +131,11 @@ local function optionRow(label, name, choices, values)
       option = name }
   elseif type(choices) == "table" and type(choices[1]) ~= "number" then -- names (a range starts with a number)
     local idx = 1
-    for i = 1, #choices do if (values and values[i] or (i - 1)) == v then idx = i end end
+    if values then
+      for i = 1, #choices do if (values[i] or (i - 1)) == v then idx = i end end
+    elseif v >= 0 and v < #choices then
+      idx = v + 1
+    end
     return { label, choices[idx] or tostring(v), function(dir)
       local n = (idx - 1 + dir) % #choices + 1
       API.settings.SetOption(name, values and values[n] or (n - 1))
@@ -147,6 +157,29 @@ local function rangeRow(label, name, lo, hi, step, text)
   end, option = name }
 end
 local function pctText(v) return v .. " %" end
+
+local function addCursorHotkey(rows)
+  local capture = API.settings.Option("cursor_hotkey_capture")
+  if capture and capture > 0 then
+    local prompt = capture == 2 and "Key unavailable. Try another or press Esc." or "Press a new hotkey. Esc or B cancels."
+    rows[#rows + 1] = { "Cancel hotkey change", prompt, option = "cursor_hotkey", cursorCapture = true,
+      press = function() API.settings.SetOption("cursor_hotkey_capture", 0) end }
+    return
+  end
+  local keys = API.settings.OptionChoices("cursor_hotkey")
+  local label = keys and keys[1] or "Ctrl+Shift+L"
+  if capture == nil then
+    rows[#rows + 1] = { "Cursor hotkey", label }
+    return
+  end
+  rows[#rows + 1] = { "Change cursor hotkey", label, option = "cursor_hotkey", press = function()
+    API.settings.SetOption("cursor_hotkey_capture", 1)
+    ui.RedrawIn(0)
+  end }
+  rows[#rows + 1] = { "Reset cursor hotkey", "Press A", key = "cursor_hotkey_reset",
+    press = function() API.settings.SetOption("cursor_hotkey", 0) end }
+  rows[#rows + 1] = { note = "The hotkey pulses around the cursor and takes priority over game bindings." }
+end
 
 -- The animation pack (display.animation_packs, one pack here): Off, then each folder of animations/, used at once.
 -- Several packs, a path or a folder that is gone (hailstone.ini's own) show so; a press moves to a choice of the list.
@@ -181,36 +214,52 @@ local function bitRow(label, name, mask)
   end, option = name, key = "setting:" .. name .. ":" .. mask }
 end
 
--- Hailstone's Light Tweaks presets (option_choices "light_tweaks": the presets, then Custom). Custom shows while the
--- sliders match no preset but is never stepped onto, so left and right always land on a preset.
-local function lightTweaksRow()
-  local v = API.settings.Option("light_tweaks")
-  local choices = API.settings.OptionChoices("light_tweaks")
+-- Hailstone's presets of sliders ("light_tweaks", "grass_tweaks"; option_choices: the presets, then Custom). Custom shows
+-- while the sliders match no preset but is never stepped onto, so left and right always land on a preset; with
+-- `custom` it is stepped onto too, which brings the player's own sliders back.
+local function tweaksRow(label, name, custom)
+  local v = API.settings.Option(name)
+  local choices = API.settings.OptionChoices(name)
   if v == nil or choices == nil or #choices < 2 then return nil end
   local presets = #choices - 1
-  return { "Light tweaks", choices[v + 1] or "Custom", function(dir)
+  return { label, choices[v + 1] or "Custom", function(dir)
     local n
-    if v < presets then n = (v + dir) % presets else n = dir > 0 and 0 or presets - 1 end
-    API.settings.SetOption("light_tweaks", n)
-  end, option = "light_tweaks" }
+    if custom then n = (v + dir) % #choices
+    elseif v < presets then n = (v + dir) % presets else n = dir > 0 and 0 or presets - 1 end
+    API.settings.SetOption(name, n)
+    -- No sliders of the player's own to bring back: on to the next preset.
+    if custom and n == presets and API.settings.Option(name) == v then API.settings.SetOption(name, dir > 0 and 0 or presets - 1) end
+  end, option = name }
 end
 
--- The Upscaler row's choices: the client's four, then the renderer's own (MetalFX) and the upscaler add-ons installed
--- (render/temporal.h upscaler_choice: 4 on).
+-- The Upscaler row's choices: Off, Fast (-1; Vulkan only), then the client's four from FSR 1 on, then the renderer's
+-- own (MetalFX) and the upscaler add-ons installed (render/temporal.h upscaler_choice: 4 on).
 local function upscalerChoices()
   local choices = { "Off", "FSR 1", "Temporal", "FSR 3.1" }
-  for _, name in ipairs(API.settings.OptionChoices("upscaler_providers") or {}) do choices[#choices + 1] = name end
-  return choices
+  local values = { 0, 1, 2, 3 }
+  if API.settings.Option("fast_upscale") == 1 then
+    table.insert(choices, 2, "Fast")
+    table.insert(values, 2, -1)
+  end
+  local providerValue = 4 -- render/temporal.h kFirstProviderChoice
+  for _, name in ipairs(API.settings.OptionChoices("upscaler_providers") or {}) do
+    choices[#choices + 1] = name
+    values[#values + 1] = providerValue
+    providerValue = providerValue + 1
+  end
+  return choices, values
 end
 
 local function upscalerRow()
-  local choices = upscalerChoices()
+  local choices, values = upscalerChoices()
   local active = API.settings.Option("active_upscaler")
   local label = "Upscaler (next start)"
   if active and active ~= API.settings.Option("upscaler") then
-    label = "Upscaler (running " .. (choices[active + 1] or "an add-on") .. ")"
+    local activeName = "an add-on"
+    for i, v in ipairs(values) do if v == active then activeName = choices[i] end end
+    label = "Upscaler (running " .. activeName .. ")"
   end
-  return optionRow(label, "upscaler", choices)
+  return optionRow(label, "upscaler", choices, values)
 end
 
 -- The upscale quality presets (render/temporal.h UpscaleQuality: 0 Native AA .. 4 Ultra Performance), each a render
@@ -387,25 +436,113 @@ local function textureStudioRow()
     press = function() API.settings.SetOption("texture_studio", 1) end }
 end
 
--- The target ring's con sections (game::kTargetIndicatorSections 0..6), each with its colour: A opens this pack's
--- colour picker on it (the window's TargetRingColor<n> children, app/lua_ui_dialogs.cpp), the last row puts all
--- seven back.
+-- A opens the pack's colour picker. Reset affects just the colours in this group.
 local RING_CONS = { "Gray con", "Green con", "Light blue con", "Dark blue con", "White con", "Yellow con", "Red con" }
-local function addRingColorRows(rows)
+local INDICATOR_COLORS = { "Above", "Level", "Below", "Text", "Panel" }
+local function addColorRows(rows, parts, title, prefix, child)
   local any = false
-  for i, con in ipairs(RING_CONS) do
-    local name = "target_ring_color_" .. (i - 1)
+  for i, part in ipairs(parts) do
+    local key = parts == RING_CONS and (i - 1) or part
+    local name = prefix .. tostring(key):lower()
     local rgb = API.settings.Option(name)
     if rgb then
       any = true
-      rows[#rows + 1] = { "Target ring colour: " .. con, ("#%06X"):format(rgb), ext = true, option = name,
-        valueColor = { (rgb >> 16 & 0xff) / 255, (rgb >> 8 & 0xff) / 255, (rgb & 0xff) / 255, 1 },
-        press = function() API.windows.ClickChild(OW, "TargetRingColor" .. (i - 1)) end }
+      rows[#rows + 1] = { title .. " colour: " .. part, ("#%06X"):format(rgb), ext = true, option = name,
+        colorGroup = prefix, swatch = rgb, valueColor = C.text,
+        press = function() API.windows.ClickChild(OW, child .. key) end }
     end
   end
   if any then
-    rows[#rows + 1] = { "Target ring default colours", "Press A", ext = true, key = "target_ring_color_default",
-      ringDefault = true, press = function() API.windows.ClickChild(OW, "TargetRingColorDefault") end }
+    rows[#rows + 1] = { title .. " default colours", "Press A", ext = true, key = prefix .. "default",
+      colorDefault = prefix, press = function() API.windows.ClickChild(OW, child .. "Default") end }
+  end
+end
+
+-- Keep the view selector in place so the D-pad can switch between short lists without losing focus.
+local INDICATOR_VIEWS = { "Arrows", "Labels", "Opacity and fade", "Colours" }
+local INDICATOR_EDGES = { "Auto", "Left/right edges", "Top/bottom edges", "Left only", "Right only", "Top only", "Bottom only" }
+local INDICATOR_SHAPES = { "Arrow", "Chevron", "Triangle" }
+local INDICATOR_SCALE = { 60, 180, 5, " %" }
+local indicatorView = 1
+
+-- The list row remains the only navigation target. Pad and arrow presses still step the value.
+local draggingScale = false
+local function indicatorScaleSlider(row, x0, x1, y)
+  local lo, hi = INDICATOR_SCALE[1], INDICATOR_SCALE[2]
+  local value = API.settings.Option(row.option)
+  local mx = ui.GetMousePos()
+  if ui.IsMouseClicked(ui.Mouse.Left) then
+    draggingScale = ui.IsItemActive() and mx >= x0 - T.px(8) and mx <= x1 + T.px(8)
+  end
+  if draggingScale and ui.IsItemActive() and ui.IsMouseDown(ui.Mouse.Left) then
+    local t = math.max(0, math.min(1, (mx - x0) / (x1 - x0)))
+    local nextValue = math.floor(lo + t * (hi - lo) + 0.5)
+    if nextValue ~= value then API.settings.SetOption(row.option, nextValue) end
+  end
+  if not ui.IsMouseDown(ui.Mouse.Left) then
+    row.scaleRelease = draggingScale
+    draggingScale = false
+  end
+  local thumb = x0 + (x1 - x0) * (value - lo) / (hi - lo)
+  local h = T.px(4)
+  T.rect(x0, y - h, x1, y + h, C.sunken, 1, h)
+  T.rect(x0, y - h, thumb, y + h, C.accent, 1, h)
+  local c = draggingScale and C.text or C.accent
+  ui.DrawCircleFilled(thumb, y, T.px(9), c[1], c[2], c[3], 1)
+end
+
+local function addIndicatorRows(rows)
+  local enabled = optionRow("Offscreen group indicators", "group_indicators", "bool")
+  if not enabled then return end
+  enabled.ext = true
+  rows[#rows + 1] = enabled
+  if API.settings.Option("group_indicators") == 0 then return end
+  local function add(label, name, choices)
+    local r = optionRow(label, "group_indicator_" .. name, choices or "bool")
+    if r then
+      r.ext = true
+      rows[#rows + 1] = r
+    end
+    return r
+  end
+  add("Show all members", "all")
+  rows[#rows + 1] = { note = API.settings.Option("group_indicator_all") == 1
+    and "Pins are hidden. Switch this off to use your pins again."
+    or "Press " .. pad.label("y") .. " on a member in Group to pin their arrow." }
+  rows[#rows + 1] = { "Customize indicators", INDICATOR_VIEWS[indicatorView], function(dir)
+    indicatorView = (indicatorView - 1 + dir) % #INDICATOR_VIEWS + 1
+  end, key = "group_indicator_view" }
+  if indicatorView == 1 then
+    add("Arrow placement", "placement", INDICATOR_EDGES)
+    add("Arrow shape", "shape", INDICATOR_SHAPES)
+    add("Indicator scale", "size", INDICATOR_SCALE)
+    add("Arrow edge inset", "inset", { 4, 80, 1, " px" })
+    add("Label background", "background")
+  elseif indicatorView == 2 then
+    add("Show name", "name")
+    if API.settings.Option("group_indicator_name") ~= 0 then add("Use F-key labels", "compact") end
+    add("Show Behind", "rear")
+    add("Show distance", "distance")
+    add("Show health percentage", "health")
+    add("Show elevation label", "elevation")
+    if API.settings.Option("group_indicator_elevation") ~= 0 then
+      add("Show height difference", "numbers")
+    end
+    add("Level within", "height", { 0, 30, 1, " units" })
+  elseif indicatorView == 3 then
+    add("Indicator opacity", "opacity", { 20, 100, 5, " %" })
+    local start = add("Start fading at", "fade", { 0, 2000, 10, " units" })
+    if start then
+      if API.settings.Option("group_indicator_fade") == 0 then
+        start[2] = "Off"
+      else
+        add("Fade distance", "fade_span", { 10, 1000, 10, " units" })
+        add("Minimum opacity", "fade_min", { 0, 100, 5, " %" })
+        rows[#rows + 1] = { note = "The minimum is a share of your opacity. At 0%, distant indicators disappear." }
+      end
+    end
+  else
+    addColorRows(rows, INDICATOR_COLORS, "Indicator", "group_indicator_color_", "GroupIndicatorColor")
   end
 end
 
@@ -665,16 +802,57 @@ end
 -- command. A on one waits for the keyboard's next key for it, X for its alternate key (Escape clears it); a key bound
 -- to another command too shows red. The rows' texts are read for the rows in view only, as they are drawn.
 local KEYS_LIST, KEYS_FILTER = "OKP_KeyboardAssignmentList", "OKP_KeyboardFilterCombobox"
-local keyRows = { count = nil, filter = nil }
+local keyRows, pingKeys = {}, {}
+local castingRow = { "Click Casting", "Press A", key = "click-casting",
+  press = function()
+    API.windows.Show("ClickCastingWindow", true)
+    API.windows.Show(OW, false)
+  end }
+local diagnosticsRow = { "", "Press A", key = "keys-diagnostics",
+  press = function()
+    API.windows.Show("KeyDiagnosticsWindow", true)
+    API.windows.Show(OW, false)
+  end }
 
 local function fillKeyRow(r)
-  local texts = API.windows.ListRow(OW, KEYS_LIST, r.keyRow)
+  local texts = API.windows.ListRow(OW, r.keyList, r.keyRow)
   if not texts then return end
   local primary = (texts[2] and texts[2] ~= "") and texts[2] or "-"
   local alternate = (texts[3] and texts[3] ~= "") and texts[3] or "-"
   r[1], r[2] = texts[1] or "", primary .. "   /   " .. alternate
   local c = texts.colors and (texts.colors[2] or texts.colors[3])
   r.valueColor = c and { c[1], c[2], c[3], 1 } or C.text
+end
+
+-- Only a filter or row-count change invalidates the commands. Read the current bindings for visible rows.
+local function appendKeys(rows, list, cache, count, filter)
+  if cache.count ~= count or cache.filter ~= filter then
+    for r = 0, math.max(count, cache.count or 0) - 1 do
+      cache[r + 1] = r < count and { "", "", keyList = list, keyRow = r, key = "key:" .. r,
+        press = function() API.windows.ListClick(OW, list, r, "left", 1) end } or nil
+    end
+    cache.count, cache.filter = count, filter
+  end
+  for i = 1, count do rows[#rows + 1] = cache[i] end
+end
+
+local pingSettings = {
+  { "Enable Beacon pings", "ping_enabled", "bool" },
+  { "Send to", "ping_audience", { "Automatic", "Group", "Raid" } },
+  { "Mute ping sounds", "ping_mute", "bool" },
+  { "Hide quick controls", "ping_hide_bar", "bool" },
+  { "Wheel radius", "ping_radius", { 64, 120, 1, " px" } },
+}
+local pingHelp = { note = "Tap G for Alert or hold, flick and release. Automatic uses your raid first, then your group. Without a zone relay only the [PING] chat line goes out." }
+local function pingRows()
+  local rows = {}
+  for _, entry in ipairs(pingSettings) do
+    local r = optionRow(entry[1], entry[2], entry[3])
+    if r then rows[#rows + 1] = r end
+  end
+  rows[#rows + 1] = pingHelp
+  appendKeys(rows, "PingAssignmentList", pingKeys, API.windows.ListInfo(OW, "PingAssignmentList") or 0)
+  return rows
 end
 
 local function controlRows()
@@ -690,6 +868,7 @@ local function controlRows()
   )
   -- table.pack counts the nil rows (options this client lacks) too, so none past them is dropped.
   for i = 1, list.n do if list[i] then rows[#rows + 1] = list[i] end end
+  if API.spells and API.spells.ClickCasting then rows[#rows + 1] = castingRow end
   local choices, selected = API.windows.ComboInfo(OW, KEYS_FILTER)
   if choices and #choices > 0 then
     rows[#rows + 1] = { "Keys shown", choices[(selected or 0) + 1] or "", function(dir)
@@ -700,19 +879,112 @@ local function controlRows()
   if count then
     rows[#rows + 1] = { "Default keys", "Press A", key = "keys-default",
       press = function() API.windows.Button(OW, "OKP_DefaultKeysButton") end }
-    -- the command rows, made again only when the filter or the number of rows changes (a rebind changes keys alone)
-    if keyRows.count ~= count or keyRows.filter ~= selected then
-      for r = 0, math.max(count, keyRows.count or 0) - 1 do
-        keyRows[r + 1] = r < count and { "", "", keyRow = r, key = "key:" .. r,
-          press = function() API.windows.ListClick(OW, KEYS_LIST, r, "left", 1) end } or nil
-      end
-      keyRows.count, keyRows.filter = count, selected
+    local issues = API.settings.KeyDiagnosticCount()
+    if diagnosticsRow.count ~= issues then
+      diagnosticsRow.count, diagnosticsRow[1] = issues, "Diagnostics (" .. issues .. ")"
     end
-    for i = 1, count do rows[#rows + 1] = keyRows[i] end
+    rows[#rows + 1] = diagnosticsRow
+    appendKeys(rows, KEYS_LIST, keyRows, count, selected)
   end
   if #rows == 0 then rows[1] = { "This client has no control options", "" } end
   return rows
 end
+
+-- Keep the switch on Interface. Expand the rest on demand, so the nine channels do not push the
+-- existing interface controls out of reach for players who do not use speech.
+local speech = { keyboard = K.new() }
+local speechRules = {
+  { "Tells", "speech_tell" }, { "Raid", "speech_raid" }, { "Group", "speech_group" },
+  { "Guild", "speech_guild" }, { "Channels", "speech_custom" }, { "Say", "speech_say" },
+  { "Shout", "speech_shout" }, { "OOC", "speech_ooc" }, { "Auction", "speech_auction" },
+}
+local function speechEdit(rows, label, key)
+  local saving = key == "speech_save"
+  local text = saving and "" or API.settings.SpeechText(key)
+  if type(text) ~= "string" then return end
+  rows[#rows + 1] = { label, text ~= "" and text or (saving and "Name preset" or "Edit"), option = key, valueColor = C.accent,
+    press = function()
+      speech.edit = key
+      local prompt = saving and "Save as replaces a preset with the same name." or label .. " (separate with commas)"
+      K.open(speech.keyboard, prompt, text, saving and 32 or 160)
+    end }
+end
+local function speechRows(rows)
+  local enabled = optionRow("Chat text-to-speech", "speech_enabled", "bool")
+  if not enabled then return end
+  rows[#rows + 1] = enabled
+  rows[#rows + 1] = { "Speech settings", speech.expanded and "Collapse" or "Expand", key = "speech-settings", valueColor = C.accent,
+    press = function() speech.expanded = not speech.expanded end }
+  if not speech.expanded then return end
+  local presets = API.settings.OptionChoices("speech_preset")
+  if presets and #presets > 0 then
+    rows[#rows + 1] = optionRow("Reading preset", "speech_preset", presets)
+    speechEdit(rows, "Save rules as", "speech_save")
+    if speech.error then rows[#rows + 1] = { note = speech.error } end
+    local index = API.settings.Option("speech_preset") or 0
+    if index >= 5 and presets[index + 1] then
+      rows[#rows + 1] = { "Delete preset", presets[index + 1], option = "speech_delete", press = function()
+        speech.confirm = { "Delete “" .. presets[index + 1] .. "”?", function()
+          if API.settings.Option("speech_preset") == index then API.settings.SetOption("speech_delete", 1) end
+        end }
+      end }
+    end
+  end
+  -- The first request starts discovery. Only the index changes once the worker publishes its list.
+  if not speech.voices then speech.voices = API.settings.OptionChoices("speech_voice") end
+  local voice
+  if #speech.voices == 0 then
+    voice = API.settings.Option("speech_voice") or -1
+    if voice >= 0 then speech.voices = API.settings.OptionChoices("speech_voice") end
+  end
+  if #speech.voices > 0 then
+    rows[#rows + 1] = optionRow("Voice", "speech_voice", speech.voices)
+    rows[#rows + 1] = { "Test voice", "Play", option = "speech_test", valueColor = C.accent,
+      press = function() API.settings.SetOption("speech_test", 1) end }
+  else
+    if voice ~= -1 then ui.RedrawIn(0.25) end
+    rows[#rows + 1] = { "Voice", voice == -1 and "No local voice available" or "Finding local voices..." }
+  end
+  rows[#rows + 1] = { "Stop speech", "Stop", option = "speech_stop", valueColor = C.accent,
+    press = function() API.settings.SetOption("speech_stop", 1) end }
+  rows[#rows + 1] = rangeRow("Speech speed", "speech_speed", 50, 200, 5, pctText)
+  rows[#rows + 1] = rangeRow("Speech volume", "speech_volume", 0, 100, 5, pctText)
+  rows[#rows + 1] = optionRow("Read sender", "speech_sender", "bool")
+  rows[#rows + 1] = optionRow("Announce channel", "speech_channel", "bool")
+  rows[#rows + 1] = optionRow("Skip repeats for 30 seconds", "speech_dedupe", "bool")
+  local senders = API.settings.OptionChoices("speech_tell")
+  if not senders or #senders == 0 then return end
+  for _, rule in ipairs(speechRules) do
+    local label, key = rule[1], rule[2]
+    local mode = API.settings.Option(key)
+    if mode ~= nil then
+      rows[#rows + 1] = optionRow("Read " .. label, key, senders)
+      if mode ~= 0 then
+        if key == "speech_custom" then speechEdit(rows, "Joined channel names", "speech_channels") end
+        if mode == 4 then speechEdit(rows, label .. " players", key .. "_names") end
+        speechEdit(rows, label .. " must contain any", key .. "_include")
+        speechEdit(rows, label .. " skip phrases", key .. "_exclude")
+      end
+    end
+  end
+end
+
+local function applySpeechText()
+  local text = speech.keyboard.text
+  if speech.edit == "speech_save" then text = text:match("^%s*(.-)%s*$") end
+  API.settings.SetSpeechText(speech.edit, text)
+  if speech.edit == "speech_save" then
+    local index = API.settings.Option("speech_preset") or 0
+    local current = API.settings.OptionChoices("speech_preset")[index + 1]
+    speech.error = nil
+    if index < 5 or not current or current:lower() ~= text:lower() then
+      speech.error = "Choose a name other than a built-in preset. You can save up to eight presets."
+    end
+  end
+end
+
+local shoulderNote = { note = "Toggle camera view (default F9) cycles through both shoulders. Set 0% to skip both." }
+local function resetShoulder() API.settings.SetOption("shoulder_offset", 25) end
 
 local PAGES = {
   { "Gamepad", function()
@@ -792,10 +1064,10 @@ local PAGES = {
     end
     do -- Hailstone's accessibility options (game/accessibility.h; docs/dev-ui.md "Accessibility")
       local modes = API.settings.OptionChoices("colour_vision")
-      local cv = modes and #modes > 0 and optionRow("Colour vision", "colour_vision", modes) or nil
+      local cv = modes and #modes > 0 and optionRow("Color vision", "colour_vision", modes) or nil
       if cv then
         local set = cv[3]
-        cv[3] = function(dir) -- every window's theme lays the mode's colours over the palette (lib/theme.lua T.frame)
+        cv[3] = function(dir) -- every window's theme lays the mode's colors over the palette (lib/theme.lua T.frame)
           set(dir)
           ui_colour_vision_gen = (ui_colour_vision_gen or 0) + 1
         end
@@ -804,10 +1076,21 @@ local PAGES = {
       local sizes, names = { 0, 10, 11, 12, 13, 14, 16, 18, 20, 24 }, {}
       for i, v in ipairs(sizes) do names[i] = v == 0 and "Off" or (v .. " pt") end
       local list = table.pack(optionRow("Con labels", "con_labels", "bool"),
+        optionRow("Color vision: chat colors", "vision_chat", "bool"),
+        optionRow("Color vision: ring colors", "vision_ring", "bool"),
+        optionRow("Color vision: patterns", "vision_patterns", "bool"),
+        optionRow("Color vision: symbols", "vision_symbols", "bool"),
         optionRow("Minimum text size", "min_text_size", names, sizes),
-        optionRow("Screen effects", "screen_effects", { 0, 100, 10, " %" }))
+        optionRow("Screen effects", "screen_effects", { 0, 100, 10, " %" }),
+        optionRow("Find my cursor", "find_cursor", "bool"))
       for i = 1, list.n do if list[i] then rows[#rows + 1] = list[i] end end
+      if API.settings.Option("find_cursor") == 1 then
+        rows[#rows + 1] = rangeRow("Cursor size", "cursor_size", 100, 300, 25, pctText)
+        rows[#rows + 1] = optionRow("High-contrast outline", "cursor_outline", "bool")
+        addCursorHotkey(rows)
+      end
     end
+    speechRows(rows)
     -- The map pack: the map's maps directory (MVW_MapsDirCombobox, "Main" "MapSkin" in the character's UI ini).
     local packs, pack = API.windows.ComboInfo("MapViewWnd", "MVW_MapsDirCombobox")
     if packs and #packs > 0 then
@@ -856,6 +1139,7 @@ local PAGES = {
         rows[#rows + 1] = x
       end
     end
+    addIndicatorRows(rows)
     -- The name plates' text (game/nameplate_style.h).
     local faces = API.settings.OptionChoices("plate_font_face")
     if faces and #faces > 0 then
@@ -881,7 +1165,7 @@ local PAGES = {
     sizeNames[#sizeNames + 1] = "Off"; sizeValues[#sizeValues + 1] = 0
     local x = optionRow("Target ring max size", "target_ring_max_size", sizeNames, sizeValues)
     if x then rows[#rows + 1] = x end
-    addRingColorRows(rows)
+    addColorRows(rows, RING_CONS, "Target ring", "target_ring_color_", "TargetRingColor")
     vitals.addOptions(rows)
     local modes = API.chat.HitModes()
     local function addHitMode(h)
@@ -910,10 +1194,11 @@ local PAGES = {
   end },
   { "Game", function()
     local rows = {}
-    -- A third field true marks a Hailstone extension (Modern's tooltip for it starts "Hailstone:"): the tag after its
-    -- label.
+    -- The third field marks a Hailstone extension. The optional fourth is a tooltip.
     for _, o in ipairs({ { "Anonymous", "anonymous" }, { "Roleplaying", "roleplaying" }, { "Show my helm", "show_helm" },
         { "Autosplit coin", "loot_autosplit" }, { "Guild invites", "guild_invites" }, { "Confirm Loot All", "loot_all_confirm" },
+        { "Temporary item warning", "temporary_item_warning", true,
+          "Hailstone: when you camp, show temporary items in your inventory, bank and shared bank that may disappear while you're offline." },
         { "Fast item destroy", "fast_item_destroy" }, { "Pet window pops up", "pet_window_popup" },
         { "Auto-duck", "allow_auto_duck" }, { "Auto-stand", "allow_auto_stand" },
         { "Ride while illusioned", "illusion_mounts", true },
@@ -938,7 +1223,7 @@ local PAGES = {
         x[2], x[3], x.disabled = "Disabled on this server", nil, true
       end
       if x then
-        x.ext = o[3] == true
+        x.ext, x.tip = o[3] == true, o[4]
         rows[#rows + 1] = x
     end
     end
@@ -986,6 +1271,7 @@ local PAGES = {
   end },
   { "Display", function()
     local rows = {}
+    local stream = API.settings.Option("streamer_supported")
     local list = table.pack(
       optionRow("Display mode", "window_mode", { "Windowed", "Borderless", "Fullscreen" }),
       resolutionRow(),
@@ -995,6 +1281,15 @@ local PAGES = {
       optionRow("Vertical sync", "vsync", { "Off", "On", "Adaptive" }),
       optionRow("Frame rate limit", "max_fps", FPS_NAMES, FPS),
       optionRow("Background frame rate", "background_fps", BG_FPS_NAMES, BG_FPS),
+      stream == 0 and { note = "Streamer mode requires Vulkan in the main client." },
+      optionRow("Streamer mode (Vulkan only)", "streamer_mode", "bool"),
+      stream == 1 and { note = "Use OBS Window Capture for Hailstone Stream Output. Avoid game and desktop capture." },
+      stream == 1 and { note = "On Windows, select “Window title must match”. Turn off Frame Generation." },
+      stream == 1 and { note = "No game UI, chat or nameplates. The output stays black outside the world." },
+      optionRow("Show vitals on stream", "streamer_vitals", "bool"),
+      optionRow("Stream frame limit", "streamer_fps", { "15 FPS", "30 FPS", "60 FPS" }),
+      optionRow("Stream resolution", "streamer_resolution", { "720p", "1080p", "Native" }),
+      stream == 1 and { note = "720p and 1080p never upscale. Native uses game resolution and can slow the game the most." },
       -- below 0 the original's field of view (63 degrees): A puts it back
       fovRow(),
       fontRow(),
@@ -1040,9 +1335,42 @@ local PAGES = {
       tickRow("Bloom", "bloom", function(t) return pctText(t * 5) end),
       tickRow("View distance", "view_distance", function(t) return string.format("%.2fx", 1 + t * 0.25) end),
       tickRow("Far clip plane", "clip_plane", function(t) return pctText(t * 100 // 20) end),
-      optionRow("Grass", "grass", "bool"),
-      optionRow("Grass distance", "flora_distance", { 400, 1200, 100, " units" }),
+      grassHeading("Grass - All"),
+      tweaksRow("Grass preset (Apply)", "grass_tweaks", true),
+      optionRow("Radial flora", "grass", "bool"),
+      optionRow("Flora distance", "flora_distance", { 400, 2400, 100, " units" }),
+      optionRow("Fireflies and wisps", "night_life", { 0, 200, 10, " %" }),
+      optionRow("Blade width", "grass_blade_width", { 25, 300, 5, " %" }),
+      optionRow("Face camera", "grass_face", { 0, 100, 10, " %" }),
+      optionRow("Moss grass height", "grass_moss_height", { 25, 100, 5, " %" }),
+      optionRow("Fade out amount", "grass_fade_amount", { 0, 100, 10, " %" }),
+      optionRow("Fade out length", "grass_fade_length", { 0, 100, 5, " %" }),
+      optionRow("Slope limit (Apply)", "grass_slope_limit", { 45, 90, 5, " degrees" }),
+      optionRow("Slope start angle", "grass_slope_start", { 0, 80, 5, " degrees" }),
+      optionRow("Slope thickness", "grass_slope_thickness", { 0, 1000, 50, " %" }),
+      optionRow("Slope lean", "grass_lean", { -300, 300, 10, " %" }),
+      optionRow("Slope fade distance", "grass_slope_fade", { 0, 1000, 50, " units" }),
+      optionRow("Slope fade length", "grass_slope_fade_length", { 0, 500, 20, " units" }),
+      grassHeading("Grass - Close"),
       optionRow("Grass density", "grass_density", { 25, 300, 25, " %" }),
+      optionRow("Grass length", "grass_length", { 25, 200, 5, " %" }),
+      optionRow("Grass distance", "grass_full_distance", { 40, 200, 20, " units" }),
+      grassHeading("Grass - Far"),
+      optionRow("Grass density", "grass_density_far", { 0, 300, 25, " %" }),
+      optionRow("Grass length", "grass_length_far", { 25, 200, 5, " %" }),
+      optionRow("Start distance", "grass_far_start", { 50, 600, 25, " units" }),
+      optionRow("End distance", "grass_far_end", { 50, 2400, 50, " units" }),
+      optionRow("Blade widening", "grass_far_widening", { 0, 200, 10, " %" }),
+      optionRow("Wide squares", "grass_wide_squares", "bool"),
+      optionRow("Wide squares start", "grass_wide_start", { 50, 1100, 50, " units" }),
+      optionRow("Flat blades", "grass_far_plain", "bool"),
+      optionRow("Flat blades distance", "grass_plain_distance", { 60, 1700, 50, " units" }),
+      grassHeading("Grass - Above"),
+      optionRow("Fill amount", "grass_fill", { 0, 700, 50, " %" }),
+      optionRow("Fill start angle", "grass_fill_angle", { 0, 80, 5, " degrees" }),
+      optionRow("Fill size", "grass_fill_size", { 25, 400, 25, " %" }),
+      optionRow("Fill full zoom", "grass_fill_zoom", { 1, 60, 2, " units" }),
+      grassHeading("Scenery"),
       optionRow("Tree detail distance", "tree_detail", { 50, 200, 10, " %" }),
       optionRow("Flag movement", "flag_sway", { 0, 200, 10, " %" }),
       optionRow("Flag speed", "flag_sway_speed", { 0, 200, 10, " %" }),
@@ -1052,7 +1380,7 @@ local PAGES = {
       optionRow("Tone map", "tonemap", { "Automatic", "None", "AgX", "ACES" }),
       tickRow("Exposure", "exposure", function(t) return string.format("%+.1f EV", -2 + t * 0.2) end),
       optionRow("Colour grade", "color_grade", "bool"),
-      lightTweaksRow(),
+      tweaksRow("Light tweaks", "light_tweaks"),
       optionRow("Ambient light", "ambient_light", { 0, 100, 10, " %" }),
       optionRow("Baked lamp light", "baked_lamp_light", { 0, 300, 10, " %" }),
       optionRow("Lamp light distance", "lamp_light_distance", { 100, 1500, 100, " units" }),
@@ -1141,9 +1469,20 @@ local PAGES = {
     return rows
   end },
   { "Camera", function()
-    -- Hailstone's isometric camera (docs/isometric.md): the iso_* options.
     local rows = {}
+    local shoulder = rangeRow("Shoulder offset", "shoulder_offset", 0, 40, 5, pctText)
+    if shoulder then
+      shoulder[2] = shoulder[2] .. "  (A resets)"
+      shoulder.press = resetShoulder
+      rows[1], rows[2] = shoulder, shoulderNote
+    end
     local list = table.pack(
+      optionRow("Camera obstruction fading", "camera_fade_enabled", "bool"),
+      optionRow("Fade your equipment", "camera_fade_equipment", "bool"),
+      optionRow("Fade your character up close", "camera_fade_self", "bool"),
+      optionRow("Fade group and raid members", "camera_fade_allies", "bool"),
+      optionRow("Fade friendly pets and mercenaries", "camera_fade_pets", "bool"),
+      optionRow("Minimum opacity", "camera_fade_minimum", { 5, 80, 5, " %" }),
       optionRow("Isometric camera", "iso_camera", "bool"),
       optionRow("Click to move in every camera", "click_move", "bool"),
       optionRow("Pitch", "iso_pitch", { 20, 89, 1, "°" }),
@@ -1157,7 +1496,13 @@ local PAGES = {
       optionRow("Highlight under cursor", "iso_hover", "bool")
     )
     -- table.pack counts the nil rows (options this client lacks) too, so none past them is dropped.
-    for i = 1, list.n do if list[i] then rows[#rows + 1] = list[i] end end
+    for i = 1, list.n do
+      local r = list[i]
+      if r then
+        r.ext = r.option:find("camera_fade_", 1, true) == 1
+        rows[#rows + 1] = r
+      end
+    end
     return rows
   end },
   { "Audio", function()
@@ -1251,6 +1596,7 @@ local PAGES = {
   -- Add-on options keep their usual A and left/right actions.
   { "Addons", addonRows },
   { "Controls", controlRows },
+  { "Pings", pingRows },
   { "Models (restart)", function()
     local rows = {}
     local models = { "Old Models", "New Models" }
@@ -1302,21 +1648,34 @@ local function pageTabs(x0, y0, x1)
 end
 
 ui.window("Options", function()
+  if W.shown(OW, true) and API.windows.TabPage(OW, "OPTW_OptionsSubwindows") == 100 then
+    API.windows.SetTabPage(OW, "OPTW_OptionsSubwindows", -1)
+    for i, p in ipairs(PAGES) do if p[1] == "Pings" then showPage(i) break end end
+  end
   if not W.shown(OW, true) then
     picking = nil
+    speech.confirm = nil
+    K.cancel(speech.keyboard)
     return
   end
-  local hints = picking and { { "a", "Choose" }, { "b", "Back" } }
+  local hints = speech.keyboard.open and K.HINTS
+      or speech.confirm and { { "a", "Select" }, { "b", "Cancel" } }
+      or picking and { { "a", "Choose" }, { "b", "Back" } }
       or page == 2 and { { "a", "Choose action" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
       or PAGES[page][1] == "Sounds" and { { "left", "Less" }, { "right", "More" }, { "a", "Test / reset" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
       or (PAGES[page][1] == "Colors" or PAGES[page][1] == "Chat Colors") and { { "a", "Select" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
       or PAGES[page][1] == "Controls" and { { "a", "Change key" }, { "x", "Alternate key" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
+      or PAGES[page][1] == "Pings" and { { "a", "Change" }, { "x", "Alternate key" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
       or { { "left", "Less" }, { "right", "More" }, { "a", "Change" }, { "lb", "Page" }, { "rb", "Page" }, { "b", "Close" } }
   local back = false
   if W.begin("Options", { w = 1300, h = 940, title = picking and ("Button " .. inputLabel(picking)) or "Options", hints = hints }) then
     local x0, y0, x1, y1, cw = W.area()
     local wx, wy = ui.GetWindowPos()
-    if picking then
+    if speech.keyboard.open then
+      if K.draw(speech.keyboard, pad, x0, y0, cw) == "ok" then applySpeechText() end
+    elseif speech.confirm then
+      W.confirm(speech)
+    elseif picking then
       lists.pick = lists.pick or { offset = 0 }
       local visible = math.max(1, math.floor((y1 - y0 + T.px(10)) / T.px(66)))
       local current = pad.binding(picking)
@@ -1359,6 +1718,11 @@ ui.window("Options", function()
       local focusedRow = W.list("page" .. page, lists[page], #rows, visible, 56, cw, function(i, rx0, ry0, rx1, ry1, focused)
         local r = rows[i]
         if r.note then drawNoticeRow(r, rx0, ry0, rx1, ry1, focused) return end
+        if r.cursorCapture and not r.disabled then
+          -- Scrolling the row away stops the capture, just like leaving this page.
+          API.settings.SetOption("cursor_hotkey_capture", 2)
+          ui.RedrawIn(0)
+        end
         if r.keyRow then fillKeyRow(r) end
         local labelLeft, labelTop, labelRight = rx0 + T.px(18), ry0, rx0 + cw * 0.5
         if r.addonContext then
@@ -1387,6 +1751,12 @@ ui.window("Options", function()
           if red then G.swatch(vx1 - T.px(36), midY - T.px(14), vx1, midY + T.px(14), red, green, blue) end
           return
         end
+        if r.swatch then -- keep the hex value readable even when the chosen colour matches the background
+          local rgb = r.swatch
+          G.swatch(vx1 - T.px(36), midY - T.px(14), vx1, midY + T.px(14),
+            (rgb >> 16 & 0xff) / 255, (rgb >> 8 & 0xff) / 255, (rgb & 0xff) / 255)
+          vx1 = vx1 - T.px(50)
+        end
         local geo = rowGeometry[i] or {}
         rowGeometry[i] = geo
         geo.chipX0, geo.chipX1, geo.leftX, geo.rightX = nil, nil, nil, nil
@@ -1406,6 +1776,11 @@ ui.window("Options", function()
         if r[3] then
           geo.leftX = vx1 - tw - T.px(16)
           T.triangle("left", geo.leftX, midY, T.px(7), focused and C.accent or C.dim, 1)
+          if r.option == "group_indicator_size" then
+            local last = math.min(rx1 - T.px(164), geo.leftX - T.px(36))
+            local first = math.max(labelRight, last - T.px(320))
+            if last - first >= T.px(60) then indicatorScaleSlider(r, first, last, midY) end
+          end
         end
         if focused and r[3] then
           if pad.menuPressed("left") then r[3](-1) end
@@ -1424,6 +1799,7 @@ ui.window("Options", function()
         -- a click on it.
         local mx, my = ui.GetMousePos()
         local byMouse = ui.IsMouseReleased(ui.Mouse.Left) and V.overRow(rowGeometry[i], mx, my)
+        if byMouse and r.scaleRelease then return end -- a drag must not also advance the row
         local target = byMouse and V.clickTarget(rowGeometry[i], mx, T.px(ARROW_HIT)) or nil
         V.perform(r, V.activation(r, byMouse and "mouse" or "pad", target), API.settings.PlaySoundTest)
       end, function(i)
@@ -1431,16 +1807,19 @@ ui.window("Options", function()
         return r.key or (r.option and "setting:" .. r.option)
       end)
       if focusedRow then lists[page].last = focusedRow end
-      -- X on a command of the Controls page: the keyboard's next key becomes its alternate key
+      -- X on a command: the keyboard's next key becomes its alternate key
       if focusedRow and rows[focusedRow].keyRow and W.pressed("x") then
-        API.windows.ListClick(OW, KEYS_LIST, rows[focusedRow].keyRow, "left", 2)
+        API.windows.ListClick(OW, rows[focusedRow].keyList, rows[focusedRow].keyRow, "left", 2)
       end
     end
   end
-  local closed = W.finish()
+  local closed = W.back(W.finish(), speech, speech.keyboard)
+  if speech.wasModal then lists[page].want = lists[page].last end
   if picking and (back or closed) then
     picking = nil
     lists[page].want = lists[page].last -- back on the button's row
+  elseif closed and PAGES[page][1] == "Interface" and (API.settings.Option("cursor_hotkey_capture") or 0) > 0 then
+    API.settings.SetOption("cursor_hotkey_capture", 0)
   elseif closed then
     -- a key still waited for is not taken from the game once the window is gone (column 0: no capture)
     if PAGES[page][1] == "Controls" and (API.windows.ListInfo(OW, KEYS_LIST) or 0) > 0 then

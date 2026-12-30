@@ -87,10 +87,16 @@ TEST_CASE("temporal: the Options window's upscaler choices, Off first") {
     CHECK(upscaler_choice("taa") == 2);
     CHECK(upscaler_choice("fsr3") == 3);
     CHECK(upscaler_choice("") == 1); // unset: the FSR 1 default
+    CHECK(upscaler_choice("fast") == kFastUpscaleChoice);
+    CHECK(upscaler_choice("fast", {"dlss"}) == kFastUpscaleChoice);
+    CHECK(kFastUpscaleChoice == -1);
     CHECK(upscaler_choice_name(0) == "off");
     CHECK(upscaler_choice_name(1) == "fsr1");
     CHECK(upscaler_choice_name(2) == "taa");
     CHECK(upscaler_choice_name(3) == "fsr3");
+    CHECK(upscaler_choice_name(kFastUpscaleChoice) == "fast");
+    CHECK(upscaler_choice_name(kFastUpscaleChoice, {"dlss"}) == "fast");
+    CHECK(upscaler_choice_name(-2) == "fsr1");
     CHECK(upscaler_choice_name(9) == "fsr1");
     for (int c = 0; c < 4; ++c) CHECK(upscaler_choice(upscaler_choice_name(c)) == c);
 }

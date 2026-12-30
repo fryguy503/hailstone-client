@@ -9,7 +9,7 @@
 namespace hailstone::render {
 
 bool upscaler_provider_name_ok(std::string_view name) {
-    return addon_name_ok(name) && name != "fsr1" && name != "taa" && name != "fsr3" && name != "off";
+    return addon_name_ok(name) && name != "fsr1" && name != "taa" && name != "fsr3" && name != "off" && name != "fast";
 }
 
 std::filesystem::path upscaler_provider_library(const std::filesystem::path& upscalers_dir, std::string_view name) {

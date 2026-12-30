@@ -18,7 +18,8 @@
 -- And it sends the server's settings for the client: after every zone-in Hailstone sends OP_HailstoneSettingsRequest (raw
 -- 0x1432): {u32 magic 'NMSP'; u16 version 1}, and this answers OP_HailstoneSettings (0x1433): {u32 magic; u16 version 1;
 -- u32 flags; optional u16 account status}. Bit 1 advertises Server Management. Bit 2 means the account status
--- is present. Older clients ignore the appended field. Replies on the old opcodes keep their original size.
+-- is present. Bits 3 and 4 advertise group vitals and the same-zone ping relay respectively. Older clients
+-- ignore the appended field. Replies on the old opcodes keep their original size.
 --
 -- And it sends the server's client files: what the server owner puts in client_files/ (beside eqemu_config.json:
 -- hailstone.cfg, spells_us.txt, eqstr_us.txt ..., and the folders assets/, plugins/ and scripts/). At its first
@@ -64,6 +65,7 @@ local settings = {
 	client_files           = 1,  -- send client_files/ to Hailstone clients (0: they get an empty list)
 	group_declines         = 1,  -- tell the inviter when a RoF2 client declines a group invitation
 	group_vitals           = 0,  -- 1 sends exact same-zone group and pet values to requesting Hailstone clients
+	pings                  = 1,  -- relay same-zone group and raid pings between subscribed Hailstone clients
 	files_rescan           = 300, -- seconds the client_files/ list is kept before a client's request looks again (min 30)
 	files_chunks_per_second = 768, -- file pieces (32 KB) one client is sent a second, more wait; 0: no limit
 	files_chunks_per_second_zone = 1024, -- the same for all of the zone's clients together; 0: no limit
@@ -2427,10 +2429,116 @@ local function on_group_vitals_request(client, packet)
 	client:QueuePacket(reply)
 end
 
+-- Pings use one raw opcode in both directions. A zone-in creates a fresh client entity, so a subscription
+-- lasts only for that visit. Only the server supplies the sender's name and chooses the recipients.
+local pings = (function()
+	local OP, MAGIC, VERSION = 0x1447, 0x47505348, 1 -- HSPG
+	local SUBSCRIBE, UNSUBSCRIBE, SEND, RELAY = 1, 2, 3, 4
+	local SUBSCRIBED = "hailstone_pings"
+	local sends = limiter(8)
+
+	-- Keep up to three timestamps per character so a burst cannot straddle two fixed windows.
+	local function allow_send(id)
+		local r, now = window(sends, id), os.time()
+		while r[1] and now - r[1] >= sends.seconds do table.remove(r, 1) end
+		if #r >= 3 then return false end
+		r[#r + 1] = now
+		r.start = now -- the window helper can reclaim this entry once the newest timestamp expires
+		return true
+	end
+
+	-- Match the client's Beacon v1 decoder, including its check before rounding coordinates to float.
+	local function uint(digits)
+		if #digits > 10 or (#digits > 1 and digits:sub(1, 1) == "0") then return nil end
+		local n = tonumber(digits)
+		if n <= 4294967295 then return n end
+	end
+
+	local function coordinate(value)
+		local whole, fraction = value:match("^%-?([0-9]+)%.([0-9][0-9])$")
+		local n = whole and uint(whole)
+		return n and (n < 1048576 or (n == 1048576 and fraction == "00"))
+	end
+
+	local function checked_scope(payload, self_id)
+		local scope, zone, instance, sender, actor, tag, kind, y, x, z =
+			payload:match("^1 ([01]) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-6]) ([^ ]+) ([^ ]+) ([^ ]+)$")
+		if not scope or uint(sender) ~= self_id or self_id == 0 or zone == "0" or uint(zone) ~= eq.get_zone_id()
+			or uint(instance) ~= eq.get_zone_instance_id() or not uint(actor) or not uint(tag)
+			or not coordinate(y) or not coordinate(x) or not coordinate(z) then return nil end
+		-- Camp and clear are ground-only. An NPC tag needs a target and cannot accompany low mana.
+		if (kind == "5" or kind == "6") and actor ~= "0" then return nil end
+		if tag ~= "0" and (actor == "0" or kind == "3") then return nil end
+		return scope
+	end
+
+	local function on_request(client, packet)
+		local id, size = client:CharacterID(), packet:GetSize()
+		local header = size >= 8 and packet:ReadInt32(0) == MAGIC and packet:ReadInt16(4) == VERSION
+		local action = header and packet:ReadInt16(6)
+		if size == 8 and (action == SUBSCRIBE or action == UNSUBSCRIBE) then
+			-- Leaving a group or disabling pings must always take effect, even after rapid changes.
+			-- Controls touch one entity variable, never walk a roster or send a reply.
+			local active = action == SUBSCRIBE and setting("enabled") ~= 0 and setting("pings") == 1
+			if (client:GetEntityVariable(SUBSCRIBED) == "1") ~= active then
+				client:SetEntityVariable(SUBSCRIBED, active and "1" or "0")
+			end
+			return
+		end
+
+		-- Count malformed requests too, before reading any text or walking a roster.
+		local length = size - 8 - 1 -- header and final NUL
+		if not allow_send(id) or action ~= SEND or length < 1 or length > 180 or packet:ReadInt8(size - 1) ~= 0
+			or setting("enabled") == 0 or setting("pings") ~= 1
+			or client:GetEntityVariable(SUBSCRIBED) ~= "1" then return end
+		local payload = packet:ReadFixedLengthString(8, length)
+		if #payload ~= length then return end
+		local self_id = client:GetID()
+		local scope = checked_scope(payload, self_id)
+		if not scope then return end
+		local name = client:GetCleanName()
+		if #name > 63 or not name:match("^[a-zA-Z]+$") then return end
+
+		-- Group and raid member handles are valid only for members here in this zone instance.
+		local reply, seen = nil, { [self_id] = true }
+		local function deliver(member)
+			if not member or not member.valid or not member:IsClient() then return end
+			local recipient = member:GetID()
+			if recipient == 0 or seen[recipient] or member:GetEntityVariable(SUBSCRIBED) ~= "1" then return end
+			seen[recipient] = true
+			if not reply then
+				reply = Packet(OP, 8 + #name + 1 + #payload + 1, true)
+				reply:WriteInt32(0, MAGIC)
+				reply:WriteInt16(4, VERSION)
+				reply:WriteInt16(6, RELAY)
+				reply:WriteString(8, name)
+				reply:WriteString(9 + #name, payload)
+			end
+			member:CastToClient():QueuePacket(reply)
+		end
+
+		local raid = client:GetRaid()
+		if raid and raid.valid then
+			local subgroup = raid:GetGroup(client)
+			if scope == "0" and (not raid.GetGroupNumber or subgroup < 0 or subgroup >= 12) then return end
+			for i = 0, 71 do
+				if scope == "1" or raid:GetGroupNumber(i) == subgroup then deliver(raid:GetMember(i)) end
+			end
+		elseif scope == "0" then
+			local group = client:GetGroup()
+			if group and group.valid then
+				for i = 0, 5 do deliver(group:GetMember(i)) end
+			end
+		end
+	end
+	return { request = OP, on_request = on_request }
+end)()
+
 -- The server's settings for the client. Bit 0, the retired player count setting, stays clear.
 -- Bit 1 advertises Server Management to an eligible account. The encounter still authorizes each request.
 -- Bit 2 carries the recipient's account status for command rules. Older replies do not carry the field.
 -- Bit 3 advertises exact group and pet vitals.
+-- Bit 4 advertises the same-zone ping relay.
 local function send_settings(client)
 	if setting("enabled") == 0 then
 		return
@@ -2441,6 +2549,7 @@ local function send_settings(client)
 	local include_rank = opcode == OP_SETTINGS and rank ~= nil
 	if include_rank then flags = flags + 4 end
 	if opcode == OP_SETTINGS and setting("group_vitals") == 1 then flags = flags + 8 end
+	if opcode == OP_SETTINGS and setting("pings") == 1 then flags = flags + 16 end
 	local p = Packet(opcode, include_rank and 12 or 10, true)
 	p:WriteInt32(0, MAGIC)
 	p:WriteInt16(4, 1)
@@ -2486,6 +2595,10 @@ local function on_unhandled_opcode(e)
 	end
 	if op == OP_GROUP_VITALS_REQUEST then
 		if not e.connecting then on_group_vitals_request(e.self, packet) end
+		return
+	end
+	if op == pings.request then
+		if not e.connecting then pings.on_request(e.self, packet) end
 		return
 	end
 	if op == management.request then

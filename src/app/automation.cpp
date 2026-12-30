@@ -197,6 +197,9 @@ struct Automation::Impl {
         net::GameConnection* c = conn();
         std::uint32_t serial = c ? c->server_rules_serial() : 0;
         bool has = c && c->server_rules();
+        // Keep the vanilla map lock in sync even when the rules serial did not change (e.g. after detaching from a
+        // shown box whose frame(true) set it).
+        map_filters.set_vanilla_locked(has && c->server_rules()->map_vanilla);
         // The session left the server (disconnected, or another server's rules): the names its plugins and scripts
         // gave the classes go with it, whatever still runs (game/eq_names.h). Character select keeps them.
         if (!has || c->server_rules()->dir != class_names_dir) {
@@ -573,6 +576,12 @@ std::size_t Automation::retry_required_addons() {
     return plugins + impl_->scripts->retry_required_addons();
 }
 
+void Automation::set_beacon_command(std::function<void(std::string_view)> command) {
+    impl_->plugins->set_beacon_command(std::move(command));
+}
+
+bool Automation::legacy_beacon_active() const { return impl_->plugins && impl_->plugins->legacy_beacon_active(); }
+
 bool Automation::required_addons_ready(std::string* problem) const {
     if (problem) problem->clear();
     if (!impl_->plugins->required_addons_ready(problem)) return false;
@@ -639,16 +648,27 @@ bool Automation::login_plugins_ready() {
     return !m.plugins->consent();
 }
 
-void Automation::frame() {
+void Automation::frame(bool display_only) {
     Impl& m = *impl_;
-    m.sync_policy();
-    m.refresh_consent();
     const auto now = std::chrono::steady_clock::now();
     net::GameConnection* connection = m.conn();
+    const auto* rules = connection && connection->server_rules() ? &*connection->server_rules() : nullptr;
+    if (display_only) {
+        // Attached to a headless box: keep the display's map filters and vanilla lock in sync with the box's rules
+        // without loading or pulsing plugins and scripts (those run in the box).
+        m.map_filters.set_vanilla_locked(rules && rules->map_vanilla);
+        m.map_filters.set_suspended(connection && !connection->server_command_allowed("/mapfilter"));
+        m.map_filters.set_held(mq::MapFilter::Npc, rules && !rules->qol.map_npcs);
+        m.map_filters.set_held(mq::MapFilter::TargetLine, rules && !rules->qol.map_target_line);
+        if (connection) mq::update_map_filter_target_path(m.map_filters, *connection, m.map_filter_target_path, now);
+        return;
+    }
+    m.sync_policy();
+    m.plugins->sync_beacon();
+    m.refresh_consent();
     // Checked every frame: a GM status rule can change the answer without a new hailstone.cfg.
     m.map_filters.set_suspended(connection && !connection->server_command_allowed("/mapfilter"));
     // The server's [qol] map_npcs and map_target_line (docs/dev-ui.md "QoL tab").
-    const auto* rules = connection && connection->server_rules() ? &*connection->server_rules() : nullptr;
     m.map_filters.set_held(mq::MapFilter::Npc, rules && !rules->qol.map_npcs);
     m.map_filters.set_held(mq::MapFilter::TargetLine, rules && !rules->qol.map_target_line);
     if (connection) mq::update_map_filter_target_path(m.map_filters, *connection, m.map_filter_target_path, now);

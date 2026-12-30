@@ -21,6 +21,7 @@
 #include <lua.hpp>
 
 #include "app/lua_ui_windows.h"
+#include "app/recent_teammates_ui.h"
 #include "app/ui_input.h"
 #include "core/ascii_case.h"
 #include "core/file_writer.h"
@@ -73,8 +74,16 @@ class FriendsWindow : public StockWindow {
 public:
     FriendsWindow() : StockWindow("FriendsWindow", false) {}
 
+    void set_shown(UiHost& host, bool show) override {
+        StockWindow::set_shown(host, show);
+        if (!show) {
+            recent_.cancel();
+            if (page_ == 2) page_ = 0;
+        }
+    }
     const ListData* list(UiHost& host, std::string_view id) override {
         if (!host.conn) return nullptr;
+        if (id.starts_with("Recent")) return recent_.list(host, id);
         const auto& s = host.conn->social();
         if (id == "FriendsList") {
             friends_ = make_list({{"", 144}});
@@ -90,17 +99,25 @@ public:
         }
         return nullptr;
     }
-    bool list_click(UiHost&, std::string_view id, int row, bool, int) override {
+    RowIdentity list_identity(UiHost& host, const ListData& list, std::size_t) const override {
+        if (!host.conn || &list == &friends_ || &list == &ignored_) return {};
+        const auto& history = host.conn->recent_teammates();
+        return {history.character_id(), history.revision()};
+    }
+    bool list_click(UiHost& host, std::string_view id, int row, bool right, int column) override {
+        if (id.starts_with("Recent")) return !right && recent_.activate(host, id, row, column);
         if (id == "FriendsList") sel_friend_ = row;
         else if (id == "IgnoreList") sel_ignore_ = row;
         else return false;
         return true;
     }
-    void child(UiHost&, std::string_view id, Child& out) override {
-        if (id == "NameInput") out.text = name_;
+    void child(UiHost& host, std::string_view id, Child& out) override {
+        if (id.starts_with("Recent")) out.text = recent_.text(host, id);
+        else if (id == "NameInput") out.text = name_;
         else if (id == "IgnoreNameInput") out.text = ignore_name_;
     }
-    bool set_text(UiHost&, std::string_view id, const std::string& text) override {
+    bool set_text(UiHost& host, std::string_view id, const std::string& text) override {
+        if (id == "RecentNote") return recent_.set_note(host, text);
         if (id == "NameInput") name_ = text;
         else if (id == "IgnoreNameInput") ignore_name_ = text;
         else return false;
@@ -108,6 +125,7 @@ public:
     }
     bool click(UiHost& host, std::string_view id, std::string_view button, bool) override {
         if (!host.conn || button != "left") return false;
+        if (id.starts_with("Recent")) return recent_.click(host, id);
         auto& c = *host.conn;
         auto selected = [](const ListData& d, int sel) {
             return sel >= 0 && sel < static_cast<int>(d.rows.size()) ? d.rows[static_cast<std::size_t>(sel)].texts[0] : std::string();
@@ -126,11 +144,14 @@ public:
     }
     std::optional<int> tab_page(UiHost&, std::string_view id) override { return id == "Subwindows" ? std::optional<int>(page_) : std::nullopt; }
     void set_tab_page(UiHost&, std::string_view id, int page) override {
-        if (id == "Subwindows") page_ = page;
+        if (id != "Subwindows") return;
+        if (page != page_) recent_.cancel();
+        page_ = page;
     }
 
 private:
     ListData friends_, ignored_;
+    RecentTeammatesUi recent_;
     int sel_friend_ = -1, sel_ignore_ = -1, page_ = 0;
     std::string name_, ignore_name_;
 };

@@ -58,7 +58,7 @@ function P.visible()
   return GPSTATE.petOpen == true, name
 end
 
-function P.status(x0, leftW, name)
+function P.status(x0, leftW, name, layout)
   local wx, wy = ui.GetWindowPos()
   local frac = API.character.Gauge(16)
   local mode = vitals.petMode()
@@ -82,9 +82,18 @@ function P.status(x0, leftW, name)
   local hasTarget = name and traw ~= -1 and traw ~= -2 and tname and tname ~= ""
   T.draw(x0 + T.px(18), ty + T.px(32), hasTarget and T.fit(tname, leftW * 0.45) or "No Target", hasTarget and C.text or C.faint)
   T.unfont()
-  if hasTarget and tfrac then T.bar(x0 + leftW * 0.5, ty + T.px(40), x0 + leftW - T.px(18), ty + T.px(58), tfrac, C.hp) end
+  if hasTarget and tfrac then
+    T.bar(x0 + leftW * 0.5, ty + T.px(40), x0 + leftW - T.px(18), ty + T.px(58), tfrac, C.hp)
+    if layout then
+      T.font(18)
+      T.textIn(x0, ty + T.px(8), x0 + leftW - T.px(18), ty + T.px(26),
+        math.floor(tfrac * 100 + 0.5) .. "%", C.text, 1)
+      T.unfont()
+    end
+  end
   -- the other pets (Pet2HPGauge / Pet3HPGauge: shown only while the server has such a pet)
   local oy = ty + T.px(80)
+  if layout and layout ~= "Pack" then return oy end
   for i, id in ipairs({ "Pet2HPGauge", "Pet3HPGauge" }) do
     if API.windows.ChildShown(PW, id) == true then
       local ofrac, oname = API.windows.ChildGauge(PW, id)
@@ -104,7 +113,7 @@ function P.status(x0, leftW, name)
   return oy
 end
 
-function P.commands(x0, y, leftW, name, settled, cols)
+function P.commands(x0, y, leftW, name, settled, cols, askLeave)
   local wx, wy = ui.GetWindowPos()
   ui.SetCursorPos(x0 - wx, y - wy)
   T.heading("Commands", leftW)
@@ -119,7 +128,9 @@ function P.commands(x0, y, leftW, name, settled, cols)
     if label ~= "" and API.windows.ChildShown(PW, id) ~= false then
       if n % cols ~= 0 then ui.SameLine(0, gap) end
       n = n + 1
-      local enabled, checked = API.windows.ChildState(PW, id)
+      -- In the dashboard's editor, A keeps the current pet's ability checks. X and Y need the numbered slot.
+      local command = askLeave and ("PetCommand_" .. label) or id
+      local enabled, checked = API.windows.ChildState(PW, command)
       local none = label == "none"
       local text = none and "(none)" or (label:sub(1, 1):upper() .. label:sub(2))
       local c2, focused, cx0, cy0, cx1, cy1 = T.button("##" .. id, text, bw, T.px(76),
@@ -130,7 +141,10 @@ function P.commands(x0, y, leftW, name, settled, cols)
         T.textIn(cx0, cy0 + T.px(4), cx1 - T.px(10), cy0 + T.px(24), "ON", C.onAccent, 1)
         T.unfont()
       end
-      if c2 and settled then API.windows.ClickChild(PW, id, "left") end
+      if c2 and settled then
+        if askLeave and label == "leave" then askLeave()
+        else API.windows.ClickChild(PW, command, "left") end
+      end
       -- X: the hot button the stock button's drag makes (it needs no pet, as the drag does not)
       if focused and enabled ~= false and W.pressed("x") then
         AS.start("Pet " .. label, function() return API.cursor.PickUp(PW, id) end, "Pet")
@@ -173,9 +187,118 @@ function P.buffs(rx0, y0, x1, y1)
   T.unfont()
 end
 
+-- The dashboard's fixed controls use the same command checks as the assignment menu.
+-- The numbered buttons stay on a separate page so a layout never changes a player's hot buttons.
+local MAIN = { { "attack", "back" }, { "follow", "guard", "sit", "stop" }, { "taunt", "hold", "focus", "more" } }
+local COMPACT = { MAIN[1], { "follow", "guard", "taunt", "hold" }, { "more" } }
+local MORE = {
+  { "sit", "stop", "focus" }, { "regroup", "ghold", "spellhold" },
+  { "qattack", "feign", "target" }, { "health", "leader", "leave" },
+}
+local names = { back = "Back off", ghold = "Greater hold", qattack = "Quick attack", feign = "Feign death",
+  leave = "Leave..." }
+local controls = {}
+for _, rows in ipairs({ MAIN, COMPACT, MORE }) do
+  for _, row in ipairs(rows) do
+    for _, key in ipairs(row) do
+      controls[key] = { id = "PetCommand_" .. key, hit = "##PetCommand_" .. key,
+        label = names[key] or key:sub(1, 1):upper() .. key:sub(2) }
+    end
+  end
+end
+local DASH_HINTS = { { "a", "Command" }, { "x", "Assign" }, { "y", "Slots" }, { "rb", "Pet buffs" }, { "b", "Back" } }
+local ASK_HINTS = { { "a", "Select" }, { "b", "Cancel" } }
+local dash, opts, face = {}, { title = "Pet" }, {}
+
+local function dismiss()
+  local _, _, id = API.windows.ChildState(PW, controls.leave.id)
+  if id and id == dash.pet then API.windows.ClickChild(PW, controls.leave.id, "left") end
+end
+
+local function askLeave()
+  local _, _, id = API.windows.ChildState(PW, controls.leave.id)
+  local name = petName()
+  if not id or not name then return end
+  dash.pet = id
+  dash.confirm = { "Dismiss " .. name .. "?", dismiss, "Dismiss", wrap = true }
+end
+
+local function commands(layout, x, y, width, settled, name)
+  local wx, wy = ui.GetWindowPos()
+  ui.SetCursorPos(x - wx, y - wy)
+  local compact = layout == "Compact"
+  local rows = dash.page == "more" and MORE or compact and COMPACT or MAIN
+  local gap = T.px(10)
+  for i = rows == MORE and not compact and 2 or 1, #rows do
+    local row = rows[i]
+    local bw = (width - (#row - 1) * gap) / #row
+    local bh = T.px(row == MAIN[1] and 76 or compact and 56 or 68)
+    for j, key in ipairs(row) do
+      if j > 1 then ui.SameLine(0, gap) end
+      local b = controls[key]
+      local enabled, checked = true, false
+      if key ~= "more" then enabled, checked = API.windows.ChildState(PW, b.id) end
+      face.disabled = not name or not enabled
+      face.primary = checked or key == "attack"
+      local clicked, focused, x0, y0, x1 = T.button(b.hit, b.label, bw, bh, face, pad)
+      if checked then
+        T.font(15)
+        T.textIn(x0, y0, x1 - T.px(8), y0 + T.px(18), "ON", C.onAccent, 1)
+        T.unfont()
+      end
+      if clicked and settled then
+        if key == "more" then dash.page = "more"
+        elseif key == "leave" then askLeave()
+        else API.windows.ClickChild(PW, b.id, "left") end
+      elseif focused and enabled and name and key ~= "more" and W.pressed("x") then
+        if not AS.start("Pet " .. key, function() return API.cursor.PickUp(PW, b.id) end, "Pet")
+            and not API.cursor.HoldingButton() then
+          dash.page, dash.notice = "slots", "Use Y to put " .. b.label .. " on a slot first."
+        end
+      end
+    end
+  end
+end
+
+local function dashboard(name, layout)
+  local slots, compact = dash.page == "slots", layout == "Compact"
+  opts.w = slots and 1100 or compact and 960 or 1240
+  opts.h = slots and 630 or compact and 610 or layout == "Pack" and 820 or 690
+  opts.hints = dash.confirm and ASK_HINTS or slots and WINDOW_HINTS or DASH_HINTS
+  opts.subtitle = dash.notice or (slots and "Button assignments" or dash.page == "more" and "More commands" or name or "No pet")
+  if W.begin("Pet", opts) then
+    local settled = AS.settled("Pet")
+    if not W.confirm(dash) then
+      local x0, y0, x1, y1 = W.area()
+      if slots then
+        P.commands(x0, y0, x1 - x0, name, settled, 4, askLeave)
+      else
+        local width = (x1 - x0) * 0.6
+        local y = dash.page == "more" and y0 or P.status(x0, width, name, layout) + T.px(18)
+        commands(layout, x0, y, width, settled, name)
+        P.buffs(x0 + width + T.px(32), y0, x1, y1)
+        if W.pressed("y") then dash.page = "slots" end
+      end
+      if W.pressed("rb") and GPSTATE.openBuffs then
+        GPSTATE.petOpen = false
+        GPSTATE.openBuffs("pet", "pet")
+      end
+    end
+  end
+  if W.back(W.finish(), dash) then
+    if dash.page then dash.page, dash.notice = nil, nil else GPSTATE.petOpen = false end
+  end
+end
+
 function P.window()
   local open, name = P.visible()
+  local layout = open and vitals.petLayout()
+  if layout ~= dash.layout or name ~= dash.name then
+    dash.page, dash.notice, dash.confirm, dash.pet = nil, nil, nil, nil
+    dash.layout, dash.name = layout, name
+  end
   if not open then return end
+  if layout ~= "Stock" then return dashboard(name, layout) end
   if W.begin("Pet", { w = 1240, h = 860, title = "Pet", subtitle = name or "You have no pet.",
         hints = GPSTATE.openBuffs and WINDOW_HINTS or P.HINTS }) then
     local settled = AS.settled("Pet") -- (no A press just after the slot picker closed)

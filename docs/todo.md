@@ -127,6 +127,9 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 - [ ] **Letting a required add-on run above `player_caps`** (asked for in PR #93).
   - Needs a load-time check that its files are the ones a signed manifest named.
   - The client keeps neither the signed manifest nor per-file signed hashes, so naming a repository grants no capabilities for now.
+- [x] An add-on can ask for `InGame.cfg` lines, with the player's yes and choice of place (docs/addons.md "InGame.cfg lines").
+  - [x] Live on Windows (MSVC, 2026-12-27): E3 installed, the login screen asked where its line goes, and adding it for every character and for one character both worked. E3 started in HSMono at world entry, from a server's own `InGame.cfg` that ran instead.
+  - [ ] Not tried live: E3 seen starting from a line added this way, a line for one server, an update that changes the line, and Remove taking it out.
 - [x] Minimum versions on required add-ons (`required = owner/repo:1.0.0-preview.4`, SemVer order, highest minimum wins, malformed = invalid policy). From fryguy503's PR #93.
 - [x] **Decided at the zone-in by its own rules.**
   - The cached copy only informs the login screen.
@@ -213,6 +216,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
 ### Social and friends
 
 - [x] **`/who friends` sends OP_FriendsWho** with RoF2's zone/all scope and saved names, and shows the server's normal who results. Native serialization checked.
+- [x] **Recent Teammates** in Friends and the Players menu (`/recent`). Browse recent groups by group, player or guild, keep private notes and invite teammates back in both UI packs.
 - [ ] **Compare `/who friends` and `/who all friends` live with RoF2.**
   - Seen live 2026-11-18: both list an online friend in another zone and nothing once it camps; no logon/logoff notice.
   - Open: anonymous and roleplaying friends, a comparison with RoF2.
@@ -229,6 +233,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Tests in `tests/hit_by_spell_vectors_test.cpp` and `tests/feign_death_spell_test.cpp`. Check moving actors and zone boundaries live (docs/unknowns.md).
 - [x] **Chat links** in both packs use separate item and achievement colors in drafts and history. Backspace and Delete remove whole links ([Chat link colors](dev-ui.md#chat-link-colors)).
 - [x] **Modern Chat Window Manager** with drag and drop, click-to-choose, routing grid, batch assignment, visibility, Undo and optional full right-click menus ([Modern chat tabs](dev-ui.md#modern-chat-tabs)).
+- [x] Optional idle fading in Modern's UI Managers, with independent hotbar settings and hover, content, combat, target and pet triggers ([Transparency and fading](dev-ui.md#transparency-and-fading)).
 - [x] **Spell Hit Modes: Normal, Abbreviated and Number Only** for direct damage, DoTs, heals and HoTs; full log lines and incoming-chat hooks kept (docs/mechanics.md "Spell hit modes"). Seen live 2026-11-18 with direct damage and heals; DoTs and HoTs not tried.
 - [x] **Personal and guild tribute.**
   - Received bonus items feed local stats/effects; they retire on deactivation, selection changes, opt-out and context changes.
@@ -749,10 +754,16 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **Zone flora for every outdoor classic zone** (flora/default.txt). No plants under the zone's own roofs, ceilings and bridges, nor on water, built surfaces or rock; grown tile by tile round the camera. Checked over the 148 outdoor classic zones with tools/florascan; not yet in a session.
 - [x] **Flora lit in the shaders:** the sun's shadow per pixel; sky, place light and lamps per vertex; bending round spawns standing in it; up to 262,144 plants a frame; climate families of donors. Not yet in a session.
 - [x] **Zone flora's grass is a lawn built in the shaders** (no game asset): a patch per 3.2-unit square, blades at three levels of detail, wind, bending, tapered edges, the donors' kinds scattered over it. Not yet in a session, nor with the classic lighting.
+- [x] **Fireflies and wisps over the grass at night** (docs/graphics.md "Fireflies and wisps"): swarms by the flora rules, drawn in the particle stream, faint lights, an amount slider.
+- [ ] **Fireflies and wisps, open.** Look at them in a session: sizes, brightness and flash times, trails under the temporal upscalers and frame generation, each renderer. The zone viewer draws none.
 - [ ] **Zone flora, open.**
   - A placed object's roof (a tent, a hut that is an object) still has grass under it.
   - Zones the default suits less well may want files of their own.
   - A dev-UI view to try rules in a zone and save them.
+  - The Default grass preset (docs/graphics.md "Grass Preset"): the frame time on a steep, grassy view (Slope Thickness
+    1,000 %, Far End Distance 647, tufts and full squares all the way out), and on a Low or Medium computer.
+  - Moss Grass Height, and the Bloodfields, the Causeway and the Wall of Slaughter by their ground maps, in a session.
+  - What skipping hidden grass costs in open ground, with Direct3D 12 and Vulkan.
   - The classic lighting and the bending in a session.
 - [x] **Upscaling, temporal groundwork and TAA/TAAU** (docs/graphics.md "Temporal upscaling", `display.upscaler = taa`).
   - Projection jitter (Halton 2,3, FSR 2's phase count), kept off picking and the name plates.
@@ -788,6 +799,12 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [x] **Flags on poles ripple in the wind** (docs/graphics.md "Wind"): the Plane of Knowledge's rooftops and other zones' flags.
   - [ ] Look at them live with Vulkan, Direct3D 12 and OpenGL: the ripple's height and pace, both sides' light, the sun's shadow.
   - [x] Flags and banners hanging from a bar (the Plane of Knowledge's 128 banners): a gentler sway from the top edge, hardly any indoors.
+  - [x] Those the files do not animate, where the cloth has a material of its own (28 objects).
+  - [ ] Look at those live: the bar and pole keep still, and no stiff sign sways.
+  - [x] EQG zones, by the same rule: about 1,960 placed in 53 zones of the binary format, and those of the other format.
+  - [x] Those built into an EQG zone's own mesh: 75 in Dranik, 48 in Sanctum Somnium.
+  - [ ] Look at EQG zones live: Dranik (a placed one sways), Sanctum Somnium, the Library (its carved boards keep still), Erillion.
+  - [ ] Those with cloth and bar in one material (Takish-Hiz, Crescent Reach, Thundercrest, the rebuilt West Freeport): still.
 - [ ] EQG `AddAlpha` HDR gain: decide whether the modern lighting's 2.5x applies to every EQG zone's additive surfaces or only where it was checked (Forgotten Halls).
 - [ ] **Indoor lighting: tune Forgotten Halls' overall readability** (docs/graphics.md "Modern lighting"). Terrain lighting and packed material channels are restored: lamp pools back, sunlit bands gone, but the room is darker overall. Then check other indoor and outdoor zones.
 - [x] Spell particles: the EDD billboard modes (flat and axis), animation-started actor emitters (look-surfaces; billboard meanings read from names, not traced).
@@ -808,6 +825,7 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] Windows: a power cut between moving the running `hailstone.exe` into `previous/` and moving the new one in leaves no program (docs/updater.md "Limits and open points"). Linux and macOS keep the old file until the new one replaces it in one rename (hard link into `previous/`); Windows cannot replace a running program's file, so an order without that moment is still to find (a launcher stub, or a staged name the next start swaps in).
 - [x] The box set's other windows (`--box-child`) have no updater and fetch no add-ons: only the first window downloads and installs (tests/updater_test.cpp).
 - [x] **Box set New account** (both packs): an account and its character added to a set without a login (`ui::box_add_account`, `hs.LoginDo("boxAccountNew")`); the character unchecked until a character select lists it. Unit and Lua bridge tests; the login screens' card and page are not driven by a test. Not tried live.
+- [x] **Box sets imported from MacroQuest's AutoLogin** (both packs; `ui/mq_import.h`, docs/layout.md "Box sets"): login.db's profile groups, accounts and passwords. Unit, Lua bridge and Gamepad pack tests on made-up files; an import of a real login.db on Windows (MSVC), and a login with an account from it.
 - [x] **Box sets started from the world** (both packs): BoxLaunchWnd lists the server's sets, ticks for this run only, characters already online greyed out, and Start adds the ticked ones to this window's launch (`hs.BoxSets`, `BoxLauncher::add`). The window that started a set writes its own status file while it plays in it. Unit, Lua bridge and UI pack tests. Open: not built or run yet; not tried live (a solo login starting a set, a box window starting the rest, the grid in game).
 - [ ] **Headless boxes with one display** (docs/research/headless-boxes.md): box processes with no window, GPU or render assets stream their packets to one display client, which keeps a read-only copy of each box's state, attaches to any of them and sends the box commands. Built: the box (`hailstone_box`, steps 1a and 1b) and the forwarding table (1c); the stream, the display's copies and attaching are not.
   - [ ] What a box window reads and the box does not set (`gap` rows of `tools/data/box_ui_host.txt`): the forced modifier keys of a
@@ -835,6 +853,10 @@ Fog, weather, sky, EQG surfaces, lighting and spell particles are a look-and-fee
 - [ ] **macOS: the startup error for a missing Vulkan** names the graphics card makers' drivers (app/startup_error.cpp); on macOS it would be the missing `libMoltenVK.dylib`.
 - [ ] Resumable downloads (HTTP range requests) instead of starting over.
 - [x] **A feed that went back:** a signed manifest older than the newest one the feed showed before (`update/feed-seen.txt`) is reported, not called up to date (tests/updater_test.cpp). A feed frozen on one manifest is not detected, by choice: no re-signing schedule (docs/updater.md "A feed that went back").
+
+### Group and raid pings
+- [x] Built-in Beacon wheel, automatic group and raid audiences, bindings, per-character options and ignore handling.
+- [x] Use OP_HailstonePing for same-zone markers and keep readable chat calls on servers without the Lua relay.
 
 ### Add-ons (docs/addons.md)
 - [x] Per-server add-on UCS controls in Modern and Gamepad. A server extension can suggest a shared default of up to 1,000 sends per rolling minute. Off, fixed limits and the player's override lock take priority.
@@ -980,6 +1002,10 @@ The lists below name only what is still missing (checked against the registered 
 
 ## 3. UI
 
+- [x] **Keybinding Diagnostics** in both packs. Remap shared shortcuts and repair broken hotbuttons from Options, Help or `/keydiagnostics`.
+
+- [ ] Verify [Vulkan Streamer Mode](graphics.md#streamer-mode-vulkan-only) in OBS across login, zoning, resize,
+  GPU recovery and closing the output. See docs/unknowns.md "Experimental rendering".
 - [ ] Chat tab switch: the switch frame's scroll (docs/unknowns.md "Chat output"). Measure it on a built client before choosing a scroll model.
 - [ ] The C++ spell windows' icons (`ui/spell_windows.cpp` `SpellIconCache`) read stock RoF2's 7 `spells01..07.tga`
   from `uifiles/default` only; the Lua packs' (`UiTextures::spell_icon`) take as many sheets as the UI's
@@ -997,20 +1023,25 @@ The lists below name only what is still missing (checked against the registered 
   - [x] A minimum text size: the UI and plate fonts, the Lua bridge's font calls and `ui.DrawText`.
   - [x] Screen Effects: the lightning flash, OP_CameraEffect's shake, the drunken field-of-view warp.
   - [x] Apply minimum text size to map labels and their on-screen measurements.
-  - [ ] Chat channel colours: they are the player's user colours (Options > Colors); a colour-blind-safe preset for
-    them, and the target ring's con colours (its own colour pickers).
+  - [x] Opt-in color presets for raid, group, tells, guild and the target ring. The player's own colors survive.
+    Ring and meter patterns, status symbols and chat channel tags can be switched separately from the colors.
   - [x] Con Labels on nameplates and extended target rows in both packs.
+  - [x] Find My Cursor at login and in game, with a dedicated Cursor tab under Accessibility in Modern, adjustable size, a high-contrast outline and a configurable locator shortcut.
   - [ ] The drunkenness first-person switch and the knockout overhead view under Screen Effects (left as the game has
     them: camera changes, not flashes).
   - [ ] Seen with a colour-blind player, and in a live session (checked with unit tests and login-screen screenshots
     of the minimum text size in both packs only).
   - [ ] The extended consider chat colours a server may send (user colours 390..396) keep the default con set until
     the chat colours load again after a Colour Vision change.
-  - [ ] Later: text-to-speech for chosen chat channels, behind a `platform/` interface.
+  - [x] Opt-in text-to-speech for chosen tells, raid instructions and chat channels, with sender and phrase
+    filters, saved presets and local voices behind `platform/chat_speech.h` (docs/dev-ui.md "Chat text-to-speech").
 
 - [x] Trace and fix the upstream gamepad all-pack smoke test's cursor-extent assertion with ImGui debug checks enabled (docs/unknowns.md "UI").
 
 - [x] **Group role controls in both packs.** Right-click member names or the player's own name (Y on a gamepad Group window row); server-confirmed role icons in the Group and Player windows; leader-only Main Tank / Main Assist / Puller changes, mercenaries restricted to tank. Not checked live.
+- [x] **Offscreen group indicators.** Optional per-character arrows for pinned members or the whole group in both packs. Choose edges, shape, size, labels, colours and distance fading. See [Offscreen group indicators](dev-ui.md#offscreen-group-indicators).
+- [x] **Assist mismatch indicator.** Both packs name the server-confirmed assist target when it differs from yours. All Modern presets keep the [Unit Frame Manager](dev-ui.md#unit-frame-manager) source and visibility settings. Checked with simulated data.
+- [ ] Check RoF2's `/assist group` and NPC assist brackets after a [group MA removal and target resend](unknowns.md#combat-abilities-and-spells).
 - [ ] Check RoF2 group targeting after a member dies, including when several of their corpses are in the zone (docs/unknowns.md "UI").
 - [x] **AA names missing from dbstr_us.txt** (a live folder's renumbered titles, gaps in a server's export). The windows show the spell's name, else "Ability <group>" (GameConnection::aa_display_name); plugins and /alternateadv keep the raw title. Seen live.
 - [x] Modern AA window: aligned headers and rows at the dialog's scale, current-frame column bounds, saved column resizing, clipped cells and Reset columns (live acceptance pending).
@@ -1040,6 +1071,7 @@ The lists below name only what is still missing (checked against the registered 
   Quick Play, keep focus and selection together, and fill in creation options when they arrive.
 - [x] **The character creation screen drawn by the modern and gamepad packs** (`hs.CharacterCreate`, `ui/<pack>/charcreate.lua`): name with a random one, gender, race, class, deity, start city, stats, the game's descriptions, Appearance. Open: played through live in both packs.
 - [x] The spell book: memorize only into an empty gem; Mem. This Page does nothing in RoF2 either.
+- [x] Native click casting on group and raid members, with per-character spell and mouse bindings in Modern and Gamepad.
 - [x] The compass's heading error below Sense Heading 200, reset by a successful Sense Heading (checked live); sense heading's raw heading and the South band match the original.
 - [x] The item display's placeable, collectible, No Destroy, No Storage and trophy lines (stock EQEmu sends none of this data).
 - [x] **Context tips** for experience, invites, consent, red-con target, world containers and more. Tip table ids fixed (two missing entries had shifted every tip from 0x38); OP_ConsentResponse / OP_DenyResponse handled. Open: the tips listed in unknowns.md.
@@ -1112,6 +1144,7 @@ The lists below name only what is still missing (checked against the registered 
 - [x] **Find: Options selects a gold ground line (default) or rainbow strands,** applied at once and saved per character in both UI packs. Live acceptance open.
 - [x] Find: Walk there (the navigator to within 10, the guide path showing; gamepad X). Not tried live.
 - [x] Find: the modern minimap marks the NPCs the map marks (the same kinds and search). Not tried live.
+- [x] Optional breadcrumb trail on the map and minimap in both UI packs. The last 30 seconds of travel fade away. Off by default.
 - [x] **MacroQuest `/mapfilter`** (`mq/map_filter.*`, `app/lua_ui_map.cpp`): the 34 useful MQ2Map options, shared settings, custom searches, spawn and ground marks, colours, markers, vectors, target overlays and TargetPath. The shared C++ map presenter applies them to the large map and minimap; no UI-pack controls were added. Unit and render tests pass; the core filters were tried live.
 - [ ] `/mapfilter vanilla` live acceptance: both packs, mouse and controller, map window and minimap, in-map controls, Find and TargetPath still working, server lock on and off, zoning and restart persistence.
 - [ ] `/mapfilter` live acceptance: a zone with players, NPCs, a pet, a corpse, a ground item and a target; colours, custom search, markers, vectors, circles, TargetPath and restart persistence.
@@ -1170,6 +1203,9 @@ The lists below name only what is still missing (checked against the registered 
 - [ ] An icon for `Hailstone.exe`, and a signed macOS app.
 - [ ] The m2 table definitions (`m2/db2/dbdef/`) in the launcher's packages.
 - [ ] `-DHAILSTONE_M2=OFF` does not link (any platform to be checked): `actor_draw.cpp` and `actor_layers.cpp` call M2 functions.
+
+## Shoulder camera (docs/mechanics.md)
+- [x] Right and left shoulder views on successive presses of Toggle camera view, with adjustable offset in both UI packs.
 
 ## Isometric camera (docs/isometric.md)
 - [x] The camera (type 7): pitch, field of view, free turn, zoom, easing; fog, far plane, region and shadow cascades measured from the player; `/camera`.
@@ -1338,6 +1374,7 @@ The lists below name only what is still missing (checked against the registered 
     forced.
 
 - [ ] **The 60 Hz game clock in a live session.** Checked live 2026-11-18: jumps, falls and fall damage the same at 30, 60, 144 and uncapped; turning; a stalled zone load. Open: /follow and camera smoothness at each rate, strafing feel.
+- [x] **Camera obstruction fading** (docs/graphics.md). Fade the player's body at close range and individual attachments in the way. Group, raid and companion fades are optional.
 - [ ] **The cameras 1..5 in a live session** (docs/mechanics.md "Cameras"). Each one's place, the wall sweep and sitting (the tether's bone 0) checked live 2026-11-18. Open: mouse look and the camera keys in each, doors, riding.
 - [x] **Knockout and drunkenness cameras.** Knockout selects overhead and restores the saved camera on recovery; drunkenness at 70 and above selects first person and widens the FOV.
   - Open: live acceptance, missile camera 8 and camera restore after zoning.

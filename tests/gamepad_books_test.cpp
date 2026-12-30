@@ -154,7 +154,7 @@ struct GamepadFixture {
 
 // The spell book as the game would answer: four spells in two categories, gem 1 holding Courage, sitting.
 constexpr const char* kBookStub = R"lua(
-shownSpell, swaps, memorized, swapSlot, sitting = nil, {}, {}, nil, true
+shownSpell, swaps, memorized, deletes, swapSlot, sitting = nil, {}, {}, {}, nil, true
 local shown, label, text = hs.WindowShown, hs.Label, hs.WindowText
 hs.WindowShown = function(win)
   if win == "SpellBookWnd" then
@@ -177,14 +177,14 @@ hs.WindowText = function(win, id)
   end
   return text(win, id)
 end
-local function spell(slot, id, name, level, cat, sub, beneficial, gem)
+local function spell(slot, id, name, level, cat, sub, beneficial, gem, deletable)
   return { slot = slot, id = id, name = name, icon = 0, level = level, mana = 10, endurance = 0, castTime = 1500,
     recastTime = 0, range = 100, beneficial = beneficial, skillName = "Alteration", categoryName = cat,
-    subcategoryName = sub, gem = gem }
+    subcategoryName = sub, gem = gem, deletable = deletable ~= false }
 end
 hs.SpellBook = function()
   return { spell(0, 200, "Courage", 1, "Statistic Buffs", "Armor Class", true, 0),
-    spell(1, 201, "Minor Healing", 1, "Heals", "Heals", true),
+    spell(1, 201, "Minor Healing", 1, "Heals", "Heals", true, nil, false),
     spell(2, 202, "Strike", 4, "Direct Damage", "Magic", false),
     spell(3, 203, "Greater Healing", 34, "Heals", "Heals", true) }
 end
@@ -199,6 +199,7 @@ hs.SpellBookSwap = function(slot)
   if swapSlot == slot then swapSlot = nil elseif swapSlot then swapSlot = nil else swapSlot = slot end
 end
 hs.SpellBookMemorize = function(slot, gem) memorized[#memorized + 1] = slot .. ":" .. gem end
+hs.SpellBookDelete = function(slot, id) deletes[#deletes + 1] = slot .. ":" .. id end
 )lua";
 
 } // namespace
@@ -269,6 +270,73 @@ TEST_CASE("UI packs (gamepad): the spell book moves a spell with X, and LT finds
     CHECK(f.run("return swaps[#swaps]") == "2");
     f.press("b");
     CHECK(f.drawn_now("Pages 1 - 2") == "yes");
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
+TEST_CASE("UI packs (gamepad): the spell book asks before RS deletes a spell, on the pages and in Find") {
+    GamepadFixture f("ui_gamepad_book_delete_test");
+    f.run(kBookStub);
+    f.run(R"lua(
+bookHidden = false
+local shown = hs.WindowShown
+hs.WindowShown = function(win, ...)
+  if win == 'SpellBookWnd' and bookHidden then shown(win) return false end
+  return shown(win, ...)
+end
+)lua");
+    f.s->frames(245);
+    REQUIRE(f.drawn_now("Spell Book") == "yes");
+
+    // RS on a page spell asks first; Cancel has the focus, so A sends nothing
+    f.focus("##s");
+    CHECK(f.drawn_now("Delete (press)") == "yes");
+    f.press("rs");
+    CHECK(f.drawn_now("Delete Courage from your spell book?") == "yes");
+    CHECK(f.drawn_now("It stays in gem 1") == "yes");
+    CHECK(f.run("return tostring(#deletes)") == "0");
+    f.press_a();
+    CHECK(f.run("return tostring(#deletes)") == "0");
+    CHECK(f.drawn_now("Delete Courage from your spell book?") == "no");
+
+    // a question left open when the book is hidden is dropped when it shows again
+    f.focus("##s");
+    f.press("rs");
+    CHECK(f.drawn_now("Delete Courage from your spell book?") == "yes");
+    f.run("bookHidden = true");
+    f.s->frames(3);
+    f.run("bookHidden = false");
+    f.s->frames(20); // (the reopened window's pad settling time passes)
+    CHECK(f.drawn_now("Delete Courage from your spell book?") == "no");
+    CHECK(f.run("return tostring(#deletes)") == "0");
+
+    // yes sends the spell's book slot and id; B on the next question cancels it and leaves the book open
+    f.focus("##s");
+    f.press("rs");
+    f.click("##confirmyes");
+    CHECK(f.run("return table.concat(deletes, ',')") == "0:200");
+    f.focus("##s");
+    f.press("rs");
+    f.press("b");
+    CHECK(f.run("return table.concat(deletes, ',')") == "0:200");
+    CHECK(f.drawn_now("Delete Courage from your spell book?") == "no");
+    CHECK(f.drawn_now("Spell Book") == "yes");
+    // a gem has no slot to delete from, so its hints leave Delete out
+    f.focus("##g");
+    CHECK(f.drawn_now("Delete (press)") == "no");
+
+    // Find: RS on the focused row deletes that spell's slot and id; a spell that cannot be deleted asks nothing
+    f.press("lt");
+    REQUIRE(f.drawn_now("Find Spells") == "yes");
+    f.focus("##row", 4); // Greater Healing, slot 3 (id 203)
+    CHECK(f.drawn_now("Delete (press)") == "yes");
+    f.press("rs");
+    CHECK(f.drawn_now("Delete Greater Healing from your spell book?") == "yes");
+    f.click("##confirmyes");
+    CHECK(f.run("return table.concat(deletes, ',')") == "0:200,3:203");
+    f.focus("##row", 2); // Minor Healing (201) cannot be deleted
+    f.press("rs");
+    CHECK(f.drawn_now("Delete Minor Healing from your spell book?") == "no");
+    CHECK(f.run("return table.concat(deletes, ',')") == "0:200,3:203");
     CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
 }
 

@@ -1599,3 +1599,15 @@ TEST_CASE("server files: a record without modification times vouches for its fil
     CHECK(record.starts_with("# hailstone server files 3"));
     CHECK(record.find(" 13 0 ") == std::string::npos); // the time recorded
 }
+
+TEST_CASE("server files: native zones, maps, ambient data and GLB models arrive intact in the overlay") {
+    TempDir dir("native");
+    FakeServer server;
+    for (const auto* path : {"sample.hszone", "maps/sample.hsmap", "sample.hsaudio", "wind.wav", "model.glb"})
+        server.files[path] = std::string("a\0b\r\n", 5) + path;
+    bool changed = false;
+    REQUIRE(run(dir.path, server, &changed) == ServerFileSync::State::Done);
+    CHECK(changed);
+    for (const auto& [path, contents] : server.files)
+        CHECK(read(dir.path / "assets" / path) == contents);
+}

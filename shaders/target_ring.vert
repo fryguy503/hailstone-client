@@ -15,7 +15,7 @@ layout(push_constant) uniform Push {
 
 layout(location = 0) in vec4 i_feet;  // xyz the feet, w the radius
 layout(location = 1) in vec4 i_color; // display colour, alpha
-layout(location = 2) in vec4 i_shape; // x the half width, y the spin, z the facing, w the height range
+layout(location = 2) in vec4 i_shape; // x the half width, y spin + 8 * pattern, z the facing, w the height range
 layout(location = 3) in vec4 i_cues;  // x the pulse, y the sweep, z the x-ray, w the glow
 
 layout(location = 0) out vec3 v_world;

@@ -225,6 +225,13 @@ TEST_CASE("Layout: the window title names the server") {
     CHECK(client_window_title("NMS Test", "Nmscanimc [Clr]") == "NMS Test - Nmscanimc [Clr]");
 }
 
+TEST_CASE("Layout: the game window never takes the stream output title") {
+    CHECK(client_window_title(kStreamWindowTitle) == "Hailstone Stream Output (game)");
+    CHECK(client_window_title("hailstone stream output") == "hailstone stream output (game)");
+    CHECK(client_window_title(std::string(kStreamWindowTitle) + '\0' + "extra") == "Hailstone Stream Output (game)");
+    CHECK(client_window_title(kStreamWindowTitle, "Bob") == "Hailstone Stream Output - Bob");
+}
+
 TEST_CASE("Layout: absent or malformed add-on UCS limits keep the stock allowance") {
     test::ScratchDir tmp("addon_ucs_limit");
     auto server = ServerProfile{};

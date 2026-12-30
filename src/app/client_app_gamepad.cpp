@@ -45,11 +45,11 @@ void ClientApp::update_gamepad(float dt) {
     // Menu mode lasts while a window that asked for the pad is open (the last gamepad window closing ends it). A mouse
     // click elsewhere takes ImGui's focus away from it but not the pad: its next button gives it the focus back.
     if (active && gp.mode() == PadMode::Menu) {
-        const bool open = ui_.pad_window_open();
+        const bool open = camp_prompt_.open() || ui_.pad_window_open();
         pad_menu_idle_ = open || ui_.window_focus_pending() ? 0 : pad_menu_idle_ + 1;
         if (pad_menu_idle_ > 2) gp.set_mode(PadMode::Game);
         // A client-owned confirmation above the pack (Empty Trash) needs the next pad press itself.
-        else if (open && !ui_host_.client_confirm && !ui_.pad_window_focused() &&
+        else if (open && !ui_host_.client_confirm && !camp_prompt_.open() && !ui_.pad_window_focused() &&
                  std::any_of(pad.pressed.begin(), pad.pressed.end(), [](bool b) { return b; }))
             ui_.refocus_pad_window();
     } else {
@@ -63,7 +63,10 @@ void ClientApp::update_gamepad(float dt) {
     if (in_world && conn_->interface_locked() && gp.mode() != PadMode::Game &&
         !(gp.mode() == PadMode::Menu && pad_chat_window(ui_.pad_focus_window())))
         gp.set_mode(PadMode::Game);
-    if (in_world && active && !conn_->interface_locked() && conn_->placement().active() &&
+    if (in_world && active && !conn_->interface_locked() && camp_prompt_.open()) {
+        // A hotkey can open the question without a menu. The pack must also leave B to the question.
+        gp.set_mode(PadMode::Menu);
+    } else if (in_world && active && !conn_->interface_locked() && conn_->placement().active() &&
         !pad.is_down(PadButton::A) &&
         (gp.mode() == PadMode::Menu || (gp.mode() == PadMode::Game && pad.was_released(PadButton::A)))) {
         // Release the A that chose Place before it becomes the placement cursor's click.
@@ -75,7 +78,8 @@ void ClientApp::update_gamepad(float dt) {
     if (!active || mode != PadMode::Game || !in_world) release_pad_game_input();
     window_.set_pad_pointer(active && mode == PadMode::Cursor);
     // Outside the world (login, servers, characters) there is nothing to play: the pad drives the windows.
-    ui_.set_pad_navigation(active && (mode == PadMode::Menu || (mode == PadMode::Game && !in_world)));
+    ui_.set_pad_navigation(active && !window_.input_blocked() &&
+                           (mode == PadMode::Menu || (mode == PadMode::Game && !in_world)));
     if (!active) return;
     if (mode == PadMode::Cursor) {
         pad_cursor(pad, dt);
@@ -112,7 +116,8 @@ void ClientApp::release_pad_game_input() {
     std::vector<game::PadEvent> events;
     gamepad_->bindings().release_all(events);
     for (const auto& e : events)
-        if (e.action.kind == game::PadAction::Kind::Command) pad_events_.push_back({e.action.command, false});
+        if (e.action.kind == game::PadAction::Kind::Command)
+            pad_events_.push_back(game::KeyMap::Event::cancel(e.action.command));
     const game::StickMove none;
     pad_iso_stick_ = glm::vec2(0.0f);
     if (pad_stick_.forward) pad_events_.push_back({static_cast<int>(game::KeyCommand::FORWARD), false});
@@ -152,7 +157,7 @@ void ClientApp::pad_action(const game::PadEvent& e) {
     case K::Cursor: gamepad_->set_mode(PadMode::Cursor); break;
     case K::CameraToggle:
         // First person, or the camera behind the player at its last distance (the mouse wheel's camera_distance_).
-        set_view(camera_type_ != game::kCameraWheelFollow);
+        set_view(!game::is_wheel_camera(camera_type_));
         break;
     case K::CameraIso:
         // The isometric camera, or back to the camera behind the player.
@@ -255,7 +260,7 @@ void ClientApp::pad_camera(const platform::GamepadState& pad, float dt) {
     const float rx = pad.axis(PadAxis::RX), ry = pad.axis(PadAxis::RY);
     // The interface locked (/safelock): no mouse look (__ProcessMouseEvents) and no controls (ProcessControls).
     if ((rx == 0.0f && ry == 0.0f) || conn_->player_down() || conn_->interface_locked()) return;
-    const bool camera6 = camera_type_ == game::kCameraWheelFollow;
+    const bool camera6 = game::is_wheel_camera(camera_type_);
     if (iso()) {
         // The isometric camera: sideways turns the camera about the player, up and down zoom.
         const game::GamepadSettings& s = gamepad_->settings();

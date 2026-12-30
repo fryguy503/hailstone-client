@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <set>
 #include <string>
 
@@ -17,7 +18,10 @@
 #include "core/config.h"
 #include "game/accessibility.h"
 #include "game/combat.h"
+#include "game/keymap.h"
+#include "manual_clock.h"
 #include "scratch_dir.h"
+#include "ui/cursor_locator.h"
 #include "ui/imgui_layer.h"
 #include "ui/lua/lua_host.h"
 #include "ui/text_floor.h"
@@ -139,7 +143,7 @@ TEST_CASE("Accessibility: the options load, store, clamp, and default to the old
     CHECK(game::set_accessibility_option(a, "colour_vision", 2));
     CHECK(game::accessibility_option(a, "colour_vision") == 2);
     CHECK(game::set_accessibility_option(a, "colour_vision", 9));
-    CHECK(game::accessibility_option(a, "colour_vision") == 3);
+    CHECK(game::accessibility_option(a, "colour_vision") == 4);
     CHECK(game::set_accessibility_option(a, "min_text_size", 0));
     CHECK(game::accessibility_option(a, "min_text_size") == 0);
     CHECK(game::set_accessibility_option(a, "min_text_size", 40));
@@ -153,7 +157,7 @@ TEST_CASE("Accessibility: the options load, store, clamp, and default to the old
 
     Config out;
     game::store_accessibility(a, out);
-    CHECK(out.get_string("accessibility.colour_vision") == "tritanopia");
+    CHECK(out.get_string("accessibility.colour_vision") == "high_contrast");
     const game::Accessibility back = game::load_accessibility(out);
     CHECK(back.colour_vision == a.colour_vision);
     CHECK(back.min_text_size == a.min_text_size);
@@ -163,6 +167,171 @@ TEST_CASE("Accessibility: the options load, store, clamp, and default to the old
     // The player's, so every character shares them (docs/layout.md "Shared keys").
     CHECK(Config::is_shared_key("accessibility.colour_vision"));
     CHECK(Config::is_shared_key("accessibility.min_text_size"));
+}
+
+TEST_CASE("Find my cursor: an old profile stays off, sizes are bounded, and disabling keeps the choices") {
+    Config config;
+    config.set_int("accessibility.screen_effects", 50);
+    auto a = game::load_accessibility(config);
+    CHECK_FALSE(a.find_cursor);
+    CHECK(a.cursor_size == 150);
+    CHECK(a.cursor_outline);
+    CHECK(game::cursor_hotkey_label(a.cursor_hotkey) == "Ctrl+Shift+L");
+    config.set_int("accessibility.cursor_hotkey", -3);
+    CHECK(game::load_accessibility(config).cursor_hotkey == game::kCursorHotkeyDefault);
+    config.set_int("accessibility.cursor_size", -1);
+    a = game::load_accessibility(config);
+    CHECK(a.cursor_size == 100);
+    CHECK_FALSE(a.find_cursor);
+    REQUIRE(game::set_accessibility_option(a, "find_cursor", 1));
+    REQUIRE(game::set_accessibility_option(a, "cursor_size", 450));
+    CHECK(game::accessibility_option(a, "cursor_size") == 300);
+    REQUIRE(game::set_accessibility_option(a, "cursor_size", 225));
+    REQUIRE(game::set_accessibility_option(a, "cursor_outline", 0));
+    const int custom = game::KeyCombo{0x41, false, false, true}.to_int();
+    REQUIRE(game::set_accessibility_option(a, "cursor_hotkey", custom));
+    CHECK_FALSE(game::set_accessibility_option(a, "cursor_hotkey", 0x01));
+    for (int enabled : {1, 0}) {
+        REQUIRE(game::set_accessibility_option(a, "find_cursor", enabled));
+        game::store_accessibility(a, config);
+        const auto saved = game::load_accessibility(config);
+        CHECK(game::accessibility_option(saved, "find_cursor") == enabled);
+        CHECK(game::accessibility_option(saved, "cursor_size") == 225);
+        CHECK(game::accessibility_option(saved, "cursor_outline") == 0);
+        CHECK(game::accessibility_option(saved, "cursor_hotkey") == custom);
+        CHECK(game::cursor_hotkey_label(saved.cursor_hotkey) == "Alt+F7");
+        CHECK(saved.screen_effects == 50);
+    }
+    REQUIRE(game::set_accessibility_option(a, "cursor_hotkey", 0));
+    CHECK(a.cursor_hotkey == game::kCursorHotkeyDefault);
+    for (const auto key : {"accessibility.find_cursor", "accessibility.cursor_size", "accessibility.cursor_outline",
+                           "accessibility.cursor_hotkey"})
+        CHECK(Config::is_shared_key(key));
+}
+
+TEST_CASE("Find my cursor: capture consumes a chord, Escape cancels and typing keeps its keys") {
+    using Action = ui::CursorHotkey::Action;
+    ui::CursorHotkey editor;
+    const int original = game::kCursorHotkeyDefault;
+    const int custom = game::KeyCombo{0x25, true}.to_int(); // Shift+K
+    CHECK(editor.press(original, original, false) == Action::Pulse);
+    CHECK(editor.press(original, original, true) == Action::Pass);
+    editor.request_capture(1);
+    editor.finish_frame();
+    CHECK(editor.press(0x2a, original, false) == Action::Pass); // Shift alone
+    CHECK(editor.capture_status() == 1);
+    CHECK(editor.press(0x1c, original, false) == Action::Consume); // Enter
+    CHECK(editor.capture_status() == 2);
+    editor.request_capture(2);
+    editor.finish_frame();
+    CHECK(editor.capture_status() == 2);
+    CHECK(editor.press(custom, original, false) == Action::Assign);
+    CHECK(editor.capture_status() == 0);
+    CHECK(editor.press(original, custom, false) == Action::Pass);
+    CHECK(editor.press(0x25, custom, false) == Action::Pass);
+    CHECK(editor.press(custom, custom, false) == Action::Pulse);
+    editor.request_capture(1);
+    CHECK(editor.press(0x01, custom, false) == Action::Consume);
+    CHECK(editor.capture_status() == 0);
+    editor.request_capture(1);
+    editor.finish_frame();
+    editor.finish_frame(); // the page closed without a renewal
+    CHECK(editor.capture_status() == 0);
+    CHECK_FALSE(game::valid_cursor_hotkey(0x1000003e)); // Alt+F4
+    CHECK_FALSE(game::valid_cursor_hotkey(0x10025)); // unknown bits
+    CHECK(game::valid_cursor_hotkey(0x58)); // F12
+    CHECK(game::valid_cursor_hotkey(0xd2)); // Insert
+}
+
+TEST_CASE("Find my cursor: a pulse follows motion between HUD paints and expires without repeating") {
+    using namespace std::chrono_literals;
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.DisplaySize = {1280, 800};
+    io.AddMousePosEvent(300, 300);
+    ImGui::NewFrame();
+    test::ManualClock clock;
+    clock.hold();
+    const auto now = clock.source();
+    ui::CursorLocator cursor;
+    game::Accessibility a;
+    auto& list = *ImGui::GetForegroundDrawList();
+    const auto draw = [&](bool visible, bool pulse) {
+        auto& target = *ImGui::GetForegroundDrawList();
+        const int before = target.VtxBuffer.Size;
+        cursor.update(visible, pulse, now());
+        cursor.draw(target, cursor.position(), a, 1.0f, now());
+        return target.VtxBuffer.Size - before;
+    };
+    CHECK(draw(false, true) == 0);
+    a.find_cursor = true;
+    const int plain = draw(true, false); // rebinding a key
+    REQUIRE(plain > 0);
+    CHECK(draw(true, true) > plain);
+    ImGui::Render();
+
+    // Kept HUD. Its rendered draw list and stored MousePos stay unchanged while the live foreground moves.
+    io.AddMousePosEvent(850, 400);
+    clock.advance(300ms);
+    ImDrawList live(ImGui::GetDrawListSharedData());
+    live._ResetForNewFrame();
+    live._SetPixelDensity(ImGui::GetMainViewport()->FramebufferScale.x);
+    live.PushTexture(io.Fonts->TexRef);
+    live.PushClipRectFullScreen();
+    cursor.update(true, false, now());
+    cursor.draw(live, cursor.position(), a, 1.0f, now());
+    REQUIRE(live.VtxBuffer.Size > plain);
+    CHECK(std::all_of(live.VtxBuffer.begin(), live.VtxBuffer.end(), [](const ImDrawVert& v) { return v.pos.x > 600; }));
+    CHECK(io.MousePos.x == 300);
+
+    clock.advance(900ms);
+    ImGui::NewFrame();
+    CHECK(draw(true, false) == plain);
+    ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+    CHECK(draw(true, false) == 0);
+    ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+    const int outlined = draw(true, false);
+    a.cursor_outline = false;
+    const int normal = draw(true, false);
+    CHECK(normal > 0);
+    CHECK(outlined > normal);
+    const auto start = list.VtxBuffer.Size - normal;
+    const float width = list.VtxBuffer[start + 1].pos.x - list.VtxBuffer[start].pos.x;
+    a.cursor_size *= 2;
+    const int next = list.VtxBuffer.Size;
+    REQUIRE(draw(true, false) == normal);
+    CHECK(list.VtxBuffer[next + 1].pos.x - list.VtxBuffer[next].pos.x == doctest::Approx(2 * width));
+    CHECK(850 - list.VtxBuffer[next].pos.x == doctest::Approx(2 * (850 - list.VtxBuffer[start].pos.x)));
+    ImGui::EndFrame();
+}
+
+TEST_CASE("Accessibility: new vision aids are gated by the preset and respect existing palettes") {
+    Config config;
+    game::Accessibility options = game::load_accessibility(config);
+    CHECK(options.colour_vision == game::ColourVision::Off);
+    config.set("accessibility.colour_vision", "deuteranopia");
+    const auto legacy = game::load_accessibility(config);
+    CHECK(legacy.colour_vision == game::ColourVision::Deuteranopia);
+    for (const auto key : {"vision_chat", "vision_ring", "vision_patterns", "vision_symbols"}) {
+        CHECK(game::accessibility_option(legacy, key) == 0);
+        CHECK(game::accessibility_option(options, key) == 1);
+        REQUIRE(game::set_accessibility_option(options, key, 0));
+        CHECK(options.colour_vision == game::ColourVision::Off);
+        game::store_accessibility(options, config);
+        CHECK(game::accessibility_option(game::load_accessibility(config), key) == 0);
+        CHECK(Config::is_shared_key(std::string("accessibility.") + key));
+        REQUIRE(game::set_accessibility_option(options, key, 1));
+    }
+    REQUIRE(game::set_accessibility_option(options, "colour_vision", 4));
+    game::store_accessibility(options, config);
+    const auto active = game::load_accessibility(config);
+    CHECK(active.colour_vision == game::ColourVision::HighContrast);
+    CHECK(active.vision_chat);
+    CHECK(active.vision_ring);
+    CHECK(active.vision_patterns);
+    CHECK(active.vision_symbols);
 }
 
 TEST_CASE("Accessibility: Screen Effects scales the shake, the flash and the warp") {

@@ -36,7 +36,6 @@ state_name src/texpack/pack_job.h
 set_low_impact src/texpack/pack_job.h
 bytes_per_texel src/texpack/texpack.h
 build_trees src/texpack/trees.h
-attach_parent_console src/platform/process.h
 # hailstone-texstudio and hailstone-nms
 add_eq_api src/ui/lua/lua_host.h
 # Possibly a server plugin

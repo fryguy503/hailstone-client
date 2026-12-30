@@ -427,10 +427,10 @@ int HotBarCheckRange(lua_State* L) {
     return 0;
 }
 
-// context = hs.UI.hotbars.Context([into])   -- the current paging context: shift, ctrl, alt, combat, pet, target.
+// context = hs.UI.hotbars.Context([into])   -- shift, ctrl, alt, combat (server flag), pet, target, autoAttack and autoFire.
 int HotBarContext(lua_State* L) {
     auto* host = static_cast<UiHost*>(lua_touserdata(L, lua_upvalueindex(1)));
-    record::push(L, 1, 6);
+    record::push(L, 1, 8);
     auto put = [L](const char* key, bool value) {
         lua_pushboolean(L, value);
         lua_setfield(L, -2, key);
@@ -439,8 +439,10 @@ int HotBarContext(lua_State* L) {
     put("shift", context[0]);
     put("ctrl", context[1]);
     put("alt", context[2]);
-    put("combat", host && host->in_game && host->conn && host->conn->in_combat());
     const auto* conn = host && host->in_game ? host->conn : nullptr;
+    put("combat", conn && conn->in_combat());
+    put("autoAttack", conn && conn->auto_attack());
+    put("autoFire", conn && conn->auto_fire());
     put("pet", conn && conn->pets().focused && conn->world().spawns.contains(conn->pets().focused));
     put("target", conn && conn->target() && conn->world().spawns.contains(conn->target()));
     return 1;

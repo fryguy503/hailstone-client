@@ -229,10 +229,11 @@ std::unique_ptr<PreparedZone> prepare_viewer_zone(render::VkContext& vk, const O
     in.options.terrain_cache = app::terrain_cache_path("viewer", opts.zone);
     in.options.light_shadow_keys = true; // render::plan_point_shadows shadows this zone's lights
     ZonePrepareHooks hooks;
-    const int time_type = opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0); // as viewer_fog_input
-    const bool outdoor = time_type == 1 || time_type == 2 || time_type == 5;
     if (opts.modern && !opts.no_grass)
-        hooks.land_ready = [&](PreparedZone& p) { p.start_flora(game, platform::flora_dir(), outdoor); };
+        hooks.land_ready = [&](PreparedZone& p) {
+            const auto time_type = viewer_fog_input(opts, p.loaded).time_type;
+            p.start_flora(game, platform::flora_dir(), time_type == 1 || time_type == 2 || time_type == 5);
+        };
     const auto began = std::chrono::steady_clock::now();
     std::unique_ptr<PreparedZone> prepared;
     if (opts.zone_ahead_ms >= 0) {
@@ -317,6 +318,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
     const auto make_flora = [&] {
         flora_renderer = render::make_scene_resource<render::FloraRenderer>(vk, *zone, shader_dir);
         flora_renderer->set_reach(opts.flora_distance);
+        flora_renderer->set_far_end(flora_renderer->reach());
         flora_renderer->set_density(opts.grass_density / 100.0f);
         if (opts.flora_push) {
             const glm::vec4 push(*opts.flora_push, 6.0f);
@@ -352,6 +354,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
     }
     if (opts.yaw_deg) camera.yaw = glm::radians(*opts.yaw_deg);
     if (opts.pitch_deg) camera.pitch = glm::radians(*opts.pitch_deg);
+    if (opts.fov_deg) camera.fov_units = viewer_fov_units(*opts.fov_deg);
     // --crowd: NPCs in front of the camera, drawn as the client draws its spawns. The modern lighting's frame
     // alone has the client's shadows and lighting calls to draw them with.
     std::unique_ptr<SceneCrowd> crowd;
@@ -365,9 +368,10 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
 
     // Without a server: --zone-fog's OP_NewZone values, else the client's no-fog fallback (no fog clips:
     // 500/600 grey, density 0, so nothing fogs). The fog then runs per frame as in game (game::SceneFog).
-    auto viewer_fog = viewer_fog_input(opts);
+    auto viewer_fog = viewer_fog_input(opts, zone.get());
+    const bool show_sky = viewer_sky(opts, zone.get());
     game::SceneFog scene_fog;
-    scene_fog.set_zone(viewer_fog, opts.sky > 0);
+    scene_fog.set_zone(viewer_fog, show_sky);
     game::ViewDistance view = game::compute_view_distance(viewer_fog, opts.clip_plane);
     std::uint8_t camera_region = 0;
     if (zone_renderer) {
@@ -381,13 +385,14 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
     auto sky_clock = viewer_clock(opts);
     const auto make_sky = [&] {
         sky_renderer.reset();
-        if (auto sky = assets::load_sky(open_game_dir(opts.game_dir, opts.classic_dir), opts.sky))
-            sky_renderer = render::make_scene_resource<render::SkyRenderer>(vk, *sky, shader_dir, &sky_game, opts.zone);
+        const auto* source = zone->native_world ? nullptr : &sky_game;
+        if (auto sky = assets::load_zone_sky(source, opts.sky))
+            sky_renderer = render::make_scene_resource<render::SkyRenderer>(vk, *sky, shader_dir, source, opts.zone);
         if (sky_renderer) sky_renderer->set_time_scale(opts.sky_timescale);
         else
             log::warn("sky {} not found in sky.s3d", opts.sky);
     };
-    if (zone && opts.sky > 0) make_sky();
+    if (zone && show_sky) make_sky();
     app::ViewerWeather weather;
     const auto& weather_look = weather.look();
     render::HazeBlend haze_blend;
@@ -568,7 +573,7 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
         ambient_blend.reset();
         world_detail = render::WorldDetail{};
         scene_fog = game::SceneFog{};
-        scene_fog.set_zone(viewer_fog, opts.sky > 0);
+        scene_fog.set_zone(viewer_fog, show_sky);
         view = game::compute_view_distance(viewer_fog, opts.clip_plane);
         camera_region = 0;
         if (zone_renderer) {
@@ -1074,12 +1079,17 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
         if (zone_renderer) {
             const bool sky_drawn = sky_renderer && fog_frame.sky;
             const bool backdrop_drawn = water_color || (opts.modern && !sky_drawn);
-            const auto draw_background = [&] {
+            const bool classic_sky = !opts.modern && sky_drawn && !water_color;
+            const auto draw_sky = [&] {
                 if (opts.modern) vk.gpu_pass(*f, "sky");
                 if (sky_drawn) sky_renderer->draw(*f, proj, camera.view(), sky_frame);
                 // As the client: the modern haze where no sky is drawn; under water, the water.
                 if (backdrop_drawn) zone_renderer->draw_backdrop(*f, vp);
                 if (opts.modern) vk.gpu_mark(*f, "sky");
+            };
+            const auto draw_background = [&] {
+                // In Classic with a sky the background draws between the zone's two phases (draw_zone).
+                if (!classic_sky) draw_sky();
             };
             const auto depth = [&] {
                 if (!opts.modern) return;
@@ -1103,7 +1113,13 @@ int run_scene_viewer(const render::SceneApi& pipeline, Options& opts, std::uniqu
             };
             const auto draw_zone = [&] {
                 if (!opts.modern) {
-                    zone_renderer->draw(*f, vp, camera.position, draw_view, t);
+                    if (classic_sky) {
+                        zone_renderer->draw(*f, vp, camera.position, draw_view, t, render::ZonePhase::ClassicSolid);
+                        draw_sky();
+                        zone_renderer->draw(*f, vp, camera.position, draw_view, t, render::ZonePhase::ClassicRest);
+                    } else {
+                        zone_renderer->draw(*f, vp, camera.position, draw_view, t);
+                    }
                     return;
                 }
                 // The zone's light first where it has a pass of its own (--zone-light).

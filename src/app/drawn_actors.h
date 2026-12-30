@@ -38,6 +38,7 @@ public:
 
     // The model a spawn was last drawn with (nullptr: not drawn), and a bone's world matrix in that pose.
     virtual const assets::CharacterModel* drawn_model(std::uint32_t id) const = 0;
+    virtual bool drawn_transform(std::uint32_t id, glm::mat4& world) const = 0;
     virtual bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const = 0;
     // Where its name hangs as drawn (the model's name bone).
     virtual bool name_position(std::uint32_t id, glm::vec3& position) const = 0;
@@ -75,6 +76,7 @@ public:
     render::ActorModelQueue::Choice choose_model(const game::Spawn& spawn) const override;
     Model ready_model(const game::Spawn& spawn) const override;
     const assets::CharacterModel* drawn_model(std::uint32_t id) const override;
+    bool drawn_transform(std::uint32_t id, glm::mat4& world) const override;
     bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const override;
     bool name_position(std::uint32_t id, glm::vec3& position) const override;
     bool rider_top(std::uint32_t id, glm::vec3& top) const override;
@@ -101,6 +103,7 @@ public:
     render::ActorModelQueue::Choice choose_model(const game::Spawn& spawn) const override;
     Model ready_model(const game::Spawn& spawn) const override;
     const assets::CharacterModel* drawn_model(std::uint32_t id) const override;
+    bool drawn_transform(std::uint32_t id, glm::mat4& world) const override;
     bool drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const override;
     bool name_position(std::uint32_t id, glm::vec3& position) const override;
     bool rider_top(std::uint32_t id, glm::vec3& top) const override;

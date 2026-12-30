@@ -270,6 +270,24 @@ TEST_CASE("hs.LoginScreen, LoginSet and LoginDo: nothing for an interface Hailst
     CHECK(ui("return hs.LoginScreen().password") == "secret");
 }
 
+TEST_CASE("Streamer mode: only a shipped pack can change the stream through hs.SetOption") {
+    Ui ui;
+    std::vector<std::string> changes;
+    ui.host.set_option = [&](std::string_view name, int) { changes.emplace_back(name); };
+    const auto change = "hs.SetOption('streamer_mode', 1) hs.UI.settings.SetOption('streamer_vitals', 0) "
+                        "hs.SetOption('streamer_fps', 2) return 'ran'";
+    CHECK(ui(change) == "ran"); // a script outside the UI pack
+    CHECK(changes.empty());
+    lua_pushboolean(ui.L, 1);
+    lua_setfield(ui.L, LUA_REGISTRYINDEX, ui::lua::kPackStateKey);
+    ui.host.trusted_ui = false;
+    CHECK(ui(change) == "ran");
+    CHECK(changes.empty());
+    ui.host.trusted_ui = true;
+    CHECK(ui(change) == "ran");
+    CHECK(changes == std::vector<std::string>{"streamer_mode", "streamer_vitals", "streamer_fps"});
+}
+
 TEST_CASE("hs.LoginSet: only a valid add-on UCS limit changes the server draft") {
     test::ScratchDir dir("lua_login_ucs_limit");
     Ui ui;
@@ -1114,6 +1132,41 @@ TEST_CASE("hs.LoginScreen: the add-on manager's view and its actions (docs/addon
     CHECK(v.addons.choice_on);
     v.addons.offer->older = false;
 
+    // The InGame.cfg question: only while it is there, only at a place it names that lacks the lines.
+    CHECK(ui("return hs.LoginScreen().addons.cfgAsk") == "nil");
+    CHECK(ui("return hs.LoginDo('addonCfgAdd', 'all')") == "false");
+    CHECK(ui("return hs.LoginDo('addonCfgNo')") == "false");
+    CHECK(ui("return hs.LoginDo('addonCfgAsk', 'autoloot')") == "false"); // it asks for no lines
+    v.addons.rows[0].cfg_lines = {"/lua run autoloot"};
+    v.addons.rows[0].cfg_files = {"cfg/InGame.cfg"};
+    CHECK(ui("local r = hs.LoginScreen().addons.rows[1] return r.cfgLines[1] .. ' ' .. r.cfgFiles[1]") ==
+          "/lua run autoloot cfg/InGame.cfg");
+    CHECK(ui("return hs.LoginDo('addonCfgAsk', 'autoloot')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonCfgAsk));
+    CHECK(v.addons.choice == "autoloot");
+    ui::AddonCfgAskView ask;
+    ask.serial = 3;
+    ask.name = "autoloot";
+    ask.lines = {"/lua run autoloot"};
+    ask.places = {{"all", "Every character", "cfg/InGame.cfg", "Already there.", true},
+                  {"server", "Every character on Alpha", "servers/alpha/cfg/InGame.cfg", "", false}};
+    v.addons.cfg_ask = ask;
+    CHECK(ui("local q = hs.LoginScreen().addons.cfgAsk return q.serial .. q.lines[1] .. q.places[2].file .. "
+             "tostring(q.places[1].has)") == "3/lua run autolootservers/alpha/cfg/InGame.cfgtrue");
+    CHECK(ui("return hs.LoginDo('addonCfgAdd', 'all', 3)") == "false");
+    CHECK(ui("return hs.LoginDo('addonCfgAdd', 'elsewhere', 3)") == "false");
+    CHECK(ui("return hs.LoginDo('addonCfgAdd', 'server')") == "false");
+    CHECK(ui("return hs.LoginDo('addonCfgAdd', 'server', 2)") == "false"); // (an answer to an earlier question)
+    CHECK(ui("return hs.LoginDo('addonCfgNo', 2)") == "false");
+    CHECK(ui("return hs.LoginDo('addonCfgAdd', 'server', 3)") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonCfgAdd));
+    CHECK(v.addons.choice == "server");
+    CHECK(ui("return hs.LoginDo('addonCfgNo', 3)") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::AddonCfgNo));
+    v.addons.cfg_ask.reset();
+    CHECK(ui("return hs.LoginDo('addonRemove', 'autoloot', true)") == "true");
+    CHECK(v.addons.choice_on); // its lines go too
+
     // A row's actions are for that row; the server's own cannot be removed, updated or switched.
     CHECK(ui("return hs.LoginDo('addonUpdate', 'autoloot')") == "true");
     CHECK(ui.host.login_action == static_cast<int>(A::AddonUpdate));
@@ -1724,6 +1777,30 @@ TEST_CASE("hs.LoginDo box...: the box set screen makes, edits, imports and plays
              "return tostring(c.checked) end end") == "false");
     CHECK(ui("return tostring(hs.LoginScreen().accounts[1].characters[1].checked)") == "true");
     v.accounts[0].characters.pop_back();
+    // the import from MacroQuest: the file's path to the client, then the choices on the view
+    CHECK(ui("return tostring(hs.LoginScreen().boxMq)") == "nil");
+    CHECK(ui("return hs.LoginDo('boxMqOpen', '/mq/config/login.db')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::BoxMqPick));
+    CHECK(v.box.mq_path == "/mq/config/login.db");
+    CHECK(ui("return hs.LoginDo('boxMqGroup', 1, false)") == "false"); // none open
+    v.box.mq_import = std::make_shared<ui::MqImport>();
+    {
+        MqLoginRead read;
+        read.db.groups.push_back({"trio", {}});
+        read.db.groups[0].entries.push_back({"third", "topsecret", "one", "dan", true});
+        ui::begin_mq_import(v, std::move(read));
+    }
+    CHECK(ui("local m = hs.LoginScreen().boxMq return m.state .. ' ' .. tostring(m.ready) .. ' ' .. m.groups[1].name .. "
+             "' ' .. m.groups[1].count .. ' ' .. #m.groups[1].leftOut .. ' ' .. m.servers[1].name") ==
+          "choose false trio 0 1 one");
+    CHECK(ui("return hs.LoginDo('boxMqImport')") == "false"); // nothing to import yet
+    CHECK(ui("return hs.LoginDo('boxMqWorld', 1, 'World One')") == "true");
+    CHECK(ui("return hs.LoginDo('boxMqWorld', 2, 'World One')") == "false");
+    CHECK(ui("local m = hs.LoginScreen().boxMq return tostring(m.ready) .. ' ' .. m.groups[1].set") == "true trio");
+    CHECK(ui("return hs.LoginDo('boxMqImport')") == "true");
+    CHECK(ui.host.login_action == static_cast<int>(A::BoxMqImport));
+    CHECK(ui("return hs.LoginDo('boxMqCancel')") == "true");
+    CHECK_FALSE(v.box.mq_import);
     CHECK(ui("return (pcall(hs.LoginDo, 'boxDance'))") == "false");
     v.box_launching = true;
     CHECK(ui("return hs.LoginDo('boxPlay')") == "false"); // one launch at a time
@@ -1766,7 +1843,7 @@ TEST_CASE("hs.LoginDo box...: the box set screen makes, edits, imports and plays
     pick.selected = 0;
     pick.rows = {{"second", "Cid", "World One", "", false, false, true},
                  {"first", "Ann", "World Two", "tanks", true, false, false},
-                 {"third", "Bo", "World One", "", false, true, false}};
+                 {"third", "Bo", "World One", "", false, true, false, true}};
     pick.ticked = 1;
     ui.host.box_pick = &pick;
     ui.host.box_pick_asked = false;
@@ -1784,6 +1861,12 @@ TEST_CASE("hs.LoginDo box...: the box set screen makes, edits, imports and plays
     CHECK(ui.host.box_pick_action->first == static_cast<int>(ui::BoxPickAction::Toggle));
     CHECK(ui.host.box_pick_action->second == 2);
     CHECK(ui("return hs.BoxSetsDo('toggle', 0)") == "false");
+    CHECK(ui("local r = hs.BoxSets().rows return tostring(r[2].headless) .. ' ' .. tostring(r[3].headless)") ==
+          "false true");
+    CHECK(ui("return hs.BoxSetsDo('toggleBox', 2)") == "true");
+    CHECK(ui.host.box_pick_action->first == static_cast<int>(ui::BoxPickAction::ToggleBox));
+    CHECK(ui.host.box_pick_action->second == 1);
+    CHECK(ui("return hs.BoxSetsDo('toggleBox', 4)") == "false");
     CHECK(ui("return hs.BoxSetsDo('all', false)") == "true");
     CHECK(ui.host.box_pick_action->first == static_cast<int>(ui::BoxPickAction::All));
     CHECK(ui.host.box_pick_action->second == 0);

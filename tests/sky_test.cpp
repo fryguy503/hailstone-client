@@ -153,3 +153,23 @@ TEST_CASE("procedural sky clouds: weather.ini definitions and patch motion") {
     // Without a Duration a patch never fades.
     CHECK(hailstone::game::CloudLayer::opacity(p) == 1.0f);
 }
+
+TEST_CASE("Native sky works without any game archive") {
+    CHECK_FALSE(load_zone_sky(nullptr, 0));
+    const auto sky = load_zone_sky(nullptr, 1);
+    REQUIRE(sky);
+    CHECK_FALSE(sky->archive);
+    REQUIRE(sky->dome);
+    const auto& dome = *sky->dome;
+    const auto& mesh = dome.mesh;
+    REQUIRE(mesh.parts.size() == 1);
+    REQUIRE(mesh.materials.size() == 1);
+    CHECK(mesh.materials.front().frames.empty());
+    REQUIRE_FALSE(mesh.indices.empty());
+    CHECK(mesh.indices.size() == mesh.parts.front().index_count);
+    REQUIRE(mesh.vertices.size() == dome.color_entry.size());
+    for (auto index : mesh.indices) REQUIRE(index < mesh.vertices.size());
+    for (const auto& v : mesh.vertices) CHECK(glm::length(v.position) == doctest::Approx(1.0f));
+    CHECK(dome.color_entry.front() == 16);
+    CHECK(dome.color_entry.back() == 0);
+}

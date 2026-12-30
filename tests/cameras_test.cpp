@@ -51,15 +51,23 @@ TEST_CASE("CDisplay_ResetCameraDefaults: the overhead and user cameras' defaults
     for (const auto& cam : c) CHECK(cam.f.fov == 90.0f);
 }
 
-TEST_CASE("CDisplay::ToggleView cycles 0..5; the wheel-follow camera counts as 0") {
-    CHECK(toggle_view_next(kCameraFirstPerson) == kCameraOverhead);
-    CHECK(toggle_view_next(kCameraOverhead) == kCameraChase);
-    CHECK(toggle_view_next(kCameraChase) == kCameraUser1);
-    CHECK(toggle_view_next(kCameraUser1) == kCameraUser2);
-    CHECK(toggle_view_next(kCameraUser2) == kCameraTether);
-    CHECK(toggle_view_next(kCameraTether) == kCameraFirstPerson);
-    CHECK(toggle_view_next(kCameraWheelFollow) == kCameraOverhead);
-    CHECK(toggle_view_next(kCameraIsometric) == kCameraOverhead);
+TEST_CASE("Toggle camera view visits both shoulders in succession and keeps the original cycle at zero offset") {
+    for (bool shoulders : {false, true}) {
+        for (int start : {kCameraFirstPerson, kCameraWheelFollow}) {
+            int type = start;
+            if (shoulders) {
+                type = toggle_view_next(type, shoulders);
+                CHECK(type == kCameraRightShoulder);
+                type = toggle_view_next(type, shoulders);
+                CHECK(type == kCameraLeftShoulder);
+            }
+            for (int next : {kCameraOverhead, kCameraChase, kCameraUser1, kCameraUser2, kCameraTether, kCameraFirstPerson}) {
+                type = toggle_view_next(type, shoulders);
+                CHECK(type == next);
+            }
+        }
+        CHECK(toggle_view_next(kCameraIsometric, shoulders) == kCameraOverhead);
+    }
     // Virtual +0x2c: the chase and user cameras only.
     CHECK_FALSE(camera_active(kCameraFirstPerson));
     CHECK_FALSE(camera_active(kCameraOverhead));
@@ -68,6 +76,8 @@ TEST_CASE("CDisplay::ToggleView cycles 0..5; the wheel-follow camera counts as 0
     CHECK(camera_active(kCameraUser2));
     CHECK_FALSE(camera_active(kCameraTether));
     CHECK_FALSE(camera_active(kCameraWheelFollow));
+    CHECK_FALSE(camera_active(kCameraRightShoulder));
+    CHECK_FALSE(camera_active(kCameraLeftShoulder));
 }
 
 TEST_CASE("Overhead camera: above the eye by the height, looking the spawn's way") {
@@ -314,20 +324,100 @@ TEST_CASE("wheel_follow_position: the camera behind the player stops where the s
     CHECK(wheel_follow_position(eye, back, 15.0f, refused) == eye);
 }
 
+TEST_CASE("Shoulder cameras mirror across the view and sweep from the eye to the offset position") {
+    const glm::vec3 eye(2, 3, 4), back(-1, 0, 0);
+    CHECK(wheel_follow_position(eye, back, 8, kOpen, kCameraRightShoulder) == glm::vec3(-6, 1, 4));
+    CHECK(wheel_follow_position(eye, back, 8, kOpen, kCameraLeftShoulder) == glm::vec3(-6, 5, 4));
+    CHECK(wheel_follow_position(eye, back, 8, kOpen, kCameraLeftShoulder, 0) == glm::vec3(-6, 3, 4));
+    // Looking down and facing +Y, right is +X. Pitch changes neither the width nor the height of the offset.
+    const glm::vec3 tilted(0, -0.6f, 0.8f);
+    const auto right = wheel_follow_position(eye, tilted, 10, {}, kCameraRightShoulder, 40);
+    CHECK(right.x == doctest::Approx(6.0f));
+    CHECK(right.y == doctest::Approx(-3.0f));
+    CHECK(right.z == doctest::Approx(12.0f));
+    const CameraSweep wall = [&](glm::vec3 from, glm::vec3 to, float radius) -> std::optional<glm::vec3> {
+        CHECK(from == eye);
+        CHECK(to == glm::vec3(-6, 1, 4));
+        CHECK(radius == 0.25f);
+        return from + 0.5f * (to - from);
+    };
+    CHECK(wheel_follow_position(eye, back, 8, wall, kCameraRightShoulder) == glm::vec3(-2, 2, 4));
+}
+
+TEST_CASE("Switching shoulders keeps zoom, including after a knockout, without losing centered zoom") {
+    CameraSelection s;
+    select_camera(s, toggle_view_next(s.type, true), 60);
+    CHECK(s.type == kCameraRightShoulder);
+    CHECK(s.distance == 8.0f);
+    s.set_zoom(wheel_zoom_target(s.distance, -1, 60));
+    select_camera(s, toggle_view_next(s.type, true), 60);
+    CHECK(s.type == kCameraLeftShoulder);
+    CHECK(s.distance == 10.0f);
+    const int saved = s.type;
+    select_camera(s, kCameraOverhead, 60);
+    CHECK(s.distance == 0.0f);
+    select_camera(s, saved, 60);
+    CHECK(s.type == kCameraLeftShoulder);
+    CHECK(s.distance == 10.0f);
+    select_camera(s, kCameraFirstPerson, 60);
+    select_camera(s, kCameraWheelFollow, 60);
+    CHECK(s.distance == 20.0f);
+    select_camera(s, toggle_view_next(s.type, true), 60);
+    CHECK(s.type == kCameraRightShoulder);
+    CHECK(s.distance == 20.0f);
+    select_camera(s, kCameraFirstPerson, 60);
+    select_camera(s, kCameraRightShoulder, 12);
+    CHECK(s.distance == 12.0f);
+    s.set_zoom(wheel_zoom_target(s.distance, 2, 60));
+    CHECK(s.distance == 6.0f);
+    s.set_zoom(wheel_zoom_target(s.distance, 3, 60));
+    CHECK(s.distance == 0.0f);
+    select_camera(s, kCameraFirstPerson, 60);
+    select_camera(s, toggle_view_next(s.type, true), 60);
+    CHECK(s.distance == 6.0f);
+}
+
+TEST_CASE("wheel_zoom_target: finer steps up close, first person below the nearest distance") {
+    CHECK(wheel_zoom_target(0.0f, -1.0f, 100.0f) == doctest::Approx(2.0f));
+    CHECK(wheel_zoom_target(0.0f, -0.1f, 100.0f) == doctest::Approx(kWheelNearest)); // a fine wheel gets out too
+    CHECK(wheel_zoom_target(0.0f, 1.0f, 100.0f) == 0.0f);
+    CHECK(wheel_zoom_target(4.0f, 1.0f, 100.0f) == doctest::Approx(2.0f));
+    CHECK(wheel_zoom_target(2.0f, 1.0f, 100.0f) == 0.0f);
+    CHECK(wheel_zoom_target(12.0f, -1.0f, 100.0f) == doctest::Approx(15.0f));
+    CHECK(wheel_zoom_target(40.0f, 1.0f, 100.0f) == doctest::Approx(36.0f));
+    CHECK(wheel_zoom_target(99.0f, -1.0f, 100.0f) == doctest::Approx(100.0f));
+    CHECK(wheel_zoom_target(1.0f, 0.0f, 100.0f) == doctest::Approx(1.0f)); // no wheel, no change
+}
+
+TEST_CASE("ease_wheel_distance: glides without overshoot, the same at any frame rate") {
+    float slow = 20.0f, fast = 20.0f;
+    for (int i = 0; i < 3; ++i) slow = ease_wheel_distance(slow, 40.0f, 1.0f / 30.0f);
+    for (int i = 0; i < 24; ++i) {
+        const float next = ease_wheel_distance(fast, 40.0f, 1.0f / 240.0f);
+        CHECK(next > fast);
+        CHECK(next < 40.0f);
+        fast = next;
+    }
+    CHECK(slow == doctest::Approx(fast).epsilon(0.001));
+    for (int i = 0; i < 240; ++i) fast = ease_wheel_distance(fast, 40.0f, 1.0f / 240.0f);
+    CHECK(fast == 40.0f); // it arrives
+    CHECK(ease_wheel_distance(20.0f, 0.0f, 0.0f) == 20.0f);
+}
+
 TEST_CASE("knockout's overhead camera keeps the wheel camera's distance and restores it") {
     CameraSelection s{kCameraWheelFollow, 35.0f, 20.0f};
     const int saved = s.type;
-    select_camera(s, kCameraOverhead);
+    select_camera(s, kCameraOverhead, 150.0f);
     CHECK(s.type == kCameraOverhead);
     CHECK(s.distance == 0.0f); // nothing else reads camera 6's distance while overhead is active
     CHECK(s.pad_distance == 35.0f);
-    restore_camera(s, saved, 150.0f);
+    select_camera(s, saved, 150.0f);
     CHECK(s.type == kCameraWheelFollow);
     CHECK(s.distance == 35.0f);
 
     CameraSelection first{kCameraFirstPerson, 0.0f, 20.0f};
-    select_camera(first, kCameraOverhead);
-    restore_camera(first, kCameraFirstPerson, 150.0f);
+    select_camera(first, kCameraOverhead, 150.0f);
+    select_camera(first, kCameraFirstPerson, 150.0f);
     CHECK(first.type == kCameraFirstPerson);
     CHECK(first.distance == 0.0f);
     CHECK(first.pad_distance == 20.0f);

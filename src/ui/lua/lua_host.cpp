@@ -2727,6 +2727,8 @@ bool LuaUi::character_setting(std::string_view key) {
            Impl::spell_favorite_setting(key);
 }
 
+void LuaUi::queue_settings_save() { impl_->hand_over_settings(); }
+
 void LuaUi::set_character_settings(const fs::path& file) {
     Impl& m = *impl_;
     if (file == m.character_file) return;

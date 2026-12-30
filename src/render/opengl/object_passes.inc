@@ -48,9 +48,7 @@ void Renderer::prepare_object_programs() {
           shared + HAILSTONE_OBJECT_POINT_SHADOW_FRAG_SHADER);
     build(ObjectMirror, vertex + HAILSTONE_OBJECT_MIRROR_VERT_SHADER + end, shared + HAILSTONE_OBJECT_MIRROR_FRAG_SHADER);
 
-    GLint alignment = 1;
-    gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
-    const auto align = static_cast<std::size_t>(std::max(alignment, 1));
+    const auto align = static_cast<std::size_t>(std::max(block_alignment, 1));
     const auto round_up = [align](std::size_t size) { return (size + align - 1) / align * align; };
     object_push_stride = round_up(sizeof(ObjectPart::push));
     object_matrix_stride = round_up(Objects::kMatrixBytes);
@@ -70,8 +68,6 @@ void Renderer::prepare_objects(const Frame& frame) {
     const Objects* o = frame.objects;
     if (!o || !o->part_count) return;
     prepare_object_programs();
-    GLint block_limit = 0;
-    gl.GetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &block_limit);
     const auto range = [&](const ObjectRange& r) { return std::uint64_t{r.first} + r.count <= o->part_count; };
     if (!o->parts || !o->matrices || !o->matrix_bytes || o->matrix_bytes % Objects::kMatrixBytes ||
         o->matrix_bytes > std::uint64_t{Objects::kMatrixBytes} * Objects::kMaxInstances || !o->lighting ||
@@ -141,16 +137,12 @@ void Renderer::prepare_objects(const Frame& frame) {
     const auto rows = static_cast<std::uint32_t>(std::max<std::size_t>((texels + kZoneTexels - 1) / kZoneTexels, 1));
     if (rows > static_cast<std::uint32_t>(texture_limit))
         throw std::runtime_error("the objects' frame data is too large");
-    object_frame_data.assign(std::size_t{rows} * kZoneTexels * 4, 0);
-    auto* bytes = reinterpret_cast<std::byte*>(object_frame_data.data());
+    frame_data.assign(std::size_t{rows} * kZoneTexels * 4, 0);
+    auto* bytes = reinterpret_cast<std::byte*>(frame_data.data());
     if (constants) std::memcpy(bytes, o->lamp_constants, constants);
     if (shadows) std::memcpy(bytes + shadows_at, o->lamp_shadows, shadows);
     object_lamp_shadows_at = static_cast<std::uint32_t>(shadows_at / 16);
-    gl.ActiveTexture(GL_TEXTURE0 + kZoneFrameUnit);
-    zone_data_texture(object_frame, rows);
-    gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(kZoneTexels), static_cast<GLsizei>(rows),
-                     GL_RGBA_INTEGER, GL_UNSIGNED_INT, object_frame_data.data());
-    gl.ActiveTexture(GL_TEXTURE0);
+    upload_frame(object_frame, object_frame_rows, rows);
     objects = o;
 }
 
@@ -199,6 +191,7 @@ void Renderer::draw_object_parts(const ObjectRange& range, ObjectProgram kind) {
     std::array<GLuint, kObjectTextures> bound{};
     bound.fill(~0u); // whatever another pass left on the units
     std::uint64_t bound_vertices = 0, bound_indices = 0;
+    RangeState state;
     int covering = -1; // unknown for this program
     int staged = -1;   // its kScenePass, likewise
     for (std::uint32_t i = range.first; i < range.first + range.count; ++i) {
@@ -242,13 +235,6 @@ void Renderer::draw_object_parts(const ObjectRange& range, ObjectProgram kind) {
                            static_cast<GLintptr>(base + object_push_stride),
                            static_cast<GLsizeiptr>(Objects::kMatrixBytes));
 
-        if (kind != ObjectScene || part.two_sided) {
-            gl.Disable(GL_CULL_FACE);
-        } else {
-            gl.Enable(GL_CULL_FACE);
-            // The picture is upside down for OpenGL (HAILSTONE_SHARED_VERTEX_END), which turns winding round.
-            gl.FrontFace(part.front_ccw ? GL_CW : GL_CCW);
-        }
         const bool blended = kind == ObjectScene && part.pass != 0;
         if (const int cover = kind == ObjectScene && !blended && multisample.samples > 1; cover != covering) {
             covering = cover;
@@ -258,16 +244,7 @@ void Renderer::draw_object_parts(const ObjectRange& range, ObjectProgram kind) {
             staged = stage;
             gl.Uniform1i(object_programs[kind].scene_pass, stage);
         }
-        gl.DepthMask(blended ? GL_FALSE : GL_TRUE);
-        if (blended) {
-            gl.Enable(GL_BLEND);
-            // The scene's alpha is the AO's share (ao_share.glsl): both take from it what they cover.
-            const GLenum src = part.pass == 1 ? GL_SRC_ALPHA : GL_ONE;
-            const GLenum dst = part.pass == 1 ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
-            gl.BlendFuncSeparate(src, dst, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-        } else {
-            gl.Disable(GL_BLEND);
-        }
+        state.apply(gl, kind == ObjectScene && !part.two_sided, part.front_ccw != 0, !blended, staged);
         gl.DrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(part.index_count), GL_UNSIGNED_INT,
                                  reinterpret_cast<const void*>(std::uintptr_t{part.first_index} * sizeof(std::uint32_t)),
                                  1);

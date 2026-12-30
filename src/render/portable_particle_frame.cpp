@@ -15,7 +15,8 @@ void PortableParticleFrame::clear() {
 
 void PortableParticleFrame::defer(PortableParticles& layer, const game::ParticleSystem& particles,
                                   const glm::mat4& view_proj, const glm::mat4& view, std::size_t at,
-                                  std::span<const std::uint8_t> hidden, bool air, const SpellFill& spell_fill) {
+                                  std::span<const std::uint8_t> hidden, bool air, const SpellFill& spell_fill,
+                                  std::span<const NightGlow> glows) {
     Request r;
     r.layer = &layer;
     r.particles = &particles;
@@ -26,6 +27,7 @@ void PortableParticleFrame::defer(PortableParticles& layer, const game::Particle
     r.hidden_count = hidden.size();
     r.air = air;
     r.spell_fill = spell_fill;
+    r.glows = glows;
     hidden_.insert(hidden_.end(), hidden.begin(), hidden.end());
     requests_.push_back(r);
 }
@@ -70,6 +72,7 @@ const rhi::Particles* PortableParticleFrame::build(const SceneLighting* modern, 
         scene.lamps = lamps;
         scene.texture_base = static_cast<std::uint32_t>(base);
         scene.spell_fill = r.spell_fill;
+        scene.glows = r.glows;
         const auto count = r.layer->build_stream(scene, *r.particles, room, batches_);
         if (!count || batches_.empty()) continue;
         textures_.insert(textures_.end(), table.begin(), table.end());

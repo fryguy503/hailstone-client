@@ -7,6 +7,7 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -236,6 +237,34 @@ TEST_CASE("load_classic_zone marks the cloth of the Plane of Knowledge's flags a
     CHECK(free >= 120); // all but those by a lamp post
     CHECK(indoors > 40);
     CHECK(outdoors > 20);
+}
+
+TEST_CASE("load_classic_zone finds the cloth of flags and banners the files hold still" *
+          doctest::skip(!hailstone::test::game_dir())) {
+    struct Case {
+        const char* zone;
+        const char* actor;
+        enum { Hangs, Flies, Still } as;
+    };
+    for (const auto& zone_name : {"karnor", "hohonora", "potorment", "qeynos"}) {
+        CAPTURE(zone_name);
+        const auto zone = load_classic_zone(*hailstone::test::game_dir(), zone_name);
+        for (const Case& c : {Case{"karnor", "KNFLAG101_ACTORDEF", Case::Hangs}, Case{"karnor", "KNFLAG102_ACTORDEF", Case::Hangs},
+                              Case{"hohonora", "HOHBANNER500_ACTORDEF", Case::Hangs},
+                              Case{"hohonora", "HOHBANNER501_ACTORDEF", Case::Hangs},
+                              Case{"potorment", "POTORBANR501_ACTORDEF", Case::Hangs},
+                              Case{"potorment", "POTORBANR500_ACTORDEF", Case::Still}, // held at top and bottom
+                              Case{"qeynos", "PENNANT1_ACTORDEF", Case::Flies},
+                              Case{"qeynos", "AKABANNER_ACTORDEF", Case::Still}}) { // an awning
+            if (std::string_view(c.zone) != zone_name) continue;
+            CAPTURE(c.actor);
+            const auto it = zone.objects.find(c.actor);
+            REQUIRE(it != zone.objects.end());
+            const auto flag = render::flag_cloth(it->second);
+            REQUIRE(flag.has_value() == (c.as != Case::Still));
+            if (flag) CHECK(flag->hangs == (c.as == Case::Hangs));
+        }
+    }
 }
 
 TEST_CASE("build_mesh resolves runs positionally across empty slots and groups them per material") {

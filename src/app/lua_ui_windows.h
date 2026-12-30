@@ -141,6 +141,7 @@ struct HotButtonInfo {
     // face (mq::ButtonFace; the label is the face's when it gives one) and whether its Lua runs.
     std::optional<Rgb> color;
     bool lua = false, running = false, enabled = true;
+    int social_slot = -1; // which social (0-based), so a pack can tell two with the same picture apart
     float cooldown = 0.0f;
     std::string overlay, tooltip;
     // CHotButtonWnd_UpdateButtonStates (game/hot_button_state.h): the button's check and the cool-down rectangle's

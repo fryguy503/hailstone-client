@@ -228,11 +228,16 @@ local function body(x, y, w, h, s)
   end
 end
 
-local OPTS = {
+local OPTS
+OPTS = {
+  frameFade = dofile("lib/idle_fade.lua").frame(WINDOW),
   size = function(s)
     refreshSettings()
     now = ui.GetTime()
+    -- Only entering or leaving "No reply" changes the row set. Samples and countdown ticks leave it alone.
+    local previous = readings
     update(now)
+    OPTS.fadeChanged = readings ~= previous
     layout(s, ui.GetIO())
     return width, height
   end,

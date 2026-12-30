@@ -65,6 +65,11 @@ std::span<const TierSetting> graphics_tier_settings(GraphicsTier tier);
 // Writes the tier's settings: each key with a value is set, each without is erased (its default), a kept one is left.
 void apply_graphics_tier(Config& config, GraphicsTier tier);
 
+// Low and Medium set only the grass density in versions before the far grass had numbers of its own: where the density is
+// still the tier's, the tier's others are saved beside it, so a small computer does not get Default's far
+// grass, nor the extra it grows on slopes and as the camera zooms out.
+void complete_tier_grass(Config& config);
+
 // The key that records the tier found (and that the detection ran): shared, in hailstone.ini.
 inline constexpr std::string_view kGraphicsTierKey = "display.gpu_tier";
 

@@ -8,10 +8,11 @@
 
 namespace hailstone::app {
 
-void PreparedZone::start_flora(const GameDir& game, std::filesystem::path rules_dir, bool outdoor) {
+void PreparedZone::start_flora(const GameDir& game, std::filesystem::path rules_dir, bool outdoor,
+                               std::optional<float> max_slope) {
     std::shared_ptr<const assets::FloraExtraGround> lawn;
     if (land) lawn = {land, &land->lawn};
-    flora.start(game, *loaded, std::move(rules_dir), outdoor, std::move(lawn));
+    flora.start(game, *loaded, std::move(rules_dir), outdoor, std::move(lawn), max_slope);
 }
 
 std::unique_ptr<PreparedZone> prepare_zone(const ZoneInputs& inputs, const GameDir& game,

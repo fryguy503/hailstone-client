@@ -128,6 +128,9 @@ struct SceneOptions {
     // FSR 3.1's upscaler in place of the resolve, sharpened by the same RCAS; Taa where DeviceCaps::fsr3 is false.
     // External runs the upscaler provider the device was made with in FSR 3.1's place (Fsr3, then Taa, without one).
     Upscaler upscaler = Upscaler::Fsr1;
+    // Fast upscale (display.upscaler "fast", Vulkan below 100% render scale): a bilinear upscale instead of EASU,
+    // sharpened by RCAS; only under Fsr1.
+    bool fast_upscale = false;
     // SMAA 1x on the finished picture (render/smaa.h, display.smaa): after the tonemap and the grade, before the UI,
     // and below a render scale of 100 before FSR 1's upscale. Only with one sample and no temporal upscaler
     // (smaa_running); a change applies at the next frame, no restart.

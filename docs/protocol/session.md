@@ -225,6 +225,35 @@ Events accepted after login are delivered before the Disconnected event; late re
 
 Checked: `CEverQuest::ChatServerGiveTime` @0x5382d0.
 
+#### Beacon group and raid pings
+
+Beacon is off by default. Once enabled it is active while grouped or raided. Automatic uses the raid when present and otherwise
+the group. Each call produces a readable `[PING]` line on channel 2 or 15. The marker itself travels only
+on the zone relay. Without an offer the chat call still goes out. Solo players send neither.
+
+**Zone relay.** Bit 4 (`0x10`) in the current zone's `OP_HailstoneSettings` or `OP_HailstoneSession`
+offers `OP_HailstonePing` (`0x1447`). This is a zone extension. It needs no world handshake change or
+RoF2 opcode map entry. The [Lua encounter](../../server/README.md) advertises the feature when enabled.
+With pings enabled, membership in a group or raid automatically subscribes the client. Leaving both
+or disabling pings unsubscribes it. A withdrawal or zone change drops the subscription and its pending
+messages. The next zone must make its own offer.
+
+The little-endian header is the four bytes `HSPG`, version 1 (u16) and action (u16). Actions 1 and 2
+subscribe and unsubscribe with no body. Action 3 sends a NUL-terminated Beacon v1 body (1–180 printable
+ASCII bytes). Action 4 relays the server's NUL-terminated sender name (1–63 letters), followed by that
+same terminated body. There is no padding. The encounter checks the sending character's spawn, zone,
+instance and payload, then forwards to subscribed members in the same zone instance, excluding the
+sender. Group scope in a raid is limited to the sender's subgroup. Each sender gets three calls in
+eight seconds, including malformed attempts. The client still checks the roster and ignores.
+
+The v1 body uses space-separated ASCII fields in this order. Version 1, scope (0 group or 1 raid), zone ID,
+instance ID, sender spawn ID, actor ID (0 for a point), NPC tag (0 for players and points), kind (0 through
+5 clockwise from Alert, 6 clears a camp), Y, X and Z. Coordinates have two decimal places. The receiver
+matches the relay sender to an in-zone player on the chosen roster, checks the zone and instance, and rejects
+self echoes, ignored senders, invalid targets and malformed data. Actor marks follow the local spawn until
+despawn or identity change. An unresolved NPC initially shows its last known position. Its ID and tag (raw
+name, race and class) must match before it can be followed. A local incarnation never travels over the wire.
+
 #### KeepAlive
 
 Once nothing has been sent for the keepalive delay (Params 0xe), `00 06` goes out at once, encoded with its CRC but bypassing the multi-buffer. EQEmu recognises it before the CRC check, counts it as traffic (`m_last_recv`), and sends its own after 9 s of silence.

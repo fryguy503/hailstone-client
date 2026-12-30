@@ -16,6 +16,13 @@ Players install them with the add-on manager on the login screen (docs/addons.md
 more than the capabilities its manifest declares. docs/scripting-reference.md lists every TLO, member, function, hook
 and struct; this page gives the rules.
 
+When [built-in Beacon pings](dev-ui.md) are enabled (they start off), the client skips the optional player copy of
+`fryguy503/hailstone-beacon` or a manually installed `beacon` library. Its files stay on disk. Turning
+off built-in pings lets an enabled add-on load under the usual policy and take over `/beacon`, `/ping`
+and `/pings`. Turning built-in pings back on unloads that optional copy. A different recorded source
+keeps its own identity. Server-supplied or required copies retain priority while active.
+Scripts invoking a ping with `/keypress` need the actions, commands and chat capabilities.
+
 #### Where plugins and scripts keep their files
 
 The folders are in the Hailstone folder (`docs/layout.md`).
@@ -2540,6 +2547,10 @@ Lua scripts (`mq`, `hs`) have no WebSocket calls.
 
 ### Plugin windows (ABI 2)
 
+Custom group and raid buttons in an add-on's Lua window can opt into
+[native click casting](ui-api.md#add-on-group-and-raid-frames) with `hs.UI.spells.ClickCastFrame`.
+Pass the roster name, spawn ID and matching incarnation before handling targeting or the context menu.
+
 A plugin's windows are Lua files in its folder, one set per UI pack:
 
 ```
@@ -3047,6 +3058,10 @@ A player who copies the same files into a UI pack makes them the pack's own, wit
   `cache/plugins/`, so the file cannot be swapped between the check and the load. The copy is named
   `<16 hex of its SHA-256>_<file name>`; once it has loaded, the copies of the same file name's other builds are
   removed. On Windows a copy another running client has loaded cannot be removed and stays until a later load.
+- Clients that start together share that folder. One at a time writes a missing copy, under the lock file
+  `cache/plugins/publish.lock` (it stays there; only the lock is let go of), and the others then use it. A client that
+  does not get the lock within 3 seconds writes without it. A write that fails refuses the plugin only when the right
+  copy is not there afterwards: Windows does not let a client replace a copy another one has loaded.
 - On Windows a plugin's (and an upscaler provider's) own imports are looked for beside the copy, in Hailstone's
   folder and in System32, never in the current folder or PATH; the client sets the same for every library loaded by
   name alone (`SetDefaultDllDirectories`, `platform::restrict_dll_search`). A plugin that needs a DLL of its own loads
@@ -3094,7 +3109,7 @@ as `config_dir` for settings and logs.
 | `instance_requirements` | before `vkCreateInstance` (Vulkan 1.3): instance extensions and the lowest Vulkan version |
 | `device_requirements` | for the picked GPU, before `vkCreateDevice`: device extensions and features (note below). Say no for a GPU it cannot run on |
 | `create` | the device made: instance, physical device, device, the one queue and its family, both `Get*ProcAddr`, and `HAILSTONE_UPSCALER_DEVICE_REACTIVE` when every frame will carry a reactive mask |
-| `resize` | render and view sizes, before the first frame and on change; the device is idle |
+| `resize` | render and view sizes, before the first frame and on change; no frame using the old resources is in flight (the device need not be idle; uploads can still run) |
 | `evaluate` | each frame: record the upscale into the given command buffer (outside rendering) |
 | `destroy` | before the device goes, when `create` succeeded. The library is unloaded right after, so every thread the provider or its runtime started has ended when it returns |
 
@@ -3733,7 +3748,9 @@ These host functions and hooks were appended later in ABI 3, after every earlier
 - An active guide started from an NPC Find row rechecks before observing its destination's position and retires its
   trail on denial.
 - With no policy, stock behaviour remains.
-- It controls UI presentation, not spawn data for scripts or native code; the player and group map stay available.
+- The marker check covers group marks and [offscreen group indicators](dev-ui.md#offscreen-group-indicators).
+  A denial suppresses both. The player's own map arrow and the spawn data available to scripts and native
+  code are independent of that check.
 
 #### Map policy
 

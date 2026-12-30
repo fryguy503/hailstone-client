@@ -5,13 +5,15 @@
 --   Spell book (SpellBookWnd)   the book's two pages and the gems side by side. A on a spell takes it (the book's
 --                               own click: sitting or mounted), then A on a gem memorizes it there;
 --                               X on a gem forgets its spell, X on a spell picks it up to move in the book and
---                               X on another slot swaps the two (the stock book's right click); Y on a spell or a
---                               gem opens its Spell Info (hs.ShowSpell, as the book's Alt + click and a gem's held
---                               right button do); LB on a memorized gem puts it on a hot button (the slot
---                               picker, lib/assign.lua), elsewhere LB / RB turn the pages. B closes the book.
+--                               X on another slot swaps the two (the stock book's right click); RS deletes a spell
+--                               after a question (hs.SpellBookDelete); Y on a spell or a gem opens its Spell Info
+--                               (hs.ShowSpell, as the book's Alt + click and a gem's held right button do); LB on a
+--                               memorized gem puts it on a hot button (the slot picker, lib/assign.lua), elsewhere
+--                               LB / RB turn the pages. B closes the book.
 --   Find (LT in the book)       the whole book as one list: search (the on-screen keys), category, level, kind,
 --                               memorized, sort; the focused spell's details (hs.SpellDetails) at the right. A
---                               memorizes it into a gem picked from a list, X moves it, Y opens its Spell Info.
+--                               memorizes it into a gem picked from a list, X moves it, RS deletes it, Y opens its
+--                               Spell Info.
 --   Spell sets (RT in the book) the character's sets as cards: A loads one onto the gems, X edits it; New set and
 --                               From gems make one. The editor puts spells from the whole book into the set's
 --                               twelve slots without memorizing anything; Y saves, B steps back.
@@ -181,7 +183,8 @@ local function sameBook(a, b)
   for _, e in ipairs(b) do bySlot[e.slot] = e end
   for _, x in ipairs(a) do
     local y = bySlot[x.slot]
-    if not y or y.id ~= x.id or y.gem ~= x.gem or y.level ~= x.level or y.name ~= x.name then return false end
+    if not y or y.id ~= x.id or y.gem ~= x.gem or y.level ~= x.level or y.name ~= x.name
+        or y.deletable ~= x.deletable then return false end
   end
   return true
 end
@@ -559,6 +562,28 @@ local function drawEditor(x0, y0, x1, y1, wx, wy)
   if W.pressed("y") then save(sets) end
 end
 
+-- Asks before RS deletes a spell: a memorized spell stays in its gem until forgotten. `slot` is its book slot.
+local function askDelete(e)
+  if not e or not e.deletable then return end
+  local text = "Delete " .. e.name .. " from your spell book? This is permanent."
+  if e.gem then text = text .. " It stays in gem " .. (e.gem + 1) .. " until you forget it." end
+  local slot, id = e.slot, e.id
+  state.confirm = { text, function()
+    API.spells.BookDelete(slot, id)
+    bookRead = -1
+  end, "Delete", "Cancel", wrap = true, spell = true }
+end
+
+-- The spell on a page slot, asked of the book only on the press.
+local function askDeleteAt(slot)
+  for _, e in ipairs(API.spells.Book() or {}) do
+    if e.slot == slot then
+      askDelete(e)
+      return
+    end
+  end
+end
+
 -- ---------------------------------------------------------------- the Find page (LT in the book)
 -- The whole book as one list, as the modern pack's book has it: a search (the on-screen keys), the category (a list
 -- with each one's count), the level, beneficial or detrimental, memorized or not, and the sort; the focused spell's
@@ -913,6 +938,7 @@ local function drawFind(x0, y0, x1, y1, wx, wy, st)
         API.spells.BookSwap(e.slot)
         bookRead = -1
       end
+      if W.pressed("rs") then askDelete(e) end
     end
     find.focused = e
   end
@@ -1035,6 +1061,7 @@ local function drawBook(x0, y0, x1, y1, wx, wy, holding, holdingSpell)
         -- X: the stock book's right click (hs.SpellBookSwap): picks the spell up to move, and X on another slot
         -- (an empty one too) swaps the two; on the same one, puts it back
         if W.pressed("x") and slot and (name ~= "" or swapSlot) then API.spells.BookSwap(slot) end
+        if W.pressed("rs") and name ~= "" and slot then askDeleteAt(slot) end
         bookFocus = { name = name, slot = slot }
       end
       if clicked and name ~= "" then API.windows.ClickChild(BOOK, "SBW_Spell" .. m, "left") end
@@ -1076,18 +1103,27 @@ local function forCharacter()
   book, byId, bookRead = {}, {}, -1
 end
 
--- (made once: the window's options and the Find page's hints are filled in, not made, each frame)
+-- (made once: the window's options and the pages' hints are filled in, not made, each frame)
 local BOOK_OPTS = { w = 1500, h = 900 }
 local FIND_HINTS_CAT = { { "a", "Choose" }, { "b", "Back" } }
 local FIND_HINTS_GEM = { { "a", "Memorize here" }, { "b", "Back" } }
-local FIND_HINTS = { { "a", "Memorize" }, { "x", "Move" }, { "y", "Spell info" }, { "lt", "Spell book" }, { "b", "Back" } }
+local FIND_HINTS = { { "a", "Memorize" }, { "x", "Move" }, { "rs", "Delete (press)" }, { "y", "Spell info" },
+  { "lt", "Spell book" }, { "b", "Back" } }
+local BOOK_HINTS = { { "a", "Take spell" }, { "x", "Move" }, { "rs", "Delete (press)" }, { "y", "Spell info" },
+  { "lb", "Page" }, { "rb", "Page" }, { "lt", "Find" }, { "rt", "Spell sets" }, { "b", "Close" } }
+-- (the same hints without Delete, for a gem: no slot to delete from)
+local BOOK_HINTS_PLAIN = { BOOK_HINTS[1], BOOK_HINTS[2], BOOK_HINTS[4], BOOK_HINTS[5], BOOK_HINTS[6],
+  BOOK_HINTS[7], BOOK_HINTS[8], BOOK_HINTS[9] }
 
 ui.window("Spell Book", function()
   forCharacter()
   if not W.shown(BOOK) then return end
-  -- shown again: back at the pages, unless a set was being edited
+  -- shown again: back at the pages (unless a set was being edited), and a stale delete question drops
   local frame = ui.GetFrameCount()
-  if frame - lastDrawn > 1 and (view == "sets" or view == "find") then view = "book" end
+  if frame - lastDrawn > 1 then
+    if state.confirm and state.confirm.spell then state.confirm = nil end
+    if view == "sets" or view == "find" then view = "book" end
+  end
   lastDrawn = frame
   -- testing: test.book.view=book|sets|find|edit<set number>|editnew in ui/settings/gamepad.txt
   local tv = ui.GetSetting("test.book.view")
@@ -1110,8 +1146,9 @@ ui.window("Spell Book", function()
     subtitle = "Pages " .. (API.windows.Text(BOOK, "SBW_LeftPageNum") or "") .. " - " .. (API.windows.Text(BOOK, "SBW_RightPageNum") or "")
     local x = "Forget"
     if bookFocus then x = st.swapSlot and (st.swapSlot == bookFocus.slot and "Put back" or "Move here") or "Move" end
-    hints = { { "a", holdingSpell and "Memorize here" or (gemFocus and "Cast" or "Take spell") }, { "x", x },
-      { "y", "Spell info" }, { "lb", gemFocus and "Hot button" or "Page" }, { "rb", "Page" }, { "lt", "Find" }, { "rt", "Spell sets" }, { "b", "Close" } }
+    BOOK_HINTS[1][2] = holdingSpell and "Memorize here" or (gemFocus and "Cast" or "Take spell")
+    BOOK_HINTS[2][2], BOOK_HINTS[5][2] = x, gemFocus and "Hot button" or "Page"
+    hints = bookFocus and bookFocus.name ~= "" and BOOK_HINTS or BOOK_HINTS_PLAIN
   elseif view == "find" then
     title, subtitle = "Find Spells", "Every spell in your book: search, filter, memorize, move"
     if find.picker == "cat" then

@@ -12,6 +12,7 @@
 #include "app/addon_install.h"
 #include "app/character_look_model.h"
 #include "app/client_app.h"
+#include "app/login_cover.h"
 #include "app/shared_memory_options.h"
 #include "assets/animation_packs.h"
 #include "assets/client_scene.h"
@@ -256,7 +257,7 @@ EarlyLoginStart early_login_start(const ClientOptions& opts, Config& config, con
             prep.drop();
         }
     }
-    out.hold = out.early_prepared && login_hold_start(normal_start, option_on, out.look.has_value(), setup);
+    out.cover = out.early_prepared && login_cover_start(normal_start, option_on, out.look.has_value(), setup);
     return out;
 }
 

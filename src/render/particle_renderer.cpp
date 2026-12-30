@@ -184,10 +184,12 @@ ParticleVertex* ParticleRenderer::room(std::uint32_t slot, std::uint32_t vertice
 
 void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, const glm::mat4& view,
                             const game::ParticleSystem& particles, float glow, std::span<const std::uint8_t> hidden,
-                            const SceneLighting* modern, bool zone_air, const SpellFill& spell_fill) {
+                            const SceneLighting* modern, bool zone_air, const SpellFill& spell_fill,
+                            std::span<const NightGlow> glows) {
     const bool motes = scene_ && zone_air && modern && modern->detail.y > 0.5f &&
                        modern->haze.z < 1.5f && modern->weather.z < 0.1f;
-    if (!motes && particles.emitters().empty()) return;
+    if (!scene_ || !modern) glows = {};
+    if (!motes && glows.empty() && particles.emitters().empty()) return;
     if (!scene_) modern = nullptr; // a preview has no scene-depth copy for the soft-particle shader
     const std::uint32_t slot = frame.frame_slot;
     if (set_version_[slot] != version_) {
@@ -213,6 +215,7 @@ void ParticleRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, 
     scene.hidden = hidden;
     scene.modern = modern;
     scene.motes = motes;
+    scene.glows = glows;
     scene.scene = scene_;
     scene.lamps = frame.particle_lamps;
     scene.spell_fill = spell_fill;

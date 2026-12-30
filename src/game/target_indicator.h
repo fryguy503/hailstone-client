@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 
+#include "game/accessibility.h"
 #include "game/combat.h"
 
 namespace hailstone {
@@ -30,6 +31,7 @@ namespace hailstone::game {
 struct TargetRingStyle {
     std::uint8_t alpha = 0xc0, red = 0xff, green = 0xff, blue = 0xff;
     float floor_offset = 1.0f;
+    int pattern = 0; // 0 plain, 1..7 the personal ring's difficulty pattern (shaders/ring_look.glsl)
 };
 
 inline constexpr std::array<std::string_view, 9> kTargetIndicatorSections{
@@ -94,8 +96,9 @@ struct TargetRingColors {
 // "RRGGBB" (hex, an optional leading '#'); nullopt for anything else.
 std::optional<std::uint32_t> parse_ring_rgb(std::string_view text);
 std::string format_ring_rgb(std::uint32_t rgb);
-// The section's style with the player's colour in place of the ini's and its alpha scaled by the opacity (at most 255).
-TargetRingStyle apply_ring_colors(const TargetRingStyle& ini, int section, const TargetRingColors& colors);
+// The display style. Color Vision may supersede the player's color and add a pattern, keeping the same opacity.
+TargetRingStyle apply_ring_colors(const TargetRingStyle& ini, int section, const TargetRingColors& colors,
+                                  const Accessibility& aids = {});
 // How far past the colour the band's core goes (0 none .. 1.4 at glow 100; 0.7 at the default).
 float target_ring_core_boost(int glow);
 

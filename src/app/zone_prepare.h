@@ -78,7 +78,9 @@ struct PreparedZone {
     std::optional<Navigator::Routes> routes;
     std::optional<render::AmbientProbe> probe;
     // The plants. Whoever knows whether the zone is outdoor starts them, on or after `land_ready`.
-    void start_flora(const GameDir& game, std::filesystem::path rules_dir, bool outdoor);
+    // `max_slope`: in place of the rules files' (assets::flora_max_slope).
+    void start_flora(const GameDir& game, std::filesystem::path rules_dir, bool outdoor,
+                     std::optional<float> max_slope = std::nullopt);
     assets::ZoneFloraTask flora;
 
     // The tasks read the zone. Until each has been waited for, nothing may change it. Last: their destructors wait.

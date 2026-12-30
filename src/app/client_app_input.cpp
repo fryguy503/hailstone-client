@@ -47,6 +47,10 @@ bool ClientApp::script_keypress(std::string_view command, int mode) {
 // KeypressHandler::ResetKeysToEqDefaults' default keys,
 // rebindable in the key window). Movement is read as held commands in update_player.
 void ClientApp::key_command(const game::KeyMap::Event& e) {
+    if (game::is_ping_command(e.command)) {
+        ping_key(e);
+        return;
+    }
     if (!e.down) return;
     // __ExecuteCmd with the interface locked (/safelock): the commands that need control of the player do nothing.
     if (conn_->interface_locked() && game::key_command_needs_control(e.command)) return;
@@ -267,34 +271,29 @@ void ClientApp::movement_command(int command, bool down, bool accept) {
 }
 
 void ClientApp::set_camera_type(int type) {
-    game::CameraSelection s{camera_type_, camera_distance_, pad_camera_distance_};
-    game::select_camera(s, type);
-    apply_camera_selection(s);
-}
-
-// Every camera change ends here, so going into the isometric camera or out of it keeps the field of view right
-// (it has its own, and the one it replaced comes back).
-void ClientApp::apply_camera_selection(const game::CameraSelection& s) {
-    if (s.type == game::kCameraIsometric && !iso()) {
+    // A saved shoulder may have been disabled while the player was knocked out.
+    if (game::is_shoulder_camera(type) && shoulder_offset_ == 0) type = game::kCameraWheelFollow;
+    if (type == camera_type_) return;
+    if (type == game::kCameraIsometric) {
         iso_saved_fov_ = camera_.fov_units;
         iso_camera_.placed = false;
         // It starts looking the way the player faces.
         iso_camera_.yaw = yaw_;
-    } else if (s.type != game::kCameraIsometric && iso()) {
+    } else if (iso()) {
         camera_.fov_units = iso_saved_fov_;
         iso_focus_distance_ = 0.0f;
     }
-    if (s.type != camera_type_) {
+    const bool switching_sides = game::is_wheel_camera(camera_type_) && game::is_wheel_camera(type);
+    if (!switching_sides) {
         // Zooming into first person carries the viewed angle over to the actor (RoF2 MouseWheelHandler).
-        if (camera_type_ == game::kCameraWheelFollow && s.type == game::kCameraFirstPerson) {
+        if (game::is_wheel_camera(camera_type_) && type == game::kCameraFirstPerson) {
             pitch_ = std::clamp(pitch_ + wheel_follow_pitch_offset_, -1.5f, 1.5f);
             step_pitch_ = 0.0f;
         }
         wheel_follow_pitch_offset_ = 0.0f;
     }
-    camera_type_ = s.type;
-    camera_distance_ = s.distance;
-    pad_camera_distance_ = s.pad_distance;
+    game::select_camera(camera_selection_, type, max_camera_distance_);
+    if (!switching_sides) drawn_camera_distance_ = camera_distance_;
 }
 
 void ClientApp::update_iso_camera(const glm::vec3& feet, float dt) {
@@ -386,16 +385,10 @@ void ClientApp::camera_command(const std::string& args) {
     save();
 }
 
-void ClientApp::toggle_view() { set_camera_type(game::toggle_view_next(camera_type_)); }
+void ClientApp::toggle_view() { set_camera_type(game::toggle_view_next(camera_type_, shoulder_offset_ > 0)); }
 
 void ClientApp::set_view(bool behind) {
-    if (!behind) {
-        set_camera_type(game::kCameraFirstPerson);
-        return;
-    }
-    game::CameraSelection s{camera_type_, camera_distance_, pad_camera_distance_};
-    game::select_behind(s, max_camera_distance_);
-    apply_camera_selection(s); // (out of the isometric camera: its own field of view goes)
+    set_camera_type(behind ? game::kCameraWheelFollow : game::kCameraFirstPerson);
 }
 
 void ClientApp::take_screenshot() {
@@ -820,7 +813,6 @@ void ClientApp::melee_test(MovementKeys& mk) {
 }
 
 void ClientApp::update_combat_input() {
-    for (const auto& e : key_events_) key_command(e);
     update_placement();
     // CEverQuest::LMouseUp (update_mouse_look: a world click, not during mouse look): ClickedPlayer, then
     // LeftClickedOnPlayer; no spawn: a door or a ground object (click_world), or, with an item on the cursor, the

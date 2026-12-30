@@ -60,10 +60,8 @@ void Renderer::prepare_zone_programs() {
           shared + HAILSTONE_ZONE_POINT_SHADOW_FRAG_SHADER);
     build(ZoneMirror, vertex + HAILSTONE_ZONE_MIRROR_VERT_SHADER + end, shared + HAILSTONE_ZONE_MIRROR_FRAG_SHADER);
 
-    GLint alignment = 1;
-    gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
-    zone_push_stride = (sizeof(ZoneRun::push) + static_cast<std::size_t>(alignment) - 1) /
-                       static_cast<std::size_t>(alignment) * static_cast<std::size_t>(alignment);
+    const auto align = static_cast<std::size_t>(std::max(block_alignment, 1));
+    zone_push_stride = (sizeof(ZoneRun::push) + align - 1) / align * align;
     gl.GenVertexArrays(1, &zone_vao);
     gl.GenBuffers(1, &zone_pushes);
     gl.GenBuffers(1, &zone_scene);
@@ -100,6 +98,21 @@ void Renderer::zone_data_texture(GLuint texture, std::uint32_t rows) {
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32UI, static_cast<GLsizei>(kZoneTexels), static_cast<GLsizei>(rows), 0,
                   GL_RGBA_INTEGER, GL_UNSIGNED_INT, nullptr);
+}
+
+// Like the bone palette, keep the storage while the new frame fits. The shaders address rows by
+// offset, never by texture height. All three passes can reuse the CPU scratch space after TexSubImage2D.
+void Renderer::upload_frame(GLuint texture, std::uint32_t& capacity, std::uint32_t rows) {
+    gl.ActiveTexture(GL_TEXTURE0 + kZoneFrameUnit);
+    if (rows > capacity) {
+        zone_data_texture(texture, rows);
+        capacity = rows;
+    } else {
+        gl.BindTexture(GL_TEXTURE_2D, texture);
+    }
+    gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(kZoneTexels), static_cast<GLsizei>(rows),
+                     GL_RGBA_INTEGER, GL_UNSIGNED_INT, frame_data.data());
+    gl.ActiveTexture(GL_TEXTURE0);
 }
 
 // The light grid's three buffers copied into zone_grid, each from a row of its own. Kept while the host's buffers are
@@ -164,8 +177,6 @@ void Renderer::prepare_zone(const Frame& frame) {
     const Zone* z = frame.zone;
     if (!z || !z->run_count) return;
     prepare_zone_programs();
-    GLint block_limit = 0;
-    gl.GetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &block_limit);
     if (!z->scene || z->scene_bytes > static_cast<std::uint32_t>(block_limit) || !z->textures || !z->texture_count ||
         !z->runs)
         throw std::runtime_error("invalid zone");
@@ -207,18 +218,14 @@ void Renderer::prepare_zone(const Frame& frame) {
     const std::size_t texels = (shadows_at + round16(shadows)) / 16;
     const auto rows = static_cast<std::uint32_t>(std::max<std::size_t>((texels + kZoneTexels - 1) / kZoneTexels, 1));
     if (rows > static_cast<std::uint32_t>(texture_limit)) throw std::runtime_error("the zone's frame data is too large");
-    zone_frame_data.assign(std::size_t{rows} * kZoneTexels * 4, 0);
-    auto* bytes = reinterpret_cast<std::byte*>(zone_frame_data.data());
+    frame_data.assign(std::size_t{rows} * kZoneTexels * 4, 0);
+    auto* bytes = reinterpret_cast<std::byte*>(frame_data.data());
     if (constants) std::memcpy(bytes, z->lamp_constants, constants);
     if (motions) std::memcpy(bytes + motions_at, z->motions, motions);
     if (shadows) std::memcpy(bytes + shadows_at, z->lamp_shadows, shadows);
     zone_at[3] = static_cast<std::uint32_t>(motions_at / 16);
     zone_lamp_shadows_at = static_cast<std::uint32_t>(shadows_at / 16);
-    gl.ActiveTexture(GL_TEXTURE0 + kZoneFrameUnit);
-    zone_data_texture(zone_frame, rows);
-    gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(kZoneTexels), static_cast<GLsizei>(rows),
-                     GL_RGBA_INTEGER, GL_UNSIGNED_INT, zone_frame_data.data());
-    gl.ActiveTexture(GL_TEXTURE0);
+    upload_frame(zone_frame, zone_frame_rows, rows);
     zone = z;
 }
 
@@ -277,6 +284,9 @@ void Renderer::draw_zone_runs(const ZoneRange& range, ZoneProgram kind) {
     std::array<std::uint32_t, 12> slots{};
     std::int64_t first_instance = -1;
     ZoneProgram used = kZonePrograms;
+    int colour_enabled = -1, matching_depth = -1;
+    gl.Enable(GL_DEPTH_TEST);
+    RangeState state;
     int covering = -1; // unknown for the program in use
     int staged = -1;   // its kScenePass, likewise
     for (std::uint32_t i = range.first; i < range.first + range.count; ++i) {
@@ -287,36 +297,40 @@ void Renderer::draw_zone_runs(const ZoneRange& range, ZoneProgram kind) {
             throw std::runtime_error("invalid zone run");
         const bool depth_only = run.pass == kZonePassDepth || run.pass == kZonePassDepthSolid;
         const ZoneProgram program = kind == ZoneScene && depth_only ? ZoneDepthPass : kind;
-        if (program != used) {
+        const bool changed_program = program != used;
+        if (changed_program) {
             used = program;
             gl.UseProgram(zone_programs[program].id);
             gl.Uniform4uiv(zone_programs[program].at, 1, zone_at.data());
             if (zone_programs[program].lamp_shadows_at >= 0)
                 gl.Uniform1ui(zone_programs[program].lamp_shadows_at, zone_lamp_shadows_at);
-            slots.fill(~0u); // set again for this program
             covering = -1;
             staged = -1;
         }
-        // zone.frag's ZonePush: tex, tex2 (slot 4, mode, flags, the maps), params (its w the height map's slot).
+        // Only the colour pass reads the full ZonePush. The mirror has its own layout (plane_slot.y),
+        // and depth and shadow passes only sample tex.x for the alpha test.
         std::array<std::uint32_t, 12> named{};
-        std::copy_n(run.push, 4, named.begin());
-        named[4] = run.push[4];
-        named[5] = run.push[7] & 0xffffu;
-        named[6] = run.push[7] >> 16;
-        named[7] = static_cast<std::uint32_t>(std::bit_cast<float>(run.push[11]) + 0.5f);
-        named[8] = z.mirror_slot;
-        // zone_mirror.frag's: the draw's slot in plane_slot.y.
-        if (kind == ZoneMirror) named[0] = static_cast<std::uint32_t>(std::bit_cast<float>(run.push[17]));
-        // Only the colour pass reads all of them; the others' alpha test reads tex.x.
-        const GLuint units = program == ZoneScene ? kZoneMaterials : 1;
-        if (named != slots) {
-            slots = named;
-            gl.Uniform4uiv(zone_programs[program].slots, 3, slots.data());
+        if (program == ZoneScene) {
+            std::copy_n(run.push, 5, named.begin());
+            named[5] = run.push[7] & 0xffffu;
+            named[6] = run.push[7] >> 16;
+            named[7] = static_cast<std::uint32_t>(std::bit_cast<float>(run.push[11]) + 0.5f);
+            named[8] = z.mirror_slot;
+        } else if (kind == ZoneMirror) {
+            named[0] = static_cast<std::uint32_t>(std::bit_cast<float>(run.push[17]));
+        } else {
+            named[0] = run.push[0];
         }
-        for (GLuint k = 0; k < units; ++k) {
-            const GLuint texture = k == 8 && z.mirror.count && kind == ZoneScene && zone_reflection ? zone_reflection
-                                                                                                  : handle(named[k]);
-            if (texture != bound[k]) fixed(k, GL_TEXTURE_2D, bound[k] = texture);
+        const GLuint units = program == ZoneScene ? kZoneMaterials : 1;
+        if (changed_program || named != slots) {
+            gl.Uniform4uiv(zone_programs[program].slots, 3, named.data());
+            for (GLuint k = 0; k < units; ++k) {
+                if (!changed_program && named[k] == slots[k]) continue;
+                const bool use_mirror = k == 8 && z.mirror.count && kind == ZoneScene && zone_reflection;
+                const GLuint texture = use_mirror ? zone_reflection : handle(named[k]);
+                if (texture != bound[k]) fixed(k, GL_TEXTURE_2D, bound[k] = texture);
+            }
+            slots = named;
         }
 
         if (run.first_instance != first_instance) {
@@ -327,15 +341,6 @@ void Renderer::draw_zone_runs(const ZoneRange& range, ZoneProgram kind) {
         }
         gl.BindBufferRange(GL_UNIFORM_BUFFER, PushBlock, zone_pushes, static_cast<GLintptr>(i * zone_push_stride),
                            static_cast<GLsizeiptr>(sizeof(ZoneRun::push)));
-        // The sun's and lamps' casters are drawn from both sides, as Vulkan's (thin walls and cards).
-        if (run.two_sided || kind == ZoneCaster || kind == ZoneLamp) {
-            gl.Disable(GL_CULL_FACE);
-        } else {
-            gl.Enable(GL_CULL_FACE);
-            // The picture is upside down for OpenGL (kVertex), which turns a triangle's winding round, and the water's
-            // reflection turns it round once more.
-            gl.FrontFace((run.front_ccw != 0) != (kind == ZoneMirror) ? GL_CW : GL_CCW);
-        }
         const bool blended = kind == ZoneScene && (run.pass == 1 || run.pass == 2);
         const bool equal = kind == ZoneScene && (run.pass == kZonePassEqual || run.pass == kZonePassFetched);
         // The pre-pass too: it leaves the depth of the samples the colour pass covers.
@@ -347,21 +352,19 @@ void Renderer::draw_zone_runs(const ZoneRange& range, ZoneProgram kind) {
             staged = stage;
             gl.Uniform1i(zone_programs[program].scene_pass, stage);
         }
-        gl.ColorMask(!(depth_only && kind == ZoneScene), !(depth_only && kind == ZoneScene),
-                     !(depth_only && kind == ZoneScene), !(depth_only && kind == ZoneScene));
-        gl.Enable(GL_DEPTH_TEST);
-        gl.DepthFunc(equal ? GL_EQUAL : GL_LEQUAL);
-        gl.DepthMask(blended || equal ? GL_FALSE : GL_TRUE);
-        if (blended) {
-            gl.Enable(GL_BLEND);
-            // The scene's alpha is the AO's share (ao_share.glsl): both take from it what they cover, a layer of the
-            // ground keeps what its base wrote.
-            const GLenum kept = run.ground_overlay ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA;
-            if (run.pass == 1) gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, kept);
-            else gl.BlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, kept);
-        } else {
-            gl.Disable(GL_BLEND);
+        const bool write_colour = !(depth_only && kind == ZoneScene);
+        if (colour_enabled != write_colour) {
+            colour_enabled = write_colour;
+            gl.ColorMask(write_colour, write_colour, write_colour, write_colour);
         }
+        if (matching_depth != equal) {
+            matching_depth = equal;
+            gl.DepthFunc(equal ? GL_EQUAL : GL_LEQUAL);
+        }
+        // Thin walls cast from both sides. Reflection reverses the winding a second time.
+        const bool cull = !run.two_sided && kind != ZoneCaster && kind != ZoneLamp;
+        state.apply(gl, cull, (run.front_ccw != 0) != (kind == ZoneMirror), !blended && !equal, staged,
+                    run.ground_overlay != 0);
         gl.DrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(run.index_count), GL_UNSIGNED_INT,
                                  reinterpret_cast<const void*>(std::uintptr_t{run.first_index} * sizeof(std::uint32_t)),
                                  static_cast<GLsizei>(run.instance_count));

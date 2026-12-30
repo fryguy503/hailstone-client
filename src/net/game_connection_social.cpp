@@ -30,6 +30,7 @@
 #include "net/chat_server.h"
 #include "net/group_packets.h"
 #include "net/game_connection.h"
+#include "net/ping_transport.h"
 #include "core/process_serial.h"
 #include "plugin/hooks.h"
 #include "net/notice_packets.h"
@@ -76,32 +77,28 @@ std::string base_name(std::string n) {
     return n;
 }
 
-std::uint32_t nearest_raid_assist_target(const game::WorldState& world,
-                                         const std::array<std::uint32_t, 4>& assist_targets) {
-    const auto* player = world.player();
-    if (!player) return 0;
-    std::uint32_t nearest = 0;
-    float best_distance = 1'000'000.0f;
-    // RoF2 @0x55e8b0 checks raid slots in order and uses horizontal Manhattan distance, keeping the first tie.
-    for (std::size_t slot = 1; slot < assist_targets.size(); ++slot) {
-        const auto id = assist_targets[slot];
-        if (!id) continue;
-        const auto target = world.spawns.find(id);
-        if (target == world.spawns.end()) continue;
-        const auto delta = target->second.position - player->position;
-        const float distance = std::abs(delta.x) + std::abs(delta.y);
-        if (distance < best_distance) {
-            best_distance = distance;
-            nearest = id;
-        }
-    }
-    return nearest;
-}
-
 // "short.Name" (UCS senders and ignore entries) -> "Name".
 std::string after_last_dot(const std::string& s) {
     auto dot = s.rfind('.');
     return dot == std::string::npos ? s : s.substr(dot + 1);
+}
+
+// A bubble needs a unique spawn. Even an ambiguous NPC or pet name rules out reading local
+// dialogue as a player message when the server sends a display name instead of a spawn name.
+struct DisplayedNpc {
+    const game::Spawn* speaker = nullptr;
+    bool ambiguous = false;
+};
+
+DisplayedNpc displayed_npc(const game::WorldState& world, std::string_view name) {
+    DisplayedNpc match;
+    if (name.empty()) return match;
+    for (const auto& [id, spawn] : world.spawns) {
+        if (spawn.is_corpse || !spawn.is_npc || !game::display_name_iequals(spawn.name, name)) continue;
+        if (match.speaker) return {nullptr, true};
+        match.speaker = &spawn;
+    }
+    return match;
 }
 
 ChatEvent::Kind kind_of_channel(std::uint32_t channel) {
@@ -177,6 +174,7 @@ bool GameConnection::other_deity_team(const game::Spawn& s) const {
 }
 
 void GameConnection::reset_social_for_zone() {
+    reset_ping_relay();
     social_.follow_id = 0;
     enhanced_follow_.reset();
     if (follow_generation_ != std::numeric_limits<std::uint64_t>::max()) ++follow_generation_;
@@ -381,7 +379,7 @@ bool GameConnection::soulmark_command(std::string_view handler, std::string_view
     return true;
 }
 
-void GameConnection::send_command(const std::string& typed) {
+void GameConnection::send_command(const std::string& typed, CommandSource source) {
     if (iequals(typed, "/chatcopy off")) {
         chat_copy_recipient_.clear();
         discard_questions([](const Confirmation& c) { return c.id == kConfirmChatCopy; });
@@ -441,12 +439,21 @@ void GameConnection::send_command(const std::string& typed) {
         if (word == "/camera" && client_commands_ && client_commands_("Hailstone_camera", std::string(rest))) return;
         if (word == "/chatmanager" && client_commands_ && client_commands_("Hailstone_chatmanager", std::string(rest)))
             return;
+        if (word == "/clickcast" && client_commands_ && client_commands_("Hailstone_clickcast", std::string(rest)))
+            return;
+        if (word == "/recent" && client_commands_ && client_commands_("Hailstone_recent", std::string(rest)))
+            return;
         if (word == "/chattabs" && client_commands_ && client_commands_("Hailstone_chattabs", std::string(rest)))
             return;
         // The selected-actor guide can be offered to everyone. The named GM command still uses its stock admission.
         if (word == "/find" && rest.find_first_not_of(" \t") == std::string_view::npos && !pstatus_.dead &&
             client_commands_ && client_commands_("Cmd_find", {})) return;
+        if (word == "/settingsprofiles" && client_commands_ &&
+            client_commands_("Hailstone_settingsprofiles", std::string(rest)))
+            return;
         if (word == "/import" && client_commands_ && client_commands_("Hailstone_import", std::string(rest)))
+            return;
+        if (word == "/keydiagnostics" && client_commands_ && client_commands_("Hailstone_keydiagnostics", std::string(rest)))
             return;
         if (word == "/layoutprofiles" && client_commands_ && client_commands_("Hailstone_layoutprofiles", std::string(rest)))
             return;
@@ -474,11 +481,11 @@ void GameConnection::send_command(const std::string& typed) {
         system(538); // You may not use that command while dead.
         return;
     }
-    if (!run_slash_command(cl.index, cl.args))
+    if (!run_slash_command(cl.index, cl.args, source))
         chat(ChatEvent::Kind::System, std::format("{} is not supported by this client yet.", cmd.name));
 }
 
-bool GameConnection::run_slash_command(std::size_t index, const std::string& args) {
+bool GameConnection::run_slash_command(std::size_t index, const std::string& args, CommandSource source) {
     const auto& cmd = game::slash_commands()[index];
     const std::string_view h = cmd.handler;
     const std::string name = cmd.name;
@@ -665,7 +672,7 @@ bool GameConnection::run_slash_command(std::size_t index, const std::string& arg
     }
 
     // ---- commands handled elsewhere in the connection
-    if (h == "Cmd_camp") { camp_command(args); return true; }
+    if (h == "Cmd_camp") { camp_command(args, source); return true; }
     if (h == "Cmd_attack") { attack_command(args); return true; }
     if (h == "Cmd_sit") {
         // Cmd_sit @0x4e8620: "off" stands a sitting player; anything else sits.
@@ -1058,8 +1065,10 @@ bool GameConnection::handle_zone_chat_notice(const AppPacket& p) {
                 auto line = fmt_eq(files_->strings, 1451, {name, message->text});
                 auto presentation = chat_presentation(2, actor.name, name, message->text, &actor);
                 presentation.body = message->text;
+                auto speech = make_chat_speech(&actor, ChatEvent::Kind::Group);
+                speech.incoming = actor.id != world_.player_id && !actor.is_npc && !actor.is_corpse && !is_ignored(name);
                 chat(ChatEvent::Kind::Group, std::move(line), 0, 0x102, std::move(name), std::nullopt, true, false, 0,
-                     std::move(presentation), make_chat_speech(&actor, ChatEvent::Kind::Group));
+                     std::move(presentation), std::move(speech));
             }
             break;
         }
@@ -1084,14 +1093,7 @@ const game::Spawn* GameConnection::speech_spawn(std::string_view name) const {
     if (name.empty()) return nullptr;
     for (const auto& [id, spawn] : world_.spawns)
         if (!spawn.is_corpse && iequals(name, spawn.name)) return &spawn;
-    const game::Spawn* match = nullptr;
-    for (const auto& [id, spawn] : world_.spawns) {
-        if (spawn.is_corpse || !spawn.is_npc || !game::display_name_iequals(spawn.name, name)) continue;
-        // The server can send a display name for an NPC or pet rather than its numbered spawn name.
-        if (match) return nullptr;
-        match = &spawn;
-    }
-    return match;
+    return displayed_npc(world_, name).speaker;
 }
 
 ChatEvent::Speech GameConnection::make_chat_speech(const game::Spawn* spawn, ChatEvent::Kind kind, std::string_view body,
@@ -1182,6 +1184,9 @@ void GameConnection::handle_channel_message(const ChannelMessage& m) {
     f.sender_ignored = std::any_of(social_.ignored.begin(), social_.ignored.end(),
                                    [&](const std::string& ig) { return iequals(after_last_dot(ig), m.sender); });
     if (!game::chat_line_shown(f, chat_filters_)) return;
+    // Hailstone extension: readable ping copies honor the same ignore list as their markers.
+    // RoF2 normally exempts GM speech. Keep that exemption for everything except these party and raid copies.
+    if (f.sender_ignored && (m.channel == 2 || m.channel == 15) && m.message.starts_with("[PING] ")) return;
     if (m.channel == 20) {
         // the chat server's text as it is, in the colour the packet gives (ChatMessage +0xa4)
         // (Hailstone: "<name> tells <channel>:<n>, '...'" keeps its speaker, for the modern chat's name links)
@@ -1234,11 +1239,22 @@ void GameConnection::handle_channel_message(const ChannelMessage& m) {
     auto presentation = chat_presentation(static_cast<int>(m.channel), m.sender, sender_name, text, sender);
     const auto kind = kind_of_channel(m.channel);
     const bool shares_body = language.empty() && (game::own_chat_echo(m.channel) != 0 || m.channel == 7 || m.channel == 14 || m.channel == 17);
-    const auto* visible_speaker = sender;
-    if (chat_speech_enabled_ && !visible_speaker && (kind == ChatEvent::Kind::Say || kind == ChatEvent::Kind::Emote))
-        visible_speaker = speech_spawn(m.sender);
+    // Local dialogue can use a nearby NPC's display name even with bubbles off. A tell or
+    // raid message can come from a player in another zone who happens to share that name.
+    DisplayedNpc npc;
+    if (!sender && (kind == ChatEvent::Kind::Say || kind == ChatEvent::Kind::Shout ||
+                    (chat_speech_enabled_ && kind == ChatEvent::Kind::Emote)))
+        npc = displayed_npc(world_, m.sender);
+    const auto* visible_speaker = sender || kind == ChatEvent::Kind::Shout ? sender : npc.speaker;
     auto speech = make_chat_speech(visible_speaker, kind, shares_body ? std::string_view{} : std::string_view(text));
+    // Do not let a trimmed NPC name match a player's rule. Ignored senders stay silent even on
+    // channels where the client displays their messages. A language prefix keeps the body out
+    // of compact chat formatting, but the already filtered words are still available for speech.
+    speech.incoming = kind != ChatEvent::Kind::Other && kind != ChatEvent::Kind::Emote && !f.sender_ignored &&
+                      sender_name == m.sender && !npc.speaker && !npc.ambiguous &&
+                      (!sender || (!sender->is_npc && !sender->is_corpse));
     if (shares_body) presentation.body = std::move(text);
+    else if (speech.incoming && speech.body.empty()) speech.body = std::move(text);
     chat(kind, std::move(line), 0, color_of_channel(m.channel), std::move(sender_name),
          std::nullopt, true, false, 0, std::move(presentation), std::move(speech));
 }
@@ -1460,7 +1476,7 @@ void GameConnection::assist_command(const std::string& args) {
             const auto id = leadership_.assist_targets[0];
             if (world_.spawns.contains(id)) target = id;
         } else if (iequals(args, files_->strings.has(8787) ? fmt_eq(files_->strings, 8787) : "raid")) {
-            target = nearest_raid_assist_target(world_, leadership_.assist_targets);
+            target = game::nearest_raid_assist_target(world_, leadership_.assist_targets);
         }
         // Both modes send the assist's target to the zone for validation, then the normal OP_Assist reply selects it.
         // Keep the player-name fallback when the slot is empty or the cached spawn has not loaded.
@@ -2678,6 +2694,64 @@ void GameConnection::ignore_command(const std::string& args) {
     if (!chat_server_->send_command("ignoreplayer " + who)) system(4529);
 }
 
+// Both the offer and the subscription belong to a single zone session.
+void GameConnection::reset_ping_relay() {
+    ping_sharing_ = ping_relay_offered_ = ping_subscribed_ = false;
+    ping_inbox_.clear();
+}
+
+void GameConnection::offer_ping_relay(bool offered) {
+    if (ping_relay_offered_ == offered) return;
+    ping_relay_offered_ = offered;
+    ping_inbox_.clear();
+    // A withdrawn offer also withdraws permission to use the opcode.
+    if (!offered) ping_subscribed_ = false;
+    else set_ping_sharing(ping_sharing_);
+}
+
+void GameConnection::set_ping_sharing(bool enabled) {
+    if (ping_sharing_ != enabled) ping_inbox_.clear();
+    ping_sharing_ = enabled;
+    if (ping_relay_offered_ && ping_subscribed_ != enabled && in_zone_before_exit() && !zone_change_pending_ &&
+        send_zone(encode_ping_subscription(enabled))) ping_subscribed_ = enabled;
+}
+
+std::string_view GameConnection::ping_status() const {
+    if (!ping_sharing_) return "idle";
+    return ping_subscribed_ && in_zone_before_exit() && !zone_change_pending_ ? "ready" : "unavailable";
+}
+
+std::string_view GameConnection::send_ping(std::string_view payload) {
+    const auto status = ping_status();
+    if (status != "ready") return status;
+    if (chat_blocked_) return "chat blocked";
+    const auto request = encode_ping_request(payload);
+    if (!request.opcode) return "invalid payload";
+    return send_zone(request) ? "" : "unavailable";
+}
+
+void GameConnection::handle_ping_relay(const AppPacket& p) {
+    // Bound work for a stalled consumer and suppress adjacent repeats.
+    auto& inbox = ping_inbox_;
+    if (ping_status() != "ready" || inbox.size() >= 32) return;
+    auto message = decode_ping_relay(p);
+    if (!message || iequals(message->sender, character_) || is_ignored(message->sender)) return;
+    if (!inbox.empty() && iequals(inbox.back().sender, message->sender) && inbox.back().payload == message->payload) return;
+    inbox.push_back({std::move(message->sender), std::move(message->payload)});
+}
+
+std::optional<GameConnection::PingMessage> GameConnection::poll_ping() {
+    auto& inbox = ping_inbox_;
+    if (!inbox.empty() && ping_status() != "ready") inbox.clear();
+    while (!inbox.empty()) {
+        auto ping = std::move(inbox.front());
+        inbox.pop_front();
+        // /ignore can change after the message arrived but before the next frame draws it.
+        if (!is_ignored(ping.sender)) return ping;
+    }
+    return std::nullopt;
+}
+
 // Hailstone extension. Preserve the real UCS slot numbers, including when another channel
 // leaves. Sending by name (#name) keeps an in-flight renumbering from changing the audience.
 bool GameConnection::addon_ucs_joined(std::string_view channel) const {
@@ -2984,6 +3058,14 @@ void GameConnection::handle_chat_server_event(const ChatServerEvent& e) {
             }
             auto speech = color == 0x101 ? make_chat_speech(spawn, ChatEvent::Kind::Tell) : ChatEvent::Speech{};
             if (color == 0x134 && me) speech = make_chat_speech(world_.player(), ChatEvent::Kind::Tell, text);
+            // UCS sends both short.Name and SOE.EQ.short.Name. A namesake on another world must
+            // not inherit a local friend's or raid member's permissions.
+            std::string_view identity = e.sender;
+            if (identity.starts_with("SOE.EQ.")) identity.remove_prefix(7);
+            const auto separator = identity.rfind('.');
+            speech.incoming = !me && !sender.empty() && (presentation.channel == 7 || presentation.channel_number > 0) &&
+                              (separator == std::string_view::npos ||
+                               iequals(identity.substr(0, separator), chat_server_->server_short_name()));
             chat(ChatEvent::Kind::Other, std::move(line), 0, color, {}, std::nullopt, true, false, 0,
                  std::move(presentation), std::move(speech));
         }
@@ -3029,6 +3111,7 @@ void GameConnection::handle_world_social(Op op, const AppPacket& p) {
         if (auto list = decode_guilds_list(p)) {
             guild_.names.clear();
             for (auto& g : *list) guild_.names[g.id] = std::move(g.name);
+            if (group_.active) remember_teammates();
             log::debug("guilds list: {} guilds", guild_.names.size());
         }
         break;
@@ -3190,6 +3273,7 @@ void GameConnection::handle_social(Op op, const AppPacket& p) {
     case Op::GuildDirectoryNameUpdate:
     case Op::GuildIdReassignment:
         handle_guild_directory(op, p);
+        if (group_.active) remember_teammates();
         break;
     case Op::GuildCreationResult:
         if (auto result = decode_guild_creation_result(p)) {

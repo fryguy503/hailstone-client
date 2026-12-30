@@ -150,8 +150,18 @@ struct PackRig {
         lua_settop(L, 0);
         return v;
     }
-    bool saw(const std::string& needle) { return truth("saw('" + needle + "')"); }
-    bool called(const std::string& needle) { return truth("called('" + needle + "')"); }
+    static std::string luaLiteral(const std::string& s) {
+        std::string out = "'";
+        for (const char c : s) {
+            if (c == '\\' || c == '\'') { out += '\\'; out += c; }
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else out += c;
+        }
+        return out + "'";
+    }
+    bool saw(const std::string& needle) { return truth("saw(" + luaLiteral(needle) + ")"); }
+    bool called(const std::string& needle) { return truth("called(" + luaLiteral(needle) + ")"); }
     // The middle of the InvisibleButton `id` as last drawn.
     ImVec2 centre(const std::string& id) {
         REQUIRE(luaL_dostring(L, ("local r = rects['" + id + "'] if not r then return nil end "
@@ -961,6 +971,146 @@ TEST_CASE("UI packs: the spell set editor is the character's: another character,
         CHECK_FALSE(r.called("save"));
         CHECK(r.no_errors());
     }
+}
+
+TEST_CASE("UI packs (modern): the spell book's Delete asks first and deletes once through the server call") {
+    PackRig r("modern");
+    r.run(R"lua(
+fake.shown.SpellBookWnd = true
+fake.book = {
+  { slot = 0, id = 200, name = "Courage", icon = 1, level = 1, mana = 0, castTime = 0, recastTime = 0, range = 0,
+    endurance = 0, beneficial = true, skillName = "", categoryName = "Buffs", subcategoryName = "", gem = 0,
+    deletable = true },
+  { slot = 1, id = 201, name = "Cure", icon = 2, level = 2, mana = 10, castTime = 1000, recastTime = 0, range = 100,
+    endurance = 0, beneficial = true, skillName = "", categoryName = "Heals", subcategoryName = "",
+    deletable = false },
+}
+fake.state = { open = true, sitting = true, sittingOrMounted = true, usableGems = 8,
+  gems = { 200, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 } }
+hs.SpellBook = function() return fake.book end
+hs.SpellBookState = function() return fake.state end
+hs.SpellBookDelete = function(slot, id) calls[#calls + 1] = "delete " .. slot .. " " .. id return true end
+hs.SpellIcon = function() return nil end
+hs.SpellDetails = function() return "Courage", "" end
+hs.Gauge = function() return 1 end
+ui.SetSetting("test.book.select", "200")
+local Text, TextDisabled = ui.Text, ui.TextDisabled
+ui.Text = function(s, ...) seen[#seen + 1] = s return Text(s, ...) end
+ui.TextDisabled = function(s, ...) seen[#seen + 1] = s return TextDisabled(s, ...) end
+local Button = ui.Button
+ui.Button = function(id, ...)
+  local clicked = Button(id, ...)
+  if clickButton == id then clickButton = nil return true end
+  return clicked
+end
+local InputText = ui.InputText
+ui.InputText = function(id, ...)
+  if id == "##search" and focusSearch then focusSearch = false ui.SetKeyboardFocusHere() end
+  return InputText(id, ...)
+end
+)lua");
+    r.s->frames(3);
+    REQUIRE(r.saw("Courage"));
+    const auto press_delete = [&] {
+        r.run("ui.SetWindowFocus('Spell Book###modern.SpellBookWnd')");
+        r.s->frames(1);
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Delete, true);
+        r.s->frames(1);
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Delete, false);
+        r.s->frames(1);
+    };
+    const auto click = [&](const char* id) {
+        const ImVec2 p = r.centre(id);
+        r.mouse_to(p);
+        r.button(ImGuiMouseButton_Left, true);
+        r.button(ImGuiMouseButton_Left, false);
+        r.s->frames(20); // (past ImGui's double-click window)
+    };
+    r.run("seen, calls = {}, {}");
+    press_delete();
+    CHECK(r.saw("Delete Courage from your spell book?"));
+    CHECK(r.saw("It stays in gem 1 until you forget it."));
+    CHECK(r.truth("#calls == 0"));
+    r.run("seen, calls = {}, {}; clickButton = 'Cancel##spell'");
+    r.s->frames(2);
+    CHECK(r.truth("#calls == 0"));
+    r.run("seen = {}");
+    r.s->frames(1);
+    CHECK_FALSE(r.saw("Delete Courage from your spell book?"));
+    r.run("seen, calls = {}, {}");
+    press_delete();
+    REQUIRE(r.saw("Delete Courage from your spell book?"));
+    r.run("clickButton = 'Delete##spell'");
+    r.s->frames(2);
+    CHECK(r.truth("#calls == 1 and calls[1] == 'delete 0 200'"));
+    r.run("seen = {}");
+    r.s->frames(1);
+    CHECK_FALSE(r.saw("Delete Courage from your spell book?"));
+    click("##r1"); // spell 201: not deletable
+    r.run("seen, calls = {}, {}");
+    press_delete();
+    CHECK_FALSE(r.saw("Delete Courage from your spell book?"));
+    CHECK(r.truth("#calls == 0"));
+    click("##r0");
+    r.run("seen, calls = {}, {}");
+    press_delete();
+    REQUIRE(r.saw("Delete Courage from your spell book?"));
+    r.run("fake.name = 'Bravo'");
+    r.s->frames(2);
+    r.run("seen = {}");
+    r.s->frames(1);
+    CHECK_FALSE(r.saw("Delete Courage from your spell book?"));
+    CHECK(r.truth("#calls == 0"));
+    click("##r0");
+    r.run(R"lua(
+seen, calls = {}, {}
+ui.SetWindowFocus("Spell Book###modern.SpellBookWnd")
+focusSearch = true
+)lua");
+    r.s->frames(3);
+    REQUIRE(r.truth("ui.GetIO().typing"));
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Delete, true);
+    r.s->frames(1);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Delete, false);
+    r.s->frames(1);
+    CHECK_FALSE(r.saw("Delete Courage from your spell book?"));
+    CHECK(r.truth("#calls == 0"));
+    CHECK(r.no_errors());
+}
+
+TEST_CASE("UI packs (modern): a spell book gem whose spell left the book still shows it") {
+    PackRig r("modern");
+    lua_pushlightuserdata(r.L, &r);
+    lua_setglobal(r.L, "testSpellIcon");
+    r.run(R"lua(
+fake.shown.SpellBookWnd = true
+fake.shown.CastSpellWnd = false -- (its own gem strip asks GemInfo too; keep the calls to the book's)
+fake.book = {}
+fake.state = { open = true, sitting = true, sittingOrMounted = true, usableGems = 8,
+  gems = { 300, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 } }
+hs.SpellBook = function() return fake.book end
+hs.SpellBookState = function() return fake.state end
+hs.SpellIcon = function() return nil end
+hs.SpellDetails = function() return "", "" end
+hs.Gauge = function() return 1 end
+hs.GemInfo = function(win, id)
+  calls[#calls + 1] = "geminfo " .. win .. "." .. id
+  if win == "CastSpellWnd" and id == "CSPW_Spell0" then
+    return { tex = testSpellIcon, u0 = 0, v0 = 0, u1 = 1, v1 = 1,
+      tooltip = "Orphan Spell\nLevel 10  \xC2\xB7  Buffs" }
+  end
+  return {}
+end
+local tip = ui.SetTooltip
+ui.SetTooltip = function(text) calls[#calls + 1] = "tip " .. text return tip(text) end
+)lua");
+    r.s->frames(3);
+    CHECK(r.called("geminfo CastSpellWnd.CSPW_Spell0"));
+    CHECK_FALSE(r.called("geminfo CastSpellWnd.CSPW_Spell1"));
+    r.mouse_to(r.centre("##gem0"));
+    r.s->frames(2);
+    CHECK(r.called("tip Gem 1: Orphan Spell\nRight-click to forget"));
+    CHECK(r.no_errors());
 }
 
 TEST_CASE("UI packs (modern): the Lua social editor is the character's: another character, or a camp, closes it") {

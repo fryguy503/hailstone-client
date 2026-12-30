@@ -13,6 +13,7 @@ Hailstone works on any EQEmu server as is. A server can add the following featur
 - **zone connections for the map's zone finder**: every zone point the server's expansion and content flags allow,
   so the World view can route between zones the player has not visited (below);
 - **exact group and pet vitals** show current and maximum values for members and pets in the same zone (off by default).
+- **Beacon pings** relay same-zone markers between group and raid members with pings enabled.
 
 This folder uses a Lua quest script: no C++ changes, rebuild or opcode edits. It runs next to the
 server's own quests (Perl or Lua) without replacing any. Tested on EQEmu 23.10.3 with the PEQ quests.
@@ -194,6 +195,7 @@ after `#reloadquest`.
 | `server_management_history` | 0 | number of recognized backup pairs to keep (0: keep all) |
 | `group_declines` | 1 | tell the inviter when a RoF2 client declines a group invitation |
 | `group_vitals` | 0 | send exact group and pet vitals in the same zone (set to 1 to enable) |
+| `pings` | 1 | offer the same-zone Beacon relay (set to 0 for readable chat calls only) |
 | `files_rescan` | 300 | seconds the `client_files/` list is kept before a player's request looks at the folder again (never under 30) |
 | `files_chunks_per_second` | 768 | file pieces (32 KB each) one player is sent in a second; more wait their turn (0: no limit) |
 | `files_chunks_per_second_zone` | 1024 | file pieces all of the zone's players together are sent in a second; more wait their turn (0: no limit) |
@@ -299,6 +301,7 @@ Every Hailstone request is limited per character before the zone does any work f
 | guild packets | ten in 10 seconds (a malformed one counts too) |
 | settings requests | five in 10 seconds (a malformed one counts too) |
 | group declines | five in 10 seconds |
+| Beacon pings | three sends in eight seconds per character, including malformed attempts. Changing subscriptions keeps this limit |
 | file piece requests | twice what the two limits above let a player be sent in a second, plus the 64 that may wait (at least 2112 a second) |
 
 Counting malformed requests keeps a flood of them out of the log. An honest client asks for each file piece once
@@ -347,6 +350,7 @@ The client sends its requests on custom opcodes that no server's opcode table li
 | zone links | 0x1438 | |
 | Server Management | 0x143a | |
 | group and pet vitals | 0x143c | |
+| Beacon pings | 0x1447 | |
 
 So the zone passes them to the `event_unhandled_opcode` quest event, and the script replies with raw packets.
 Server Management replies on 0x143b, with bit 1 of the settings reply advertising availability to an eligible
@@ -439,6 +443,17 @@ cache and the files have, and the game goes on. The layout and the rules are in
 A stock EQEmu world sends no handshake. The client then sends no feed request, ignores 0x1441 and 0x1442 as it does
 any opcode it does not know, reads only the header of its content cache (never the rows) and never writes it, and
 takes its policy, settings and data as the rest of this page describes.
+
+## Beacon pings
+
+The encounter offers the relay by default. Set `pings = 0` or the `hailstone:pings` data bucket to `0`
+to stop offering it. Clients learn about support at zone-in. The relay needs no EQEmu core changes.
+Clients with Beacon enabled subscribe automatically when grouped or raided and unsubscribe when solo.
+
+The encounter checks sender identity and membership and relays a marker only to other subscribed players
+in the same zone instance. Group pings within a raid stay in the sender's subgroup. Readable `[PING]`
+lines still travel in ordinary group or raid chat. On zones without a relay only those lines are sent.
+See the [packet format](../docs/protocol/session.md#beacon-group-and-raid-pings).
 
 ## Group and pet vitals
 

@@ -113,6 +113,7 @@ local function rig(pack)
       return E
     end
     if path=="lib/theme.lua"then return T end
+    if path=="lib/click_casting.lua"then return {MemberHovered=ui.IsItemHovered}end
     if path=="lib/frame_shared.lua"then return realDofile(CLIENT_ROOT.."/ui/modern/lib/frame_shared.lua")end
     if path=="lib/pad.lua"then return pad end
     if path=="lib/window.lua"or path=="lib/widgets.lua"then return W end

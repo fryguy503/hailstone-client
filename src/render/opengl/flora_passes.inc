@@ -35,6 +35,7 @@ void Renderer::prepare_flora() {
     }
     gl.GenVertexArrays(1, &flora_vao);
     gl.GenBuffers(1, &plants);
+    gl.GenBuffers(1, &flora_corners);
     gl.BindVertexArray(flora_vao);
     for (GLuint i = 0; i < 4; ++i) {
         gl.EnableVertexAttribArray(i);
@@ -78,6 +79,9 @@ void Renderer::draw_flora(const Flora& flora, GLuint shadow_depth) {
     gl.BindBufferBase(GL_UNIFORM_BUFFER, FrameBlock, blocks[FrameBlock]);
     gl.BindVertexArray(flora_vao);
     stream(GL_ARRAY_BUFFER, plants, sorted_plants.data(), sorted_plants.size());
+    // Bound to the vertex array: the tufts' corners (the indexed draws).
+    if (flora.corner_count)
+        stream(GL_ELEMENT_ARRAY_BUFFER, flora_corners, flora.corners, flora.corner_count * sizeof(std::uint16_t));
 
     // Opaque, writing depth.
     gl.Disable(GL_BLEND);
@@ -96,14 +100,18 @@ void Renderer::draw_flora(const Flora& flora, GLuint shadow_depth) {
     gl.BindSampler(0, picture_sampler);
 
     // OpenGL 3.3 and WebGL have no first instance: the attributes start there instead.
-    const auto instances = [&](std::uint32_t vertices, std::uint32_t first, std::uint32_t count) {
+    const auto instances = [&](std::uint32_t vertices, std::uint32_t first, std::uint32_t count, bool indexed = false) {
         const auto at = [&](std::size_t field) { return reinterpret_cast<const void*>(first * kStride + field); };
         constexpr auto stride = static_cast<GLsizei>(kStride);
         gl.VertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, stride, at(0));
         gl.VertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, stride, at(16));
         gl.VertexAttribIPointer(2, 1, GL_UNSIGNED_INT, stride, at(32));
         gl.VertexAttribIPointer(3, 1, GL_UNSIGNED_INT, stride, at(kFlags));
-        gl.DrawArraysInstanced(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices), static_cast<GLsizei>(count));
+        if (indexed)
+            gl.DrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(vertices), GL_UNSIGNED_SHORT, nullptr,
+                                     static_cast<GLsizei>(count));
+        else
+            gl.DrawArraysInstanced(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices), static_cast<GLsizei>(count));
     };
     float push[32];
     std::copy_n(flora.push, 32, push);
@@ -115,7 +123,7 @@ void Renderer::draw_flora(const Flora& flora, GLuint shadow_depth) {
         gl.BindBufferBase(GL_UNIFORM_BUFFER, PushBlock, blocks[PushBlock]);
         gl.UseProgram(d.lawn ? lawn_program : flora_program);
         if (d.lawn) {
-            instances(d.vertices, d.first, d.count);
+            instances(d.vertices, d.first, d.count, d.indexed != 0);
             continue;
         }
         for (std::uint32_t k = 0; k < flora.texture_count; ++k) {

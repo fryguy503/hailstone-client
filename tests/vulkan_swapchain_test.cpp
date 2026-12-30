@@ -1,12 +1,16 @@
 // Hidden-window integration with synthetic surface errors. No game files or broker required.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "app/window_icon.h"
 #include "core/file_writer.h"
@@ -47,6 +51,268 @@ struct LoseSurface {
         vkAcquireNextImageKHR = acquire;
         vkQueuePresentKHR = present;
     }
+};
+
+struct OutOfDatePresent {
+    static inline PFN_vkQueuePresentKHR present;
+    static inline VkDevice device;
+    static inline VkQueue queue;
+    static inline VkFence app_fence;
+    static inline bool redirected;
+    static inline bool done;
+    static inline std::vector<VkFence> dummies;
+
+    static VKAPI_ATTR VkResult VKAPI_CALL on_present(VkQueue q, const VkPresentInfoKHR* info) {
+        if (done) return present(q, info);
+        done = true;
+        const auto* fence_info = reinterpret_cast<const VkSwapchainPresentFenceInfoKHR*>(info->pNext);
+        if (!fence_info || fence_info->sType != VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR ||
+            fence_info->swapchainCount != 1 || !fence_info->pFences || !fence_info->pFences[0])
+            return present(q, info);
+        VkFence dummy = VK_NULL_HANDLE;
+        VkFenceCreateInfo create{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (vkCreateFence(device, &create, nullptr, &dummy) != VK_SUCCESS) return present(q, info);
+        dummies.push_back(dummy);
+        app_fence = fence_info->pFences[0];
+        VkSwapchainPresentFenceInfoKHR copy = *fence_info;
+        copy.pFences = &dummy;
+        VkPresentInfoKHR cloned = *info;
+        cloned.pNext = &copy;
+        const VkResult r = present(q, &cloned);
+        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return r;
+        redirected = true;
+        queue = q;
+        return VK_ERROR_OUT_OF_DATE_KHR;
+    }
+    explicit OutOfDatePresent(VkDevice d) {
+        present = vkQueuePresentKHR;
+        device = d;
+        queue = VK_NULL_HANDLE;
+        app_fence = VK_NULL_HANDLE;
+        redirected = done = false;
+        dummies.clear();
+        vkQueuePresentKHR = &on_present;
+    }
+    // Without the repair teardown waits forever on the app fence the driver never signals. Signal it so the test
+    // reports its failed checks instead of hanging.
+    void signal_app_fence() const {
+        if (!app_fence || !queue) return;
+        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        vkQueueSubmit2(queue, 1, &submit, app_fence);
+    }
+    // Dummy fences belong to the real presentations; destroy them once the device is idle so validation sees no leak.
+    void release_dummies(VkDevice d) {
+        if (dummies.empty()) return;
+        vkDeviceWaitIdle(d);
+        for (VkFence f : dummies) vkDestroyFence(d, f, nullptr);
+        dummies.clear();
+    }
+    ~OutOfDatePresent() { vkQueuePresentKHR = present; }
+};
+
+struct AllOutOfDatePresent {
+    static inline PFN_vkQueuePresentKHR present;
+    static inline VkDevice device;
+    static inline unsigned redirected;
+    static inline std::vector<VkFence> dummies;
+
+    static VKAPI_ATTR VkResult VKAPI_CALL on_present(VkQueue q, const VkPresentInfoKHR* info) {
+        const auto* fence_info = reinterpret_cast<const VkSwapchainPresentFenceInfoKHR*>(info->pNext);
+        if (!fence_info || fence_info->sType != VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR ||
+            fence_info->swapchainCount != 1 || !fence_info->pFences || !fence_info->pFences[0])
+            return present(q, info);
+        VkFence dummy = VK_NULL_HANDLE;
+        VkFenceCreateInfo create{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (vkCreateFence(device, &create, nullptr, &dummy) != VK_SUCCESS) return present(q, info);
+        dummies.push_back(dummy);
+        VkSwapchainPresentFenceInfoKHR copy = *fence_info;
+        copy.pFences = &dummy;
+        VkPresentInfoKHR cloned = *info;
+        cloned.pNext = &copy;
+        const VkResult r = present(q, &cloned);
+        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return r;
+        ++redirected;
+        return VK_ERROR_OUT_OF_DATE_KHR;
+    }
+    explicit AllOutOfDatePresent(VkDevice d) {
+        present = vkQueuePresentKHR;
+        device = d;
+        redirected = 0;
+        dummies.clear();
+        vkQueuePresentKHR = &on_present;
+    }
+    void release_dummies(VkDevice d) {
+        if (dummies.empty()) return;
+        vkDeviceWaitIdle(d);
+        for (VkFence f : dummies) vkDestroyFence(d, f, nullptr);
+        dummies.clear();
+    }
+    ~AllOutOfDatePresent() { vkQueuePresentKHR = present; }
+};
+
+// Counts swapchains created and destroyed and checks that every destruction happens before the device and surface go.
+struct WsiLifetime {
+    static inline PFN_vkCreateSwapchainKHR create;
+    static inline PFN_vkDestroySwapchainKHR destroy;
+    static inline PFN_vkDestroyDevice destroy_device;
+    static inline PFN_vkDestroySurfaceKHR destroy_surface;
+    static inline std::vector<VkSwapchainKHR> created;
+    static inline std::vector<VkSwapchainKHR> destroyed;
+    static inline std::size_t destroys_at_device;
+    static inline std::size_t destroys_at_surface;
+
+    static VKAPI_ATTR VkResult VKAPI_CALL on_create(VkDevice d, const VkSwapchainCreateInfoKHR* info,
+                                                    const VkAllocationCallbacks* alloc, VkSwapchainKHR* out) {
+        const VkResult r = create(d, info, alloc, out);
+        if (r == VK_SUCCESS) created.push_back(*out);
+        return r;
+    }
+    static VKAPI_ATTR void VKAPI_CALL on_destroy(VkDevice d, VkSwapchainKHR chain, const VkAllocationCallbacks* alloc) {
+        destroyed.push_back(chain);
+        destroy(d, chain, alloc);
+    }
+    static VKAPI_ATTR void VKAPI_CALL on_destroy_device(VkDevice d, const VkAllocationCallbacks* alloc) {
+        destroys_at_device = destroyed.size();
+        destroy_device(d, alloc);
+    }
+    static VKAPI_ATTR void VKAPI_CALL on_destroy_surface(VkInstance i, VkSurfaceKHR surface,
+                                                         const VkAllocationCallbacks* alloc) {
+        destroys_at_surface = destroyed.size();
+        destroy_surface(i, surface, alloc);
+    }
+    WsiLifetime() {
+        create = vkCreateSwapchainKHR;
+        destroy = vkDestroySwapchainKHR;
+        destroy_device = vkDestroyDevice;
+        destroy_surface = vkDestroySurfaceKHR;
+        created.clear();
+        destroyed.clear();
+        destroys_at_device = destroys_at_surface = 0;
+        vkCreateSwapchainKHR = &on_create;
+        vkDestroySwapchainKHR = &on_destroy;
+        vkDestroyDevice = &on_destroy_device;
+        vkDestroySurfaceKHR = &on_destroy_surface;
+    }
+    ~WsiLifetime() {
+        vkCreateSwapchainKHR = create;
+        vkDestroySwapchainKHR = destroy;
+        vkDestroyDevice = destroy_device;
+        vkDestroySurfaceKHR = destroy_surface;
+    }
+};
+
+struct CountDeviceWaitIdle {
+    static inline PFN_vkDeviceWaitIdle real;
+    static inline unsigned calls;
+    static VKAPI_ATTR VkResult VKAPI_CALL on_wait_idle(VkDevice) {
+        ++calls;
+        return VK_ERROR_DEVICE_LOST;
+    }
+    CountDeviceWaitIdle() {
+        real = vkDeviceWaitIdle;
+        calls = 0;
+        vkDeviceWaitIdle = &on_wait_idle;
+    }
+    ~CountDeviceWaitIdle() { vkDeviceWaitIdle = real; }
+};
+
+struct UnsignalledPresentFence {
+    static inline PFN_vkQueuePresentKHR present;
+    static inline VkDevice device;
+    static inline VkQueue queue;
+    static inline VkFence app_fence;
+    static inline bool done;
+    static inline bool redirected;
+    static inline std::vector<VkFence> dummies;
+
+    static VKAPI_ATTR VkResult VKAPI_CALL on_present(VkQueue q, const VkPresentInfoKHR* info) {
+        if (done) return present(q, info);
+        done = true;
+        const auto* fence_info = reinterpret_cast<const VkSwapchainPresentFenceInfoKHR*>(info->pNext);
+        if (!fence_info || fence_info->sType != VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR ||
+            fence_info->swapchainCount != 1 || !fence_info->pFences || !fence_info->pFences[0])
+            return present(q, info);
+        VkFence dummy = VK_NULL_HANDLE;
+        VkFenceCreateInfo create{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (vkCreateFence(device, &create, nullptr, &dummy) != VK_SUCCESS) return present(q, info);
+        dummies.push_back(dummy);
+        app_fence = fence_info->pFences[0];
+        queue = q;
+        VkSwapchainPresentFenceInfoKHR copy = *fence_info;
+        copy.pFences = &dummy;
+        VkPresentInfoKHR cloned = *info;
+        cloned.pNext = &copy;
+        const VkResult r = present(q, &cloned);
+        if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) redirected = true;
+        return r;
+    }
+    explicit UnsignalledPresentFence(VkDevice d) {
+        present = vkQueuePresentKHR;
+        device = d;
+        queue = VK_NULL_HANDLE;
+        app_fence = VK_NULL_HANDLE;
+        done = redirected = false;
+        dummies.clear();
+        vkQueuePresentKHR = &on_present;
+    }
+    void release_dummies(VkDevice d) {
+        if (dummies.empty()) return;
+        vkDeviceWaitIdle(d);
+        for (VkFence f : dummies) vkDestroyFence(d, f, nullptr);
+        dummies.clear();
+    }
+    ~UnsignalledPresentFence() { vkQueuePresentKHR = present; }
+};
+
+struct SignalOlderFenceOnWait {
+    static inline PFN_vkWaitForFences real;
+    static inline PFN_vkQueueSubmit2 submit;
+    static inline VkQueue queue;
+    static inline VkFence target;
+    static inline unsigned calls;
+    static inline bool signalled;
+
+    static VKAPI_ATTR VkResult VKAPI_CALL on_wait(VkDevice device, std::uint32_t count, const VkFence* fences,
+                                                  VkBool32 wait_all, std::uint64_t timeout) {
+        if (count == 1 && fences && fences[0] == target && !signalled) {
+            ++calls;
+            if (calls <= 3) return VK_TIMEOUT;
+            VkSubmitInfo2 empty{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+            const VkResult sr = submit(queue, 1, &empty, target);
+            if (sr != VK_SUCCESS) return sr;
+            signalled = true;
+            return real(device, 1, fences, wait_all, timeout);
+        }
+        return real(device, count, fences, wait_all, timeout);
+    }
+    SignalOlderFenceOnWait(VkQueue q, VkFence fence) {
+        real = vkWaitForFences;
+        submit = vkQueueSubmit2;
+        queue = q;
+        target = fence;
+        calls = 0;
+        signalled = false;
+        vkWaitForFences = &on_wait;
+    }
+    ~SignalOlderFenceOnWait() { vkWaitForFences = real; }
+};
+
+struct ReplacePresentationFenceWait {
+    static inline PFN_vkWaitForFences real;
+    static inline unsigned calls;
+    static VKAPI_ATTR VkResult VKAPI_CALL on_wait(VkDevice device, std::uint32_t count, const VkFence* fences,
+                                                  VkBool32 wait_all, std::uint64_t timeout) {
+        ++calls;
+        if (calls <= 2) return VK_TIMEOUT;
+        if (calls == 3) return VK_ERROR_DEVICE_LOST;
+        return real(device, count, fences, wait_all, timeout);
+    }
+    ReplacePresentationFenceWait() {
+        real = vkWaitForFences;
+        calls = 0;
+        vkWaitForFences = &on_wait;
+    }
+    ~ReplacePresentationFenceWait() { vkWaitForFences = real; }
 };
 
 // An upscaler as a renderer has built in: it fills its output with green and the frames between with blue, until it
@@ -257,6 +523,85 @@ TEST_CASE("Vulkan renderer: an external upscaler that writes nothing falls back 
     check_color(recovered, 2);
 }
 
+TEST_CASE("Vulkan renderer: fast upscale renders below 100% and switches without Apply"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir dir("fast-upscale");
+    struct ResetPaths {
+        ~ResetPaths() {
+            core::file_writer().flush();
+            platform::set_data_dir_for_tests({});
+        }
+    } reset;
+    platform::set_data_dir_for_tests(dir.path());
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    platform::Window window(desc);
+    render::VkContext vk(window, true);
+    render::SceneOptions options;
+    options.light_shadows = 0;
+    options.shadow_size = 512;
+    options.upscaler = render::Upscaler::Fsr1;
+    options.render_scale = 0.75f;
+    options.dither = options.ambient_occlusion = options.distance_blur = false;
+    options.bloom = 0.0f;
+    REQUIRE(vk.can_screenshot());
+    const auto render = [&](const char* name) {
+        const auto path = dir.path() / name;
+        vk.set_scene_options(options, shaders);
+        CHECK(vk.scene_options().fast_upscale == options.fast_upscale);
+        for (int number = 0; number < 3; ++number) {
+            REQUIRE(window.poll_events());
+            auto frame = vk.begin_frame(glm::vec4(1, 0, 0, 1));
+            REQUIRE(frame);
+            // Thin darker bars: EASU, the bilinear stretch and RCAS each leave other pixels at their edges.
+            VkClearAttachment bar{};
+            bar.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            bar.clearValue.color = {{0.25f, 0.0f, 0.0f, 1.0f}};
+            for (std::uint32_t x = frame->extent.width / 4; x < frame->extent.width * 2 / 5; x += 7) {
+                const VkClearRect rect{{{static_cast<std::int32_t>(x), 0}, {2, frame->extent.height}}, 0, 1};
+                vkCmdClearAttachments(frame->cmd, 1, &bar, 1, &rect);
+            }
+            if (number == 2) REQUIRE(vk.request_screenshot(path));
+            REQUIRE(vk.end_frame(*frame).submitted);
+            REQUIRE_FALSE(vk.device_lost());
+        }
+        REQUIRE(vk.wait_idle());
+        core::file_writer().flush();
+        auto image = app::read_window_icon(path);
+        REQUIRE(image);
+        const auto& pixels = image->mips.front();
+        for (const std::size_t tenth : {1u, 5u, 9u}) {
+            const std::size_t x = image->width * tenth / 10;
+            const std::size_t y = image->height * tenth / 10;
+            for (std::size_t c = 0; c < 3; ++c) {
+                const auto value = std::to_integer<unsigned>(pixels.at(4 * (y * image->width + x) + c));
+                if (c == 0) CHECK(value >= 220u);
+                else CHECK(value <= 35u);
+            }
+        }
+        return pixels;
+    };
+    options.fast_upscale = false;
+    options.sharpness = 0.5f;
+    const auto fsr1 = render("fsr1.png");
+    options.fast_upscale = true;
+    options.sharpness = 0.5f;
+    const auto fast_sharp = render("fast-sharp.png");
+    options.fast_upscale = true;
+    options.sharpness = 0.0f;
+    const auto fast_soft = render("fast-soft.png");
+    options.fast_upscale = false;
+    options.sharpness = 0.5f;
+    const auto fsr1_again = render("fsr1-again.png");
+    CHECK(fsr1 == fsr1_again);
+    CHECK(fast_sharp != fsr1);
+    CHECK(fast_soft != fsr1);
+    CHECK(fast_soft != fast_sharp);
+}
+
 TEST_CASE("Vulkan renderer: swapchain replacement, screenshot retirement and surface loss"
           * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
     const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
@@ -373,6 +718,20 @@ TEST_CASE("Vulkan renderer: swapchain replacement, screenshot retirement and sur
         CHECK(outcome.images() == 1);
         CHECK(vk.restart_requested());
     }
+    SUBCASE("A resize waits for the frame fences instead of waiting for the whole device") {
+        // Leave the idle cache behind: otherwise the old wait_idle() could return without calling the device.
+        draw();
+        CountDeviceWaitIdle guard;
+        vk.set_vsync(render::VkContext::Vsync::Off);
+        REQUIRE(window.poll_events());
+        const auto frame = vk.begin_frame(glm::vec4(0.25f, 0.5f, 0.75f, 1.0f));
+        REQUIRE(frame);
+        const auto outcome = vk.end_frame(*frame);
+        CHECK(CountDeviceWaitIdle::calls == 0);
+        CHECK(outcome.submitted);
+        CHECK(outcome.presented);
+        CHECK_FALSE(vk.device_lost());
+    }
     SUBCASE("Frame sinks take the real image while generated screenshots are selected") {
         options.upscaler = render::Upscaler::Taa;
         options.frame_gen = true;
@@ -425,4 +784,244 @@ TEST_CASE("Vulkan renderer: swapchain replacement, screenshot retirement and sur
         }
         CHECK_FALSE(vk.device_lost());
     }
+}
+
+TEST_CASE("Vulkan renderer: an OUT_OF_DATE present fence that never signals does not stall replacement"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir dir("swapchain-oud");
+    struct ResetPaths {
+        ~ResetPaths() {
+            core::file_writer().flush();
+            platform::set_data_dir_for_tests({});
+        }
+    } reset;
+    platform::set_data_dir_for_tests(dir.path());
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    platform::Window window(desc);
+    auto vk = std::make_unique<render::VkContext>(window, true);
+    render::SceneOptions options;
+    options.light_shadows = 0;
+    options.shadow_size = 512;
+    vk->set_scene_options(options, shaders);
+    OutOfDatePresent oud(vk->device());
+    const auto draw = [&]() -> std::optional<render::FrameOutcome> {
+        if (!window.poll_events()) return std::nullopt;
+        auto frame = vk->begin_frame(glm::vec4(0.25f, 0.5f, 0.75f, 1.0f));
+        if (!frame) return std::nullopt;
+        return vk->end_frame(*frame);
+    };
+    const auto first = draw();
+    CHECK(first.has_value());
+    CHECK(OutOfDatePresent::redirected);
+    if (first) {
+        CHECK(first->submitted);
+        CHECK_FALSE(first->presented);
+    }
+    bool ok = first.has_value() && OutOfDatePresent::redirected && first->submitted;
+    for (int i = 0; i < 14 && ok; ++i) {
+        vk->set_vsync(i % 2 == 0 ? render::VkContext::Vsync::Off : render::VkContext::Vsync::On);
+        const auto outcome = draw();
+        if (!outcome) {
+            CHECK(outcome.has_value());
+            CHECK_FALSE(vk->restart_requested());
+            CHECK_FALSE(vk->device_lost());
+            ok = false;
+            break;
+        }
+        CHECK(outcome->submitted);
+        CHECK(outcome->presented);
+        CHECK_FALSE(vk->restart_requested());
+        CHECK_FALSE(vk->device_lost());
+        ok = outcome->submitted && outcome->presented && !vk->restart_requested() && !vk->device_lost();
+    }
+    if (!ok) oud.signal_app_fence();
+    CHECK(ok);
+    oud.release_dummies(vk->device());
+    const auto teardown_start = std::chrono::steady_clock::now();
+    vk.reset();
+    const auto teardown = std::chrono::steady_clock::now() - teardown_start;
+    CHECK(teardown < std::chrono::milliseconds(900));
+}
+
+TEST_CASE("Vulkan renderer: an unsignalled presentation fence on reuse gets a fresh fence"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir dir("swapchain-reuse-fence");
+    struct ResetPaths {
+        ~ResetPaths() {
+            core::file_writer().flush();
+            platform::set_data_dir_for_tests({});
+        }
+    } reset;
+    platform::set_data_dir_for_tests(dir.path());
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    platform::Window window(desc);
+    auto vk = std::make_unique<render::VkContext>(window, true);
+    render::SceneOptions options;
+    options.light_shadows = 0;
+    options.shadow_size = 512;
+    vk->set_scene_options(options, shaders);
+    UnsignalledPresentFence stale(vk->device());
+    WsiLifetime lifetime;
+    auto draw = [&]() -> std::pair<std::optional<render::FrameInfo>, std::optional<render::FrameOutcome>> {
+        if (!window.poll_events()) return {std::nullopt, std::nullopt};
+        auto frame = vk->begin_frame(glm::vec4(0.25f, 0.5f, 0.75f, 1.0f));
+        if (!frame) return {std::nullopt, std::nullopt};
+        return {frame, vk->end_frame(*frame)};
+    };
+    const auto first = draw();
+    REQUIRE(first.first.has_value());
+    REQUIRE(first.second.has_value());
+    CHECK(UnsignalledPresentFence::redirected);
+    CHECK(first.second->submitted);
+    CHECK(first.second->presented);
+    const std::uint32_t first_image = first.first->image_index;
+    const auto second = draw();
+    REQUIRE(second.first.has_value());
+    REQUIRE(second.second.has_value());
+    CHECK(second.first->image_index != first_image);
+    CHECK(second.second->presented);
+    bool tried = false;
+    for (unsigned i = 0; i < 16 && !tried; ++i) {
+        if (!window.poll_events()) break;
+        auto frame = vk->begin_frame(glm::vec4(0.25f, 0.5f, 0.75f, 1.0f));
+        REQUIRE(frame);
+        if (frame->image_index != first_image) {
+            CHECK(vk->end_frame(*frame).presented);
+            continue;
+        }
+        tried = true;
+        {
+            ReplacePresentationFenceWait wait;
+            const auto outcome = vk->end_frame(*frame);
+            CHECK(ReplacePresentationFenceWait::calls == 1);
+            CHECK(outcome.submitted);
+            CHECK(outcome.presented);
+            CHECK_FALSE(vk->device_lost());
+            CHECK_FALSE(vk->restart_requested());
+        }
+    }
+    CHECK(tried);
+    REQUIRE(stale.app_fence != VK_NULL_HANDLE);
+    REQUIRE(stale.queue != VK_NULL_HANDLE);
+    stale.release_dummies(vk->device());
+    {
+        SignalOlderFenceOnWait wait_for_older(stale.queue, stale.app_fence);
+        const auto teardown_start = std::chrono::steady_clock::now();
+        vk.reset();
+        const auto teardown = std::chrono::steady_clock::now() - teardown_start;
+        CHECK(wait_for_older.signalled);
+        CHECK(wait_for_older.calls == 4);
+        CHECK(teardown < std::chrono::milliseconds(2000));
+    }
+    CHECK(WsiLifetime::destroyed.size() == 1);
+    CHECK(WsiLifetime::destroys_at_device == 1);
+    CHECK(WsiLifetime::destroys_at_surface == 1);
+}
+
+TEST_CASE("Vulkan renderer: final teardown destroys every quarantined swapchain before device and surface"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir dir("swapchain-teardown-may-stall");
+    struct ResetPaths {
+        ~ResetPaths() {
+            core::file_writer().flush();
+            platform::set_data_dir_for_tests({});
+        }
+    } reset;
+    platform::set_data_dir_for_tests(dir.path());
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    platform::Window window(desc);
+    auto vk = std::make_unique<render::VkContext>(window, true);
+    render::SceneOptions options;
+    options.light_shadows = 0;
+    options.shadow_size = 512;
+    vk->set_scene_options(options, shaders);
+    AllOutOfDatePresent oud(vk->device());
+    WsiLifetime lifetime;
+    for (int i = 0; i < 5; ++i) {
+        vk->set_vsync(i % 2 == 0 ? render::VkContext::Vsync::Off : render::VkContext::Vsync::On);
+        REQUIRE(window.poll_events());
+        auto frame = vk->begin_frame(glm::vec4(0.25f, 0.5f, 0.75f, 1.0f));
+        REQUIRE(frame);
+        const auto outcome = vk->end_frame(*frame);
+        CHECK(outcome.submitted);
+        CHECK_FALSE(outcome.presented);
+        CHECK_FALSE(vk->restart_requested());
+    }
+    CHECK(oud.redirected >= 5);
+    CHECK(WsiLifetime::created.size() >= 3);
+    oud.release_dummies(vk->device());
+    const auto teardown_start = std::chrono::steady_clock::now();
+    vk.reset();
+    const auto teardown = std::chrono::steady_clock::now() - teardown_start;
+    CHECK(teardown < std::chrono::milliseconds(900));
+    const std::size_t total = 1 + WsiLifetime::created.size();
+    CHECK(WsiLifetime::destroyed.size() == total);
+    for (VkSwapchainKHR chain : WsiLifetime::created)
+        CHECK(std::count(WsiLifetime::destroyed.begin(), WsiLifetime::destroyed.end(), chain) == 1);
+    auto unique = WsiLifetime::destroyed;
+    std::sort(unique.begin(), unique.end());
+    CHECK(std::adjacent_find(unique.begin(), unique.end()) == unique.end());
+    CHECK(WsiLifetime::destroys_at_device == total);
+    CHECK(WsiLifetime::destroys_at_surface == total);
+}
+
+TEST_CASE("Vulkan renderer: renderer restart after twelve quarantined chains destroys all swapchains first"
+          * doctest::skip(!std::getenv("HAILSTONE_TEST_SHADER_DIR"))) {
+    const std::filesystem::path shaders(std::getenv("HAILSTONE_TEST_SHADER_DIR"));
+    test::ScratchDir dir("swapchain-restart-quarantine");
+    struct ResetPaths {
+        ~ResetPaths() {
+            core::file_writer().flush();
+            platform::set_data_dir_for_tests({});
+        }
+    } reset;
+    platform::set_data_dir_for_tests(dir.path());
+    platform::WindowDesc desc;
+    desc.hidden = true;
+    desc.width = 320;
+    desc.height = 240;
+    platform::Window window(desc);
+    auto vk = std::make_unique<render::VkContext>(window, true);
+    render::SceneOptions options;
+    options.light_shadows = 0;
+    options.shadow_size = 512;
+    vk->set_scene_options(options, shaders);
+    AllOutOfDatePresent oud(vk->device());
+    WsiLifetime lifetime;
+    unsigned draws = 0;
+    for (; draws < 16 && !vk->restart_requested(); ++draws) {
+        if (!window.poll_events()) break;
+        auto frame = vk->begin_frame(glm::vec4(0.25f, 0.5f, 0.75f, 1.0f));
+        if (!frame) continue;
+        CHECK(vk->end_frame(*frame).submitted);
+    }
+    CHECK(vk->restart_requested());
+    CHECK(draws <= 16);
+    CHECK(WsiLifetime::created.size() >= 12);
+    oud.release_dummies(vk->device());
+    const auto teardown_start = std::chrono::steady_clock::now();
+    vk.reset();
+    const auto teardown = std::chrono::steady_clock::now() - teardown_start;
+    CHECK(teardown < std::chrono::milliseconds(900));
+    const std::size_t total = 1 + WsiLifetime::created.size();
+    CHECK(WsiLifetime::destroyed.size() == total);
+    for (VkSwapchainKHR chain : WsiLifetime::created)
+        CHECK(std::count(WsiLifetime::destroyed.begin(), WsiLifetime::destroyed.end(), chain) == 1);
+    auto unique = WsiLifetime::destroyed;
+    std::sort(unique.begin(), unique.end());
+    CHECK(std::adjacent_find(unique.begin(), unique.end()) == unique.end());
+    CHECK(WsiLifetime::destroys_at_device == total);
+    CHECK(WsiLifetime::destroys_at_surface == total);
 }

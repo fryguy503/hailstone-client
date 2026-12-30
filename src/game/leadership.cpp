@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "game/world_state.h"
+
 namespace hailstone::game {
 
 namespace {
@@ -92,6 +94,57 @@ std::uint32_t leadership_next_cost(int index, std::uint32_t rank) {
 int leadership_gauge(double exp, double per) {
     const double g = exp / per * 1000.0;
     return std::isnan(g) ? 0 : static_cast<int>(std::clamp(g, 0.0, 1000.0));
+}
+
+std::uint32_t nearest_raid_assist_target(const WorldState& world, const std::array<std::uint32_t, 4>& targets) {
+    const auto* player = world.player();
+    if (!player) return 0;
+    std::uint32_t nearest = 0;
+    float best_distance = 1'000'000.0f;
+    // RoF2 @0x55e8b0 checks raid slots in order and uses horizontal Manhattan distance, keeping the first tie.
+    for (std::size_t slot = 1; slot < targets.size(); ++slot) {
+        const auto id = targets[slot];
+        if (!id) continue;
+        const auto target = world.spawns.find(id);
+        if (target == world.spawns.end()) continue;
+        const auto delta = target->second.position - player->position;
+        const float distance = std::abs(delta.x) + std::abs(delta.y);
+        if (distance < best_distance) {
+            best_distance = distance;
+            nearest = id;
+        }
+    }
+    return nearest;
+}
+
+AssistMismatch assist_mismatch(const WorldState& world, std::array<std::uint32_t, 4> targets,
+                               const std::array<bool, 4>& local_assist, std::string_view source) {
+    const auto candidate = [&](std::uint32_t id) -> const Spawn* {
+        if (!id || id == world.player_id) return nullptr;
+        const auto it = world.spawns.find(id);
+        if (it == world.spawns.end() || it->second.is_corpse || it->second.name.empty()) return nullptr;
+        return &it->second;
+    };
+    if (!candidate(world.target_id)) return {};
+    if (source == "auto" || source == "raid") {
+        const Spawn* first = nullptr;
+        bool multiple = false;
+        for (std::size_t i = 1; i < targets.size(); ++i) {
+            // The player's own choice always matches, even before the server echoes the new target.
+            if (local_assist[i] || targets[i] == world.target_id) return {};
+            const auto* spawn = candidate(targets[i]);
+            if (!spawn) targets[i] = 0;
+            else if (!first) first = spawn;
+            else if (spawn != first) multiple = true;
+        }
+        if (multiple) return {candidate(nearest_raid_assist_target(world, targets)), true};
+        if (first || source == "raid") return {first};
+        source = "group";
+    }
+    static constexpr std::array<std::string_view, 4> slots{"group", "raid1", "raid2", "raid3"};
+    for (std::size_t i = 0; i < slots.size(); ++i)
+        if (source == slots[i] && !local_assist[i] && targets[i] != world.target_id) return {candidate(targets[i])};
+    return {};
 }
 
 } // namespace hailstone::game

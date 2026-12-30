@@ -4,8 +4,12 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <fstream>
+#include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "game/bazaar.h"
@@ -15,8 +19,11 @@
 #include "manual_clock.h"
 #include "mock_server/harness.h"
 #include "net/augment_packets.h"
+#include "net/chat_server.h"
 #include "net/group_packets.h"
 #include "net/market_packets.h"
+#include "net/ping_transport.h"
+#include "net/settings_packets.h"
 #include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "net/task_packets.h"
@@ -30,6 +37,23 @@ namespace {
 
 constexpr std::uint32_t kKnown = 50;
 constexpr std::uint16_t kUnknown = 4321;
+constexpr std::string_view kPingBody = "1 0 2 0 87 87 0 3 4.00 5.00 6.00";
+
+// A reliable marker lets the mock check even an empty list of requests without waiting on a timeout.
+void check_ping_packets(Rig& rig, std::initializer_list<AppPacket> expected) {
+    const auto& log = rig.server.zone_log;
+    const auto before = MockEqServer::count(log, Op::RandomReq);
+    rig.conn.send_zone_packet(encode_random_request(0, 100));
+    REQUIRE(rig.until([&] { return MockEqServer::count(log, Op::RandomReq) == before + 1; }));
+    auto next = expected.begin();
+    for (const auto& packet : log) {
+        if (packet.opcode != kOpHailstonePing) continue;
+        REQUIRE(next != expected.end());
+        CHECK(packet.data == next->data);
+        ++next;
+    }
+    CHECK(next == expected.end());
+}
 
 bool add_known(Rig& rig) {
     rig.server.add_spawn(make_spawn("Known", kKnown, 0, 1, 10.0f, 10.0f, 3.0f, 0.0f));
@@ -52,6 +76,180 @@ AppPacket select_tribute(Op op, std::uint32_t id, const std::string& text) {
 }
 
 } // namespace
+
+TEST_CASE("native pings: only an offered and enabled zone relay may carry markers") {
+    Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    const auto offer = encode(HailstoneSettings{kServerPingRelay});
+    const auto incoming = encode_ping_relay("Kael", kPingBody);
+    CHECK(conn.send_ping(kPingBody) == "idle");
+    conn.set_ping_sharing(true);
+    conn.receive_zone_packet_for_test(encode(HailstoneSettings{kServerGroupVitals}));
+    CHECK(conn.ping_status() == "unavailable");
+    CHECK(conn.send_ping(kPingBody) == "unavailable");
+    conn.receive_zone_packet_for_test(incoming);
+    CHECK_FALSE(conn.poll_ping());
+    check_ping_packets(rig, {});
+
+    rig.server.zone.send_reliable(offer);
+    REQUIRE(rig.until([&] { return conn.ping_status() == "ready"; }));
+    conn.receive_zone_packet_for_test(offer);
+    CHECK(conn.send_ping("bad\ntext") == "invalid payload");
+    REQUIRE(conn.send_ping(kPingBody).empty());
+    conn.receive_zone_packet_for_test(encode_ping_relay(conn.character_name(), kPingBody));
+    conn.receive_zone_packet_for_test(incoming);
+    conn.receive_zone_packet_for_test(encode_ping_relay("KAEL", kPingBody));
+    conn.set_ping_sharing(true); // a repeated selection keeps the inbox and sends no extra subscribe
+    const auto received = conn.poll_ping();
+    REQUIRE(received);
+    CHECK(received->sender == "Kael");
+    CHECK(received->payload == kPingBody);
+    CHECK_FALSE(conn.poll_ping());
+
+    conn.receive_zone_packet_for_test(incoming);
+    conn.set_ping_sharing(false);
+    conn.receive_zone_packet_for_test(incoming);
+    CHECK(conn.ping_status() == "idle");
+    CHECK(conn.send_ping(kPingBody) == "idle");
+    CHECK_FALSE(conn.poll_ping());
+    check_ping_packets(rig, {encode_ping_subscription(true), encode_ping_request(kPingBody),
+                             encode_ping_subscription(false)});
+}
+
+TEST_CASE("native pings: withdrawal and zoning retire both the old subscription and unread markers") {
+    Rig rig;
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    const auto offer = encode(HailstoneSettings{kServerPingRelay});
+    const auto stale = encode_ping_relay("Kael", kPingBody);
+    conn.receive_zone_packet_for_test(offer);
+    CHECK(conn.ping_status() == "idle");
+    conn.set_ping_sharing(true);
+    REQUIRE(conn.ping_status() == "ready");
+    check_ping_packets(rig, {encode_ping_subscription(true)});
+    conn.receive_zone_packet_for_test(stale);
+
+    SUBCASE("the server withdraws permission and later offers it again") {
+        rig.server.zone.send_reliable(encode(HailstoneSettings{}));
+        REQUIRE(rig.until([&] { return conn.ping_status() == "unavailable"; }));
+        CHECK(conn.send_ping(kPingBody) == "unavailable");
+        conn.receive_zone_packet_for_test(stale);
+        check_ping_packets(rig, {encode_ping_subscription(true)}); // no opcode after permission is withdrawn
+        conn.receive_zone_packet_for_test(offer);
+    }
+    SUBCASE("the new zone requires a fresh offer and a new choice to share") {
+        rig.server.request_zone_change(1, 20.0f, 10.0f, 3.0f);
+        REQUIRE(rig.until([&] { return rig.server.zone_entries == 2 && conn.state() == ConnectionState::InZone; }));
+        CHECK(conn.ping_status() == "idle");
+        SUBCASE("the roster arrives first") {
+            conn.set_ping_sharing(true);
+            CHECK(conn.send_ping(kPingBody) == "unavailable");
+            check_ping_packets(rig, {encode_ping_subscription(true)});
+            conn.receive_zone_packet_for_test(offer);
+        }
+        SUBCASE("the offer arrives first") {
+            conn.receive_zone_packet_for_test(offer);
+            CHECK(conn.send_ping(kPingBody) == "idle");
+            conn.receive_zone_packet_for_test(stale);
+            check_ping_packets(rig, {encode_ping_subscription(true)});
+            conn.set_ping_sharing(true);
+        }
+    }
+    REQUIRE(conn.ping_status() == "ready");
+    CHECK_FALSE(conn.poll_ping());
+    check_ping_packets(rig, {encode_ping_subscription(true), encode_ping_subscription(true)});
+    rig.server.zone.send_reliable(encode_ping_relay("Mira", kPingBody));
+    std::optional<GameConnection::PingMessage> fresh;
+    REQUIRE(rig.until([&] { return (fresh = conn.poll_ping()).has_value(); }));
+    CHECK(fresh->sender == "Mira");
+}
+
+TEST_CASE("native pings: an unread relay inbox keeps at most 32 messages in order") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    rig.conn.set_ping_sharing(true);
+    rig.conn.receive_zone_packet_for_test(encode(HailstoneSettings{kServerPingRelay}));
+    for (int i = 0; i < 40; ++i)
+        rig.conn.receive_zone_packet_for_test(encode_ping_relay("Kael", std::to_string(i)));
+    for (int i = 0; i < 32; ++i) {
+        const auto ping = rig.conn.poll_ping();
+        REQUIRE(ping);
+        CHECK(ping->payload == std::to_string(i));
+    }
+    CHECK_FALSE(rig.conn.poll_ping());
+}
+
+TEST_CASE("native pings: relay and readable calls honor ignore without joining or sending over UCS") {
+    auto config = MockConfig::standard();
+    config.send_chat_server = true;
+    auto gm = make_spawn("Lyra", 88, 0, 1, -288.0f, -142.0f, 3.5f);
+    gm.gm = true;
+    config.zones.at(2).spawns.push_back(gm);
+    Rig rig(std::move(config));
+    auto& conn = rig.conn;
+    const auto& commands = rig.server.ucs_log;
+    std::ofstream(rig.dir.path() / "eqstr_us.txt", std::ios::app) << "5112 RAID %1%2: %3\n";
+    conn.reload_game_files();
+    REQUIRE(rig.to_zone());
+    conn.set_ping_sharing(true);
+    REQUIRE(rig.until([&] { return !commands.empty(); }));
+    ByteWriter login;
+    login.le<std::uint8_t>(1);
+    login.le<std::uint32_t>(1);
+    login.le<std::uint32_t>(0);
+    net::detail::write_cstring(login, "SOE.EQ.mock.Gennro");
+    login.le<std::uint8_t>(0);
+    rig.server.ucs.send_reliable(AppPacket(ucs::kMailLogin, login.take()));
+    REQUIRE(rig.until([&] { return conn.chat_server_connected() && commands.size() >= 2; }));
+    CHECK(conn.send_ping(kPingBody) == "unavailable");
+    check_ping_packets(rig, {});
+
+    rig.server.zone.send_reliable(encode(HailstoneSettings{kServerPingRelay}));
+    REQUIRE(rig.until([&] { return conn.ping_status() == "ready"; }));
+    conn.receive_zone_packet_for_test(encode_ping_relay("Lyra", kPingBody)); // ignored before the next draw
+    for (const auto* name : {"SOE.EQ.mock.LYRA", "SOE.EQ.mock.Kael"}) {
+        ByteWriter ignored;
+        ignored.le<std::uint8_t>(0);
+        net::detail::write_cstring(ignored, name);
+        rig.server.ucs.send_reliable(AppPacket(ucs::kIgnore, ignored.take()));
+    }
+    REQUIRE(rig.until([&] { return conn.is_ignored("Lyra") && conn.is_ignored("Kael"); }));
+    rig.chat();
+    rig.server.zone.send_reliable(encode_ping_relay("Kael", kPingBody));
+    rig.server.zone.send_reliable(encode_ping_relay("Mira", kPingBody));
+    REQUIRE(conn.send_ping(kPingBody).empty());
+    check_ping_packets(rig, {encode_ping_subscription(true), encode_ping_request(kPingBody)});
+
+    for (const auto* name : {"Lyra", "Kael", "Mira"}) {
+        rig.server.chat(name, 2, "[PING] Low mana");
+        rig.server.chat(name, 15, "[PING] Regroup");
+    }
+    rig.server.chat("Lyra", 2, "ordinary message");
+    rig.server.chat("Lyra", 15, "raid announcement");
+    std::vector<ChatEvent> lines;
+    REQUIRE(rig.until([&] {
+        for (auto& line : rig.chat()) lines.push_back(std::move(line));
+        return has_line(lines, "RAID Lyra: raid announcement");
+    }));
+    CHECK(lines.size() == 4);
+    CHECK(has_line(lines, "GROUP Mira: [PING] Low mana"));
+    CHECK(has_line(lines, "RAID Mira: [PING] Regroup"));
+    CHECK(has_line(lines, "GROUP Lyra: ordinary message"));
+    const auto message = conn.poll_ping();
+    REQUIRE(message);
+    CHECK(message->sender == "Mira");
+    CHECK_FALSE(conn.poll_ping());
+
+    // Login and the normal mailbox command are followed immediately by the player's own /list.
+    conn.set_ping_sharing(false);
+    conn.send_command("/list");
+    REQUIRE(rig.until([&] { return commands.size() >= 3; }));
+    REQUIRE(commands.size() == 3);
+    REQUIRE(commands[2].opcode == ucs::kMail);
+    ByteReader command(commands[2].data);
+    CHECK(command.cstring() == ";list");
+}
 
 TEST_CASE("server keyed state: group mana and endurance are kept only for a known spawn") {
     // Handle_OP_MobEnduranceUpdate @0x4bd350 returns for an id with no spawn.

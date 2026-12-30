@@ -4,6 +4,7 @@
 #include "net/notice_packets.h"
 #include "net/player_packets.h"
 #include "net/select_message_packets.h"
+#include "net/ping_transport.h"
 #include "net/session_packets.h"
 #include "net/settings_packets.h"
 #include "net/spell_packets.h"
@@ -490,6 +491,7 @@ void GameConnection::start(const WorldTicket& ticket) {
         handle_chat_server_event(event);
     }
     chat_server_.reset();
+    reset_ping_relay();
     addon_ucs_ = {};
     addon_ucs_sends_ = {};
     chat_server_info_.reset();
@@ -504,6 +506,7 @@ void GameConnection::start(const WorldTicket& ticket) {
     reset_guild_permissions(kTributeNone);
     spell_id_limit_ = game::kRof2StockMaxSpellId;
     ticket_ = ticket;
+    recent_teammates_.load({});
     camped_out_.reset();
     link_death_.reset();
     zone_client_messages_.reset();
@@ -1572,6 +1575,7 @@ void GameConnection::reset_for_zone_change(bool hand_off) {
     reset_vehicle_session();
     cancel_local_fling();
     spell_book_open_ = false; // MoveToZone closes the book
+    book_request_.reset();    // the old zone's answer will not come
     respawn_.reset();
     clear_hover_rez();
     respawn_spawn_deadline_ms_.reset();
@@ -1664,6 +1668,7 @@ void GameConnection::reset_for_zone_change(bool hand_off) {
 void GameConnection::start_observe(std::unique_ptr<Session> world, std::unique_ptr<Session> zone,
                                    std::string character) {
     observing_ = true;
+    recent_teammates_.load({});
     character_ = std::move(character);
     world_session_ = std::move(world);
     zone_session_ = std::move(zone);
@@ -1774,6 +1779,20 @@ void GameConnection::apply_own_possessions(const box::Possessions& possessions) 
     // others), and the box changes its model's look itself after each move (refresh_worn_slot, do_item_slot), so the
     // copy does the same from the possessions. What it would send goes nowhere (an observer's).
     for (int slot = 0; slot < kEquipmentSlots; ++slot) refresh_worn_slot(slot);
+    // A worn slot's dye is the slot's, not the item's: EQEmu's Client::GetEquipmentColor gives the profile's tint to
+    // whatever is worn there, and no colour to a bare slot.
+    if (profile_) {
+        if (auto it = world_.spawns.find(world_.player_id); it != world_.spawns.end()) {
+            const std::size_t n = std::min(profile_->equipment_tint.size(), it->second.appearance.tint.size());
+            for (int slot = 0; slot < kEquipmentSlots; ++slot) {
+                const int ms = game::material_slot(slot);
+                if (ms < 0 || static_cast<std::size_t>(ms) >= n) continue;
+                if (!inventory_.at(ItemSlot::possessions(static_cast<std::int16_t>(slot)))) continue;
+                const std::uint32_t tint = profile_->equipment_tint[static_cast<std::size_t>(ms)];
+                if ((tint & 0xffffffu) != 0) it->second.appearance.tint[static_cast<std::size_t>(ms)] = tint;
+            }
+        }
+    }
     do_item_slot(kSlotPrimary);
     coins_ = {possessions.carried[0], possessions.carried[1], possessions.carried[2], possessions.carried[3]};
     // cursor_coins_ is by wire coin type, 0 copper .. 3 platinum.
@@ -1888,6 +1907,7 @@ void GameConnection::enter_world(const std::string& name, bool return_home) {
     load_race_change_reminder();
     load_kept_items();     // Hailstone: the Keep marks (kept_items.txt)
     load_sell_items();     // and the Sell marks (sell_items.txt)
+    recent_teammates_.load(own_files().recent_teammates());
     blocked_buffs_ = {};   // the character's own come from its ini at the zone-in (restore_blocked_buffs)
     load_bank_snapshot();  // Hailstone: the bank as last seen (bank.dat)
     EnterWorld e;
@@ -2538,6 +2558,7 @@ void GameConnection::finish_zone_in() {
     bool entered = state_ != ConnectionState::InZone;
     state_ = ConnectionState::InZone;
     if (entered) {
+        if (group_.active) remember_teammates();
         last_position_send_ = options_.session.clock ? options_.session.clock() : Clock::now();
         // The new zone has had no update from the player: a stop is not news there (send_stop_at_once), so zoning
         // while running does not send one at once, ahead of the first update's interval.
@@ -2612,6 +2633,7 @@ void GameConnection::handle_hailstone_session(const AppPacket& p) {
         if (!server_management_offered_) close_server_management();
         group_vitals_offered_ = (v->flags & kServerGroupVitals) != 0;
         if (!group_vitals_offered_) clear_group_vitals();
+        offer_ping_relay((v->flags & kServerPingRelay) != 0);
     }
 }
 
@@ -2842,6 +2864,10 @@ void GameConnection::handle_zone(const AppPacket& p) {
     if (handle_petitions(p) || handle_soulmark_packet(p) || handle_staff_action(p) || handle_staff_lookup(p)) return;
     if (handle_zone_compatibility(p)) return;
     if (handle_identity_packet(p, false) || handle_race_change_packet(p)) return;
+    if (ping_relay_offered_ && p.opcode == kOpHailstonePing) {
+        handle_ping_relay(p);
+        return;
+    }
     if (p.opcode == kOpHsGroupVitals) {
         handle_group_vitals(p);
         return;
@@ -2929,6 +2955,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
                 if (!server_management_offered_) close_server_management();
                 group_vitals_offered_ = (v->flags & kServerGroupVitals) != 0;
                 if (!group_vitals_offered_) clear_group_vitals();
+                offer_ping_relay((v->flags & kServerPingRelay) != 0);
             }
         } else {
             log::warn("server settings: a bad OP_HailstoneSettings ({} bytes) ignored", p.data.size());
@@ -3081,6 +3108,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
             break;
         }
         apply_spawn(*s);
+        if (group_.active && group_.has_member(s->name)) remember_teammates();
         if ((placed || !own_spawn_seen_ || respawn_spawn_deadline_ms_) && s->npc == 0 && s->spawn_id != 0 && s->name == character_) {
             const bool respawning = placed || respawn_spawn_deadline_ms_;
             if (placed) pending_placement_ = 0;
@@ -3143,6 +3171,7 @@ void GameConnection::handle_zone(const AppPacket& p) {
             if (!iequals(spawn.name, rename->old_name)) continue;
             if (id == world_.player_id) {
                 character_ = rename->new_name;
+                recent_teammates_.load(own_files().recent_teammates());
                 if (profile_) profile_->name = rename->new_name;
             }
             if (spawn.name != rename->new_name) {
@@ -4456,6 +4485,7 @@ void GameConnection::disconnect() {
     pending_armor_dye_.reset();
     group_vitals_offered_ = false;
     clear_group_vitals();
+    reset_ping_relay();
     close_evolving_transfer();
     reset_fellowship();
     capture_bank();
@@ -5190,6 +5220,8 @@ void GameConnection::handle_combat(Op op, const AppPacket& p) {
                 case 43: s->appearance.show_helm = a->parameter != 0; break;
                 default: break;
                 }
+                if ((a->type == 21 || a->type == 22 || a->type == 52) && group_.active && group_.has_member(s->name))
+                    remember_teammates();
             }
             // Case 38 (FreezeBeneficialBuffs, @0x4b53c1): the spawn's character's buff timers on hold (value != 0).
             if (id == me && a->type == 38) spells_.buff_timers_on_hold = a->parameter != 0;

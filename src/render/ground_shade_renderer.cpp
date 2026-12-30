@@ -12,10 +12,14 @@ namespace hailstone::render {
 
 namespace {
 
-// ground_shade.frag's push block.
+// shaders/ground_shade_hull.glsl's kGroundShadeHullCorners: the prism's corners per character.
+constexpr std::uint32_t kGroundShadeHullCorners = 84;
+
+// ground_shade.vert's push block: ground_shade.frag's first two, then the AO image's size for the prism's margin.
 struct Push {
     glm::vec4 projection;
     glm::vec4 up;
+    glm::vec4 extent;
 };
 
 } // namespace
@@ -45,7 +49,7 @@ GroundShadeRenderer::GroundShadeRenderer(VkDevice device, VmaAllocator allocator
         mapped_[i] = info.pMappedData;
     }
 
-    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push)};
+    VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push)};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     li.setLayoutCount = 1;
     li.pSetLayouts = &depth_layout;
@@ -61,14 +65,13 @@ GroundShadeRenderer::GroundShadeRenderer(VkDevice device, VmaAllocator allocator
     };
     VkVertexInputBindingDescription binding{0, sizeof(GroundShadeInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
     VkVertexInputAttributeDescription attrs[] = {
-        {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroundShadeInstance, rect)},
-        {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroundShadeInstance, feet)},
-        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroundShadeInstance, shape)},
+        {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroundShadeInstance, feet)},
+        {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroundShadeInstance, shape)},
     };
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &binding;
-    vi.vertexAttributeDescriptionCount = 3;
+    vi.vertexAttributeDescriptionCount = 2;
     vi.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -77,7 +80,11 @@ GroundShadeRenderer::GroundShadeRenderer(VkDevice device, VmaAllocator allocator
     vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode = VK_CULL_MODE_NONE;
+    // The corners run counter-clockwise seen from outside, which with the scene's flipped viewport is the
+    // screen's counter-clockwise too: the faces toward the eye are front-facing and culling them keeps the faces
+    // seen from inside, which still cover every pixel of the prism once when the eye is inside it.
+    rs.cullMode = VK_CULL_MODE_FRONT_BIT;
+    rs.frontFace = opposite(kEqFrontFace);
     rs.lineWidth = 1.0f;
     const VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, nullptr, 0,
                                                   VK_SAMPLE_COUNT_1_BIT};
@@ -172,13 +179,15 @@ void GroundShadeRenderer::record(VkCommandBuffer cmd, const Frame& frame) {
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     // The world's up in the view: the view matrix turns (0, 0, 1) into its third column.
     const Push push{glm::vec4(frame.tan_half_x, frame.tan_half_y, frame.depth_x, frame.depth_y),
-                    glm::vec4(glm::vec3(view_[2]), frame.half_mode)};
+                    glm::vec4(glm::vec3(view_[2]), frame.half_mode),
+                    glm::vec4(static_cast<float>(frame.extent.width), static_cast<float>(frame.extent.height), 0.0f,
+                              0.0f)};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &frame.depth_set, 0, nullptr);
     const VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &buffers_[frame.slot].buffer, &offset);
-    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
-    vkCmdDraw(cmd, 6, static_cast<std::uint32_t>(instances_.size()), 0, 0);
+    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+    vkCmdDraw(cmd, kGroundShadeHullCorners, static_cast<std::uint32_t>(instances_.size()), 0, 0);
     vkCmdEndRendering(cmd);
     image_barrier(cmd, frame.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,

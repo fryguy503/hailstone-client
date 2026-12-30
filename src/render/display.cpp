@@ -74,6 +74,11 @@ void Display::simulate_device_lost() {
     else note_device_lost("simulated loss");
 }
 
+void Display::dump_next_frame(std::filesystem::path folder, std::vector<std::string> header) {
+    if (scene_) scene_->vk().dump_next_frame(std::move(folder), std::move(header));
+    else if (auto* module = portable()) module->dump_next_frame(std::move(folder), std::move(header));
+}
+
 void Display::request_renderer_restart(std::string_view reason) {
     if (scene_) scene_->vk().request_renderer_restart(reason);
     else reset_ = true;
@@ -206,6 +211,13 @@ void Display::invalidate_hud_cache() {
 void Display::wait_idle() { if (scene_) scene_->vk().wait_idle(); }
 void Display::reset_history() { if (scene_) scene_->vk().reset_history(); }
 void Display::screenshot_generated(bool on) { if (scene_) scene_->vk().screenshot_generated(on); }
+
+bool Display::stream_supported(int max_height) const { return scene_ && scene_->vk().stream_supported(max_height); }
+
+bool Display::stream_frame(const FrameTarget& target, bool capture, std::uint64_t epoch, const StreamConsumer& consume,
+                           int max_height) {
+    return scene_ && target.recording && scene_->vk().stream_frame(*target.recording, capture, epoch, consume, max_height);
+}
 
 void Display::set_vsync(Vsync mode) {
     if (scene_) scene_->vk().set_vsync(mode);

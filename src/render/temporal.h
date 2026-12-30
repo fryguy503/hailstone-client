@@ -13,8 +13,9 @@
 
 namespace hailstone::render {
 
-// How the 3D view is brought up to its size (display.upscaler). Fsr1: spatial (FSR 1's EASU + RCAS) below a render
-// scale of 100, nothing at 100, MSAA as display.msaa says. Taa: temporal, the scene jittered each frame and
+// How the 3D view is brought up to its size (display.upscaler). Fsr1: spatial (FSR 1's EASU + RCAS, or with
+// SceneOptions::fast_upscale a bilinear upscale and RCAS) below a render scale of 100, nothing at 100, MSAA as
+// display.msaa says. Taa: temporal, the scene jittered each frame and
 // accumulated into a history at the view's size (shaders/taa_resolve.frag), at every render scale; MSAA is off.
 // Fsr3: the same jittered frames and motion, resolved by AMD FSR 3.1's upscaler (render/fsr3_upscaler.h); Taa where
 // the device lacks what it needs. External: an upscaler provider's (render/upscaler_provider.h, an add-on in
@@ -65,8 +66,9 @@ UpscaleQuality upscale_quality_for(int percent);
 // A preset's render scale in percent; Custom has none (nullopt-like: 0).
 int upscale_quality_percent(UpscaleQuality q);
 
-// display.upscaler's values: "fsr1", "taa", "fsr3"; anything else is Fsr1 ("off" too, below), but for the name of
-// an installed upscaler provider, which the client loads at the start (External).
+// display.upscaler's values: "fsr1", "taa", "fsr3" (and "fast": Fsr1 drawn as Fast, SceneOptions::fast_upscale);
+// anything else is Fsr1 ("off" too, below), but for the name of an installed upscaler provider, which the client
+// loads at the start (External).
 Upscaler parse_upscaler(std::string_view name);
 std::string_view upscaler_name(Upscaler u);
 // Recognize external provider names before the device is created. A missing provider falls back at startup.
@@ -76,15 +78,18 @@ Upscaler upscaler_from_setting(std::string_view name);
 // display.render_scale says (Fsr1 at 100 draws as it is, MSAA as display.msaa says), and display.frame_gen is
 // ignored; both settings are kept for when an upscaler is chosen again.
 inline constexpr std::string_view kUpscalerOff = "off";
+// display.upscaler = "fast": Fsr1 with a bilinear upscale instead of EASU (Vulkan below 100% render scale only).
+inline constexpr std::string_view kUpscalerFast = "fast";
 bool upscaling_off(std::string_view name);
 
-// The Options window's Upscaler choices (display_option "upscaler"): 0 Off, then 1 FSR 1, 2 Temporal, 3 FSR 3.1
-// (each built-in Upscaler's value + 1), then 4 on the installed upscaler providers in `providers`' order (their
-// names; render/upscaler_provider.h installed_upscaler_providers). upscaler_choice gives the choice display.upscaler's
-// value is (a provider's name that is not installed is FSR 1, as any unknown value); upscaler_choice_name the value a
-// choice saves (out of range is FSR 1).
+// The Options window's Upscaler choices (display_option "upscaler"): 0 Off, kFastUpscaleChoice Fast (-1), then 1 FSR 1,
+// 2 Temporal, 3 FSR 3.1 (each built-in Upscaler's value + 1), then 4 on the installed upscaler providers in
+// `providers`' order (their names; render/upscaler_provider.h installed_upscaler_providers). upscaler_choice gives
+// the choice display.upscaler's value is (a provider's name that is not installed is FSR 1, as any unknown value);
+// upscaler_choice_name the value a choice saves (out of range is FSR 1).
 int upscaler_choice(std::string_view name, const std::vector<std::string>& providers = {});
 std::string upscaler_choice_name(int choice, const std::vector<std::string>& providers = {});
+inline constexpr int kFastUpscaleChoice = -1;
 inline constexpr int kFirstProviderChoice = 4;
 
 // The radical inverse of `index` in `base` (the Halton sequence): 1 -> 1/2, 2 -> 1/4, 3 -> 3/4 in base 2.

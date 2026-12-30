@@ -438,6 +438,30 @@ TEST_CASE("Map windows: Auto Z is set over hs.MapAutoZ and kept in the UI ini") 
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Map windows: breadcrumb trails default off and the character keeps the choice") {
+    ImGuiContext* ctx = ImGui::CreateContext();
+    hailstone::test::ScratchDir scratch("map_breadcrumb_test");
+    const fs::path dir = scratch.path();
+    fs::create_directories(dir / "maps");
+    {
+        MapLua lua(dir / "maps", dir / "UI.ini");
+        lua.api.begin_frame();
+        CHECK(lua("return tostring(hs.UI.map.BreadcrumbTrail())") == "false");
+        CHECK(lua("return tostring(hs.UI.map.BreadcrumbTrail(true))") == "true");
+        lua.api.save_layout();
+    }
+    CHECK(slurp(dir / "UI.ini").find("BreadcrumbTrail=true") != std::string::npos);
+    {
+        MapLua lua(dir / "maps", dir / "UI.ini");
+        lua.api.begin_frame();
+        CHECK(lua("return tostring(hs.MapBreadcrumbTrail())") == "true");
+        CHECK(lua("return tostring(hs.MapBreadcrumbTrail(false))") == "false");
+        lua.api.save_layout();
+    }
+    CHECK(slurp(dir / "UI.ini").find("BreadcrumbTrail=false") != std::string::npos);
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("Map windows: an earlier version's AutoZRange sets both Auto Z ranges") {
     ImGuiContext* ctx = ImGui::CreateContext();
     hailstone::test::ScratchDir scratch("map_auto_z_old_test");

@@ -3,6 +3,7 @@ if not API.Supports("nameplates", "Revision") then return end
 
 local Plates = API.nameplates
 local Config = dofile("lib/nameplate_manager_config.lua")
+local Fade = dofile("lib/idle_fade.lua")
 local T = dofile("lib/theme.lua")
 local style = dofile("lib/style.lua")
 local OptionContributions = dofile("lib/option_contributions.lua")
@@ -85,6 +86,8 @@ local unitPageFields = {
 }
 local corpsePageFields = {Appearance = {"alpha"}, Text = {"font_scale"}}
 local unitArrangement = {"offset_y", "scale"}
+local fading = {"fade_hover", "fade_change", "fade_opacity", "fade_delay", "fade_duration"}
+local keepVisible = {"fade_combat", "fade_target", "fade_pet"}
 local arrangement = {"offset_y", "target_width", "stack", "stack_gap", "max_stack", "rest_scale", "rest_alpha",
   "rest_width", "rest_height", "combat_scale", "combat_width", "combat_height", "smoothing_ms"}
 local personal = {"personal_bar", "personal_locked", "personal_width", "personal_height", "personal_mana", "personal_endurance"}
@@ -265,6 +268,26 @@ local function fields(keys, prefix)
   for _, key in ipairs(keys) do field(prefix and prefix[key] or key) end
 end
 
+local function idleFading()
+  ui.SeparatorText("Idle fading")
+  ui.TextWrapped("Choose Apply draft to save fading for standard names, Classic, other custom layouts and Personal Resources.")
+  local mode = S.draft.fade_off and "Off" or S.draft.idle_fade and "Custom" or "Use global"
+  ui.SetNextItemWidth(-1)
+  local choice = combo("##np-fade-mode", mode, Fade.modes)
+  if choice ~= mode then
+    S.draft.idle_fade, S.draft.fade_off = choice == "Custom", choice == "Off"
+    changeDraft()
+  end
+  if choice == "Custom" then
+    fields(fading)
+    ui.TextDisabled("Keep visible while")
+    fields(keepVisible)
+  elseif choice == "Use global" then
+    ui.TextDisabled(Fade.global().fade and "Following UI global" or "Following UI global (off)")
+  end
+  ui.Separator()
+end
+
 local function rules()
   ui.Text("Name rules")
   ui.TextWrapped("First matching literal name rule wins.")
@@ -334,6 +357,7 @@ local function inspector(s)
   end
   if byUnit and S.mode == "Design" and S.page == "Visibility" then
     field(visibilityKeys[S.unit])
+    ui.TextWrapped("Set idle fading for all types under Shared defaults > Visibility.")
   elseif byUnit then
     local keys = S.mode == "Arrange" and unitArrangement or
       (S.unit == "corpse" and corpsePageFields[S.page] or unitPageFields[S.page])
@@ -363,6 +387,7 @@ local function inspector(s)
         ui.Separator()
       end
     end
+    if S.page == "Visibility" then idleFading() end
     fields(globalPageFields[S.page])
     if S.page == "Appearance" and ui.CollapsingHeader("Additional colors") then fields(colors) end
   end
@@ -521,14 +546,14 @@ local function standardText(groups)
   OptionContributions.Check(groups, "plate_font_bold", "Bold")
   OptionContributions.Setting(groups, "plate_edge", standardCombo, "Edge", standardEdges)
   OptionContributions.Setting(groups, "plate_far_scale", standardSlider, "Size at Distance", 25, 100, true,
-    "Size at maximum nameplate range as a percentage of the size up close.")
+    "Size at 250 units and beyond as a percentage of the size up close.")
   OptionContributions.Setting(groups, "plate_tag_scale", standardSlider, "Guild and Owner Lines", 50, 100, true,
     "Size of guild, role and owner lines as a percentage of the name size.")
 end
 
 local function standardNames(s)
   local groups = OptionContributions.Collect()
-  ui.TextWrapped("Changes apply immediately to the standard nameplates.")
+  ui.TextWrapped("Visibility and text changes apply immediately to standard names.")
   OptionContributions.DrawGroup(groups["section:nameplates"])
   local width = ui.GetContentRegionAvail()
   if ui.BeginTable("##np-standard-fields", width >= 600 * s and 2 or 1, ui.TableFlags.SizingStretchSame) then
@@ -541,6 +566,7 @@ local function standardNames(s)
     standardText(groups)
     ui.EndTable()
   end
+  idleFading()
 end
 
 local function workbench(width, height, s)

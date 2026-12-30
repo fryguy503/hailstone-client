@@ -27,6 +27,7 @@
 #include "net/game_connection.h"
 #include "platform/process.h"
 #include "render/actor_renderer.h"
+#include "render/flora_selection.h"
 #include "render/object_renderer.h"
 #include "render/display.h"
 #include "render/renderer.h"
@@ -1119,6 +1120,18 @@ void PerfUi::draw(const PerfInputs& in) {
         if (in.objects)
             row("Objects", "%zu prepared, %zu over limit (%zu in view)", in.objects->prepared, in.objects->dropped,
                 in.objects->dropped_visible);
+        if (in.grass) {
+            // Counted while this window is open; drawn and hidden come back from the GPU a few frames late.
+            const auto grass = [&](const char* name, const render::FloraStats::Row& r) {
+                row(name, "%.2f M triangles, %.1f K squares", static_cast<double>(r.triangles) / 1e6,
+                    static_cast<double>(r.squares) / 1e3);
+            };
+            const auto& g = *in.grass;
+            grass("Grass drawn", g.drawn);
+            if (g.tested) grass("  skipped, hidden", g.hidden);
+            else row("  skipped, hidden", "not tested");
+            grass("  skipped, off screen", g.off_screen);
+        }
         if (in.actors) {
             row("Actors", "%zu instances (%zu not posed, %zu hidden), %zu draws, %.2f ms CPU", in.actors->instances,
                 in.actors->unposed, in.actors->hidden, in.actors->draws, in.actors->cpu_ms);

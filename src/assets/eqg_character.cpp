@@ -14,6 +14,7 @@
 #include <stdexcept>
 
 #include "assets/eqg.h"
+#include "assets/native_character.h"
 #include "core/byte_io.h"
 #include "core/log.h"
 #include "game/mechanics/anim_select.h"
@@ -713,7 +714,8 @@ CharacterModel build_model(const MeshFile& mesh, std::string_view code_view,
 // ---------------------------------------------------------------------------
 // EqgCharacterStore
 
-EqgCharacterStore::EqgCharacterStore(GameDir game) : game_(std::move(game)) {
+EqgCharacterStore::EqgCharacterStore(GameDir game, bool native_world)
+    : game_(std::move(game)), native_world_(native_world) {
     // OnDemandResources.txt: archive^member^name^type.
     if (auto data = game_.read("Resources/OnDemandResources.txt")) {
         for (const auto& line : text_lines(*data)) {
@@ -843,6 +845,7 @@ void EqgCharacterStore::next_zone() {
             if (file->second.use_count() > 1) return false;
             mesh_files_.erase(file);
         }
+        atlases_.erase("hs_actor_" + lower(entry.first) + ".png");
         return true;
     });
     used_models_.clear();
@@ -876,7 +879,19 @@ std::shared_ptr<const CharacterModel> EqgCharacterStore::model(std::string_view 
     if (auto it = models_.find(code); it != models_.end()) return it->second;
     std::shared_ptr<const CharacterModel> result;
     try {
-        if (auto src = mesh_source(code)) {
+        const auto native = lower(code) + ".glb";
+        if (native_world_ && safe_member(code) && game_.exists(native)) {
+            const auto path = game_.find(native);
+            if (!path) throw std::runtime_error("missing native character");
+            auto glb = hailstone::read_file(*path, 64 * 1024 * 1024);
+            if (!glb) throw std::runtime_error("cannot read native character");
+            auto actor = read_native_character(*glb, code);
+            auto& m = actor.model;
+            m.source = native;
+            m.clip_aliases = eqg_character::classic_aliases([&](std::string_view t) { return m.clips.contains(t); });
+            atlases_[m.materials.front().frames.front()] = std::move(actor.atlas);
+            result = std::make_shared<const CharacterModel>(std::move(m));
+        } else if (auto src = mesh_source(code)) {
             auto a = archive(src->archive);
             auto data = a ? a->read(src->member) : std::nullopt;
             if (!data) throw std::runtime_error(src->archive + ": no " + src->member);
@@ -936,7 +951,7 @@ std::shared_ptr<const CharacterModel> EqgCharacterStore::model(std::string_view 
             log::debug("EQG model {}: {} bones, {} clips", code, result->bone_names.size(), result->clips.size() - 1);
         }
     } catch (const std::exception& e) {
-        log::warn("EQG character model {}: {}", code, e.what());
+        log::warn("character model {}: {}", code, e.what());
         result = nullptr;
     }
     models_.emplace(code, result);
@@ -957,13 +972,14 @@ std::shared_ptr<const PfsArchive> EqgCharacterStore::file_archive(std::string_vi
 }
 
 std::optional<std::vector<std::byte>> EqgCharacterStore::read_file(std::string_view name, std::string_view item_archive) {
+    if (auto it = atlases_.find(lower(name)); it != atlases_.end()) return it->second;
     auto a = file_archive(name, item_archive);
     return a ? a->read(name) : std::nullopt;
 }
 
 bool EqgCharacterStore::has_file(std::string_view name) {
     open_texture_owner(name);
-    return files_.contains(lower(name));
+    return atlases_.contains(lower(name)) || files_.contains(lower(name));
 }
 
 void EqgCharacterStore::open_texture_owner(std::string_view name) {

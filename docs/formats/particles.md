@@ -265,7 +265,9 @@ values i x 0.001 - 1, 1000 values i x 0.001); the client uses its own generator.
 - gravity (+0x128) is an acceleration downwards, and the wind (+0x12c) a steady velocity along world x.
 
 A particle whose radius passes below 0 is not drawn unless +0x198 is set. Particles that follow (+0x74) take the
-emitter's current place and basis; the others keep their own.
+emitter's current place and basis; the others keep their own. The original has no floor test; Hailstone vanishes a
+falling particle of an actor emitter or WLD cloud once its lower edge passes the floor (docs/graphics.md, Particles:
+the floor).
 
 **Ramps.**
 

@@ -4,6 +4,7 @@
 #include <limits>
 #include <imgui.h>
 #include "app/nameplate_canvas_painter.h"
+#include "app/nameplate_layer.h"
 
 namespace {
 struct CanvasGui {
@@ -106,6 +107,49 @@ TEST_CASE("nameplate canvas painter: overlays track the top of stock and offset 
         CHECK(vertex.pos.y <= 214);
         CHECK(((vertex.col >> IM_COL32_A_SHIFT) & 255u) == 128u);
     }
+}
+
+TEST_CASE("nameplate layer: a stock caption, second line, target highlight and overlay fade together") {
+    CanvasGui gui;
+    using namespace hailstone;
+    auto* draw = ImGui::GetBackgroundDrawList();
+    struct PlainLayer : app::NameplateLayer {
+        explicit PlainLayer(ImDrawList* list) { dl_ = list; }
+    } layer(draw);
+    app::NameplateText plate;
+    plate.pos = {500, 300};
+    plate.name = "Scout";
+    const auto emit = [&](float alpha) {
+        const int before = draw->VtxBuffer.Size;
+        plate.alpha = alpha;
+        layer.draw(plate);
+        return draw->VtxBuffer.Size - before;
+    };
+    const int name = emit(1);
+    REQUIRE(name > 0);
+    plate.lines = {"<Guild>"};
+    const int lines = emit(1);
+    REQUIRE(lines > name);
+    plate.target = plate.highlight = true;
+    const int highlighted = emit(1);
+    REQUIRE(highlighted > lines);
+    auto icon = model();
+    icon.overlay = true;
+    icon.clickable = false;
+    icon.bounds = {-8, -20, 16, 16};
+    auto& rect = icon.commands.emplace_back();
+    rect.x0 = -8; rect.y0 = -20; rect.x1 = 8; rect.y1 = -4; rect.alpha = 0.5f;
+    plate.overlay = &icon;
+    const int start = draw->VtxBuffer.Size;
+    const int full = emit(1);
+    REQUIRE(full > highlighted);
+    REQUIRE(emit(0.5f) == full);
+    for (int i = 0; i < full; ++i) {
+        const auto original = draw->VtxBuffer[start + i].col >> IM_COL32_A_SHIFT;
+        const auto faded = draw->VtxBuffer[start + full + i].col >> IM_COL32_A_SHIFT;
+        CHECK(faded == (original + 1u) / 2u);
+    }
+    CHECK(emit(0) == 0);
 }
 
 TEST_CASE("nameplate canvas painter: image handles are checked again at draw time") {

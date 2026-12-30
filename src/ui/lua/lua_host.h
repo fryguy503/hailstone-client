@@ -298,6 +298,7 @@ public:
     // file, and written to it; a key it lacks comes from the shared file, so a new character starts from the shared
     // layout. Empty: none (before a character enters the world), every key in the shared file. Saves what was pending.
     void set_character_settings(const std::filesystem::path& file);
+    void queue_settings_save();
     // The layout copy: the character's layout becomes the window keys of `from` (another character's file), or the
     // shared layout when `from` is empty; the character's other keys of its own (its item marks) stay. Saved at once.
     void copy_character_layout(const std::filesystem::path& from);

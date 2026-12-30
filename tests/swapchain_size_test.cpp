@@ -49,6 +49,29 @@ TEST_CASE("Swapchain fences cover rejected presentations but never unsubmitted w
     CHECK_FALSE(presentation_enqueued(VK_ERROR_DEVICE_LOST));
 }
 
+TEST_CASE("Only an OUT_OF_DATE presentation fence may stall and skip retirement") {
+    CHECK(presentation_fence_may_stall(VK_ERROR_OUT_OF_DATE_KHR));
+    CHECK_FALSE(presentation_fence_may_stall(VK_SUCCESS));
+    CHECK_FALSE(presentation_fence_may_stall(VK_SUBOPTIMAL_KHR));
+    CHECK_FALSE(presentation_fence_may_stall(VK_ERROR_SURFACE_LOST_KHR));
+    CHECK_FALSE(presentation_fence_may_stall(VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT));
+    CHECK_FALSE(presentation_fence_may_stall(VK_ERROR_OUT_OF_HOST_MEMORY));
+    CHECK_FALSE(presentation_fence_may_stall(VK_ERROR_OUT_OF_DEVICE_MEMORY));
+    CHECK_FALSE(presentation_fence_may_stall(VK_ERROR_DEVICE_LOST));
+    CHECK(presentation_fence_blocks_retirement(true, false));
+    CHECK_FALSE(presentation_fence_blocks_retirement(true, true));
+    CHECK_FALSE(presentation_fence_blocks_retirement(false, false));
+    CHECK_FALSE(presentation_fence_blocks_retirement(false, true));
+}
+
+TEST_CASE("A timed-out presentation fence reuse takes a fresh fence; errors are not a replacement") {
+    CHECK(presentation_fence_needs_replacement(VK_TIMEOUT));
+    CHECK_FALSE(presentation_fence_needs_replacement(VK_SUCCESS));
+    CHECK_FALSE(presentation_fence_needs_replacement(VK_ERROR_DEVICE_LOST));
+    CHECK_FALSE(presentation_fence_needs_replacement(VK_ERROR_OUT_OF_DATE_KHR));
+    CHECK_FALSE(presentation_fence_needs_replacement(VK_ERROR_OUT_OF_HOST_MEMORY));
+}
+
 TEST_CASE("Swapchain size: a surface that lags a resize is caught up; one that differs for good is not chased") {
     const Extent old_size{800, 600}, new_size{1024, 768};
     // The window changed: made again.

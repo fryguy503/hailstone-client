@@ -167,17 +167,25 @@ local function mapPack(x, y, s)
   return true
 end
 
-local function mapControls(x, y, s, showPack)
+local function mapControls(x, y, s, showPack, showTrail)
   local rowY = y + TOOL_H * s
   local hasPack = showPack and mapPack(x, rowY, s)
   local controlsX = hasPack and x + 250 * s or x
+  if showTrail then
+    local trail = API.map.BreadcrumbTrail()
+    if toolButton("##trail", controlsX, rowY, 126 * s, s, "Breadcrumb trail", trail,
+        "Show your last 30 seconds of travel on the map and minimap") then
+      API.map.BreadcrumbTrail(not trail)
+    end
+    controlsX = controlsX + 132 * s
+  end
   local present = MC.Sync(M.view)
-  if present and toolButton("##mapcontrols", controlsX, rowY, 122 * s, s, "Map controls", MC.Open(),
+  if present and toolButton("##mapcontrols", controlsX, rowY, 112 * s, s, "Map controls", MC.Open(),
       "Controls supplied by installed addons") then
     MC.Toggle(M.view)
   end
   MC.Draw(M.view)
-  return (hasPack or present) and 34 or 0
+  return (hasPack or showTrail or present) and 34 or 0
 end
 
 local function markersPage(x, y, w, h, s, list, px, py, own)
@@ -581,7 +589,9 @@ local function body(x, y, w, h, s)
   if zoomOut then M.zoom = math.max(ZMIN, M.zoom / 1.5) end
 
   -- the map
-  local extra = mapControls(x, y, s, true)
+  local vanillaQuery = API.map.Vanilla -- (API 1.11)
+  local vanilla = type(vanillaQuery) == "function" and vanillaQuery() == true
+  local extra = mapControls(x, y, s, true, own and not vanilla and API.map.BreadcrumbTrail)
   local mx0, my0 = x, y + (TOOL_H + extra) * s
   local mx1 = x + w - (side and (SIDE_W + 12) * s or 0)
   local my1 = y + h - STATUS_H * s
@@ -620,8 +630,6 @@ local function body(x, y, w, h, s)
     local function toScreen(mx, my) return ccx + (mx - cx) * k, ccy + (my - cy) * k end
     local function toMap(sx, sy) return cx + (sx - ccx) / k, cy + (sy - ccy) / k end
     -- markers, Find's NPCs and the exits; vanilla maps leave them out (the bars, buttons and text stay)
-    local vanillaQuery = API.map.Vanilla -- (API 1.11)
-    local vanilla = type(vanillaQuery) == "function" and vanillaQuery() == true
     if showMarks and not vanilla then
       for i, m in ipairs(list) do
         local sx, sy = toScreen(m.x, m.y)

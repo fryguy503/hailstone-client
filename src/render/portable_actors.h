@@ -15,6 +15,7 @@
 #include "game/view_distance.h"
 #include "render/actor_lamps.h"
 #include "render/actor_model.h"
+#include "render/camera_fade.h"
 #include "render/head_look.h"
 #include "render/lamp_shadow_plan.h"
 #include "render/portable_effects.h"
@@ -71,6 +72,7 @@ public:
     void set_player_motion(const PlayerMotion& motion);
     // Hailstone's head tracking (render/head_look.h), as render::ActorRenderer::set_head_look.
     void set_head_look(const HeadLookTargets& targets);
+    void set_camera_fade(CameraFadeView fade);
     std::optional<bool> jump_animation_playing(std::uint32_t id) const;
     // Behind the loading screen (`behind`): looks are put up within render::kLoadingLookBuildBudgetMs a frame, and
     // some of the frame's workers dress beside the queue's own thread, as with render::ActorRenderer (the GPU path's
@@ -148,6 +150,8 @@ public:
     // characters as draws, skinned here on the CPU, appended to `draws`; their frame buffer is released by the next
     // append, so submit them first. Nothing for a module that draws rhi::Actors.
     void draws(std::vector<rhi::Draw>& draws, bool modern);
+    // The CPU path's opaque draws moved to the blended pass by the camera, at their original opacity.
+    std::span<const rhi::Draw> faded_casters() const;
     // After append: the frame's characters for the module, valid (with everything it points to) until the next append;
     // null when none are drawn, or the module draws them as draws (above).
     const rhi::Actors* finish(const ActorScene& scene);

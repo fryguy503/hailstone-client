@@ -16,6 +16,10 @@ local push, pop, button, drawText = ui.PushID, ui.PopID, ui.InvisibleButton, ui.
 ui.PushID = function(id, ...) idStack[#idStack + 1] = id return push(id, ...) end
 ui.PopID = function(...) idStack[#idStack] = nil return pop(...) end
 ui.InvisibleButton = function(id, ...)
+  if id == "##row" and focusKey and idStack[#idStack] == focusKey then
+    ui.SetKeyboardFocusHere()
+    focusKey = nil
+  end
   local hit = button(id, ...)
   if forcedId == id then forcedId = nil return true end
   if id == "##row" and forcedKey ~= nil and idStack[#idStack] == forcedKey then forcedKey = nil return true end
@@ -117,6 +121,15 @@ struct PackFixture {
         s->frames(1);
         ImGui::GetIO().AddMouseWheelEvent(0, notches);
         s->frames(2);
+    }
+    // An Interface section can extend below the visible rows. Only a real row, once visible, takes the press.
+    void scroll_click(const std::string& key) {
+        INFO(key);
+        click_row(key);
+        if (run("return forcedKey") == "") return;
+        wheel(20);
+        for (int i = 0; i < 10 && run("return forcedKey") != ""; ++i) wheel(-1);
+        REQUIRE(run("return forcedKey") == "");
     }
     // ImGui's own navigation one row down (the pad's D-pad down, as the backend sends it).
     void nav_down() {
@@ -220,6 +233,39 @@ TEST_CASE("UI packs (gamepad): Options > Game has the General page's switches an
     CHECK(f.no_errors());
 }
 
+TEST_CASE("UI packs (gamepad): Options > Camera adjusts, disables and resets the shoulder offset") {
+    PackFixture f({{"options.section", "Camera"}});
+    f.options = {{"shoulder_offset", 5}, {"iso_camera", 0}};
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    f.s->api.show("OptionsWindow", true);
+    f.s->frames(20); // The pad ignores A for a quarter second after the window gains focus.
+    REQUIRE(f.no_errors());
+    CHECK(f.drew("Shoulder offset"));
+    f.press("left");
+    CHECK(f.options["shoulder_offset"] == 0);
+    f.press("right");
+    CHECK(f.options["shoulder_offset"] == 5);
+    f.click_row("setting:shoulder_offset");
+    CHECK(f.options["shoulder_offset"] == 25);
+    CHECK(f.options["iso_camera"] == 0);
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): Options > Game switches the temporary item warning off and on") {
+    PackFixture f({{"options.section", "Game"}});
+    f.options = {{"temporary_item_warning", 1}, {"loot_all_confirm", 1}};
+    f.s->api.show("OptionsWindow", true);
+    f.s->frames(3);
+    REQUIRE(f.drew("Temporary item warning"));
+    CHECK(f.drew("Hailstone"));
+    f.click_row("setting:temporary_item_warning");
+    CHECK(f.options["temporary_item_warning"] == 0);
+    f.click_row("setting:temporary_item_warning");
+    CHECK(f.options["temporary_item_warning"] == 1);
+    CHECK(f.options["loot_all_confirm"] == 1);
+    CHECK(f.no_errors());
+}
+
 TEST_CASE("UI packs (gamepad): Options > Display edits the particle sets, opening on the set in use") {
     PackFixture f({{"options.section", "Display"}});
     // In a raid: the particle rows edit the Raid set; its Other Players' entry is "Same as solo" (0).
@@ -308,6 +354,81 @@ TEST_CASE("UI packs (gamepad): Options > Display has the frame caps, resolution,
     CHECK(f.no_errors());
 }
 
+TEST_CASE("UI packs (gamepad): Options > Display lists Fast upscale between Off and FSR 1") {
+    PackFixture f({{"options.section", "Display"}});
+    f.options = {{"upscaler", 0}, {"fast_upscale", 1}, {"render_scale", 100}, {"sharpness", 10}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    for (int i = 0; i < 12 && !f.drew("Upscaler (next start)"); ++i) f.wheel(-1);
+    REQUIRE(f.drew("Upscaler (next start)"));
+    CHECK_FALSE(f.drew("Upscale sharpening")); // Off
+    f.click_row("setting:upscaler");
+    CHECK(f.options["upscaler"] == -1); // Fast, right after Off
+    CHECK(f.drew("Fast"));
+    // Fast at 100%: no sharpening row; below 100%: one.
+    s.frames(1);
+    CHECK_FALSE(f.drew("Upscale sharpening"));
+    f.options["render_scale"] = 50;
+    s.frames(3);
+    CHECK(f.drew("Upscale sharpening"));
+    f.click_row("setting:upscaler");
+    CHECK(f.options["upscaler"] == 1);
+    CHECK(f.drew("FSR 1"));
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): Options > Display leaves Fast upscale out where it cannot run") {
+    PackFixture f({{"options.section", "Display"}});
+    f.options = {{"upscaler", 0}, {"render_scale", 100}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    for (int i = 0; i < 12 && !f.drew("Upscaler (next start)"); ++i) f.wheel(-1);
+    REQUIRE(f.drew("Upscaler (next start)"));
+    f.click_row("setting:upscaler");
+    CHECK(f.options["upscaler"] == 1); // Off goes straight to FSR 1
+    CHECK(f.drew("FSR 1"));
+    CHECK_FALSE(f.drew("Fast"));
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("Streamer mode: Gamepad changes the frame limit and resolution and opens the output at login") {
+    PackFixture f({{"options.section", "Display"}});
+    f.options = {{"streamer_supported", 1}, {"streamer_mode", 0}, {"streamer_fps", 1},
+                 {"streamer_resolution", 0}, {"window_mode", 0}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    f.click_row("setting:streamer_fps");
+    CHECK(f.options["streamer_fps"] == 2);
+    f.click_row("setting:streamer_fps");
+    CHECK(f.options["streamer_fps"] == 0);
+    CHECK(f.drew("720p"));
+    f.click_row("setting:streamer_resolution");
+    CHECK(f.options["streamer_resolution"] == 1);
+    CHECK(f.drew("1080p"));
+    f.click_row("setting:streamer_resolution");
+    CHECK(f.options["streamer_resolution"] == 2);
+    CHECK(f.drew("Native"));
+    f.click_row("setting:streamer_resolution");
+    CHECK(f.options["streamer_resolution"] == 0);
+    s.api.show("OptionsWindow", false);
+    s.host.in_game = s.host.ui_ready = false;
+    f.run("hs.InGame = function() return false end; hs.UI.session.InGame = hs.InGame; ui.SetSetting('test.login', 'more')");
+    ui::LoginView login;
+    login.game_folders = {{"/games/rof2", false, true}};
+    s.host.login = &login;
+    s.frames(3);
+    f.click("##streamer_mode");
+    CHECK(f.options["streamer_mode"] == 0); // Show the capture warning before turning it on.
+    f.click_row("pick:2");
+    CHECK(f.options["streamer_mode"] == 1);
+    CHECK(f.no_errors());
+}
+
 TEST_CASE("UI packs (gamepad): Options > Display says Texture Studio is switched off in Add-ons") {
     PackFixture f({{"options.section", "Display"}});
     f.options = {{"window_mode", 0}, {"resolution", 0}, {"renderer", 0}, {"max_fps", 0}, {"background_fps", 0}, {"fov", 63},
@@ -364,6 +485,77 @@ TEST_CASE("UI packs (gamepad): Options > Display steps the character select scen
     CHECK(f.no_errors());
 }
 
+TEST_CASE("Find my cursor: Gamepad shares the controls between Interface and More options at login") {
+    PackFixture f({{"options.section", "Interface"}});
+    f.options = {{"find_cursor", 0}, {"cursor_size", 150}, {"cursor_outline", 1}, {"cursor_hotkey_capture", 0}};
+    f.choices["cursor_hotkey"] = {"Alt+F7"};
+    auto& s = *f.s;
+    const auto set = s.host.set_option;
+    int renewals = 0;
+    s.host.set_option = [&](std::string_view name, int value) {
+        if (name == "cursor_hotkey_capture" && value == 2) ++renewals;
+        else if (name == "cursor_hotkey" && value == 0) f.choices["cursor_hotkey"] = {"Ctrl+Shift+L"};
+        else set(name, value);
+    };
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    REQUIRE(f.drew("Find my cursor"));
+    CHECK_FALSE(f.drew("Cursor size"));
+    f.click_row("setting:find_cursor");
+    REQUIRE(f.options["find_cursor"] == 1);
+    f.click_row("setting:cursor_size");
+    f.click_row("setting:cursor_outline");
+    CHECK(f.options["cursor_size"] == 175);
+    CHECK(f.options["cursor_outline"] == 0);
+    CHECK(f.drew("Alt+F7"));
+    f.click_row("setting:cursor_hotkey");
+    REQUIRE(f.options["cursor_hotkey_capture"] == 1);
+    CHECK(renewals > 0);
+    f.options["cursor_hotkey_capture"] = 2;
+    s.frames(2);
+    CHECK(f.drew("Key unavailable. Try another or press Esc."));
+    f.press("b");
+    CHECK(f.options["cursor_hotkey_capture"] == 0);
+    REQUIRE(s.api.shown("OptionsWindow"));
+    f.wheel(-1); // The reset row is just below the hotkey at the bottom of the visible list.
+    REQUIRE(f.drew("Reset cursor hotkey"));
+    f.click_row("cursor_hotkey_reset");
+    CHECK(f.choices.at("cursor_hotkey").front() == "Ctrl+Shift+L");
+    CHECK(f.drew("Ctrl+Shift+L"));
+
+    s.api.show("OptionsWindow", false);
+    s.host.in_game = s.host.ui_ready = false;
+    f.run("hs.InGame = function() return false end; hs.UI.session.InGame = hs.InGame; ui.SetSetting('test.login', 'more')");
+    ui::LoginView login;
+    login.game_folders = {{"/games/rof2", false, true}};
+    s.host.login = &login;
+    s.frames(3);
+    f.click("##cursor");
+    REQUIRE(f.drew("175 %"));
+    renewals = 0;
+    f.click("##cursor_hotkey_capture");
+    REQUIRE(f.options["cursor_hotkey_capture"] == 1);
+    CHECK(renewals > 0);
+    f.press("b");
+    CHECK(f.options["cursor_hotkey_capture"] == 0);
+    f.choices["cursor_hotkey"] = {"Shift+F8"};
+    s.frames(2);
+    CHECK(f.drew("Shift+F8"));
+    f.click("##cursor_hotkey_reset");
+    CHECK(f.drew("Ctrl+Shift+L"));
+    f.click("##cursor_size");
+    f.click("##cursor_outline");
+    f.click("##find_cursor");
+    REQUIRE(f.options["find_cursor"] == 0);
+    f.click("##cursor_size");
+    f.click("##cursor_outline");
+    CHECK(f.options["cursor_size"] == 200);
+    CHECK(f.options["cursor_outline"] == 1);
+    f.press("b");
+    CHECK(f.drew("More options"));
+    CHECK(f.no_errors());
+}
+
 TEST_CASE("UI packs (gamepad): Options > Interface opens the colour picker on a target ring colour") {
     PackFixture f({{"options.section", "Interface"}});
     f.options = {{"target_ring_color_0", 0x808080}, {"target_ring_color_6", 0xff0000}};
@@ -381,6 +573,148 @@ TEST_CASE("UI packs (gamepad): Options > Interface opens the colour picker on a 
     CHECK(f.no_errors());
 }
 
+TEST_CASE("UI packs (gamepad): Interface changes group indicator arrows, members and labels") {
+    PackFixture f({{"options.section", "Interface"}});
+    f.options = {{"group_indicators", 0}, {"group_indicator_all", 0}, {"group_indicator_placement", 0},
+                 {"group_indicator_shape", 0}, {"group_indicator_size", 100}, {"group_indicator_inset", 10},
+                 {"group_indicator_background", 1}, {"group_indicator_name", 1}, {"group_indicator_compact", 0},
+                 {"group_indicator_rear", 1}, {"group_indicator_distance", 0}, {"group_indicator_health", 0},
+                 {"group_indicator_elevation", 1}, {"group_indicator_numbers", 1}, {"group_indicator_height", 4}};
+    f.s->api.show("OptionsWindow", true);
+    f.s->frames(3);
+    REQUIRE(f.no_errors());
+    REQUIRE(f.drew("Offscreen group indicators"));
+    CHECK_FALSE(f.drew("Customize indicators"));
+    CHECK(f.options["group_indicators"] == 0);
+    f.scroll_click("setting:group_indicators");
+    REQUIRE(f.options["group_indicators"] == 1);
+    f.scroll_click("setting:group_indicator_all");
+    f.scroll_click("setting:group_indicator_placement");
+    f.scroll_click("setting:group_indicator_shape");
+    f.scroll_click("setting:group_indicator_size");
+    f.scroll_click("setting:group_indicator_inset");
+    f.scroll_click("setting:group_indicator_background");
+    CHECK(f.options["group_indicator_all"] == 1);
+    CHECK(f.options["group_indicator_placement"] == 1);
+    CHECK(f.options["group_indicator_shape"] == 1);
+    CHECK(f.options["group_indicator_size"] == 105);
+    CHECK(f.options["group_indicator_inset"] == 11);
+    CHECK(f.options["group_indicator_background"] == 0);
+
+    f.scroll_click("group_indicator_view");
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    f.run("focusKey = 'group_indicator_view'");
+    f.s->frames(3);
+    REQUIRE(f.drew("Labels"));
+    f.press("left");
+    REQUIRE(f.drew("Arrows"));
+    f.press("right");
+    REQUIRE(f.drew("Labels"));
+    f.scroll_click("setting:group_indicator_compact");
+    f.scroll_click("setting:group_indicator_name");
+    f.scroll_click("setting:group_indicator_rear");
+    f.scroll_click("setting:group_indicator_distance");
+    f.scroll_click("setting:group_indicator_health");
+    f.scroll_click("setting:group_indicator_numbers");
+    f.scroll_click("setting:group_indicator_elevation");
+    f.scroll_click("setting:group_indicator_height");
+    CHECK(f.options["group_indicator_name"] == 0);
+    CHECK(f.options["group_indicator_rear"] == 0);
+    CHECK(f.options["group_indicator_distance"] == 1);
+    CHECK(f.options["group_indicator_health"] == 1);
+    CHECK(f.options["group_indicator_elevation"] == 0);
+    CHECK(f.options["group_indicator_numbers"] == 0);
+    CHECK(f.options["group_indicator_compact"] == 1);
+    CHECK(f.options["group_indicator_height"] == 5);
+    f.scroll_click("setting:group_indicators");
+    CHECK(f.options["group_indicators"] == 0);
+    f.s->frames(3);
+    CHECK_FALSE(f.drew("Customize indicators"));
+    CHECK(f.options["group_indicator_all"] == 1);
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): group indicator scale supports dragging and D-pad steps on one row") {
+    PackFixture f({{"options.section", "Interface"}});
+    f.options = {{"group_indicators", 1}, {"group_indicator_size", 100}};
+    auto& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    f.s->api.show("OptionsWindow", true);
+    f.run(R"lua(
+        local circle = ui.DrawCircleFilled
+        ui.DrawCircleFilled = function(x, y, ...)
+            if idStack[#idStack] == "setting:group_indicator_size" then scaleX, scaleY = x, y end
+            return circle(x, y, ...)
+        end
+    )lua");
+    f.s->frames(3);
+    for (int i = 0; i < 12 && !f.drew("Indicator scale"); ++i) f.wheel(-1);
+    f.run("focusKey = 'setting:group_indicator_size'");
+    f.s->frames(3);
+    REQUIRE(f.drew("Indicator scale"));
+    REQUIRE(f.options["group_indicator_size"] == 100);
+    f.press("left");
+    CHECK(f.options["group_indicator_size"] == 95);
+    f.press("right");
+    CHECK(f.options["group_indicator_size"] == 100);
+    REQUIRE(f.run("return scaleX") != "");
+    const float x = std::stof(f.run("return scaleX"));
+    const float y = std::stof(f.run("return scaleY"));
+    io.AddMousePosEvent(x, y);
+    f.s->frames(2);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    f.s->frames(2);
+    io.AddMousePosEvent(x + 400, y);
+    f.s->frames(2);
+    CHECK(f.options["group_indicator_size"] == 180);
+    io.AddMousePosEvent(x - 400, y);
+    f.s->frames(2);
+    CHECK(f.options["group_indicator_size"] == 60);
+    io.AddMousePosEvent(x, y);
+    f.s->frames(2);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    f.s->frames(2);
+    CHECK(f.options["group_indicator_size"] == 100);
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): group indicator fading and colours use their own controls and reset") {
+    PackFixture f({{"options.section", "Interface"}});
+    f.options = {{"group_indicators", 1}, {"group_indicator_opacity", 80}, {"group_indicator_fade", 0},
+                 {"group_indicator_fade_span", 100}, {"group_indicator_fade_min", 25},
+                 {"group_indicator_color_above", 0x445566}, {"group_indicator_color_panel", 0x223344},
+                 {"target_ring_color_0", 0x808080}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    f.scroll_click("group_indicator_view");
+    f.scroll_click("group_indicator_view");
+    f.scroll_click("setting:group_indicator_opacity");
+    CHECK_FALSE(f.drew("Fade distance"));
+    f.scroll_click("setting:group_indicator_fade");
+    f.scroll_click("setting:group_indicator_fade_span");
+    f.scroll_click("setting:group_indicator_fade_min");
+    CHECK(f.options["group_indicator_opacity"] == 85);
+    CHECK(f.options["group_indicator_fade"] == 10);
+    CHECK(f.options["group_indicator_fade_span"] == 110);
+    CHECK(f.options["group_indicator_fade_min"] == 30);
+    f.scroll_click("group_indicator_view");
+    f.scroll_click("setting:group_indicator_color_panel");
+    REQUIRE(s.api.shown("ColorPickerWnd"));
+    REQUIRE(s.host.color_pick);
+    CHECK(s.host.color_pick->rgb == 0x223344u);
+    REQUIRE(s.api.click_child("ColorPickerWnd", "CPW_TC14Button"));
+    REQUIRE(s.api.click_child("ColorPickerWnd", "CPW_Accept_Button"));
+    CHECK(f.options["group_indicator_color_panel"] == 0);
+    CHECK(f.options["group_indicator_color_above"] == 0x445566);
+    s.frames(3);
+    f.scroll_click("group_indicator_color_default");
+    CHECK(f.options["group_indicator_color_above"] == -1);
+    CHECK(f.options["group_indicator_color_panel"] == -1);
+    CHECK(f.options["target_ring_color_0"] == 0x808080);
+    CHECK(f.no_errors());
+}
+
 TEST_CASE("UI packs (gamepad): Options > Interface toggles full nameplates") {
     PackFixture f({{"options.section", "Interface"}});
     f.options = {{"plate_full_names", 0}};
@@ -392,6 +726,55 @@ TEST_CASE("UI packs (gamepad): Options > Interface toggles full nameplates") {
     CHECK(f.options["plate_full_names"] == 1);
     f.click_row("setting:plate_full_names");
     CHECK(f.options["plate_full_names"] == 0);
+}
+
+TEST_CASE("UI packs (gamepad): Interface configures chat speech and uses the pad keyboard for presets") {
+    PackFixture f({{"options.section", "Interface"}});
+    f.options = {{"speech_enabled", 0}, {"speech_preset", 0}, {"speech_voice", 255}, {"speech_test", 0},
+                 {"speech_stop", 0}, {"speech_speed", 100}, {"speech_volume", 75}};
+    f.choices["speech_preset"] = {"Tells only", "Raid focus", "Group play", "Social", "Custom"};
+    for (int i = 0; i < 256; ++i) f.choices["speech_voice"].push_back("Voice " + std::to_string(i));
+    std::string saved;
+    f.s->host.set_speech_text = [&](std::string_view key, std::string_view text) {
+        if (key != "speech_save") return;
+        saved = text;
+        f.choices["speech_preset"].push_back(saved);
+        f.options["speech_preset"] = 5;
+    };
+    f.s->api.show("OptionsWindow", true);
+    f.s->frames(3);
+    REQUIRE(f.no_errors());
+    CHECK(f.drew("Chat text-to-speech"));
+    CHECK_FALSE(f.drew("Reading preset"));
+    f.click_row("speech-settings");
+    REQUIRE(f.drew("Reading preset"));
+    f.click_row("setting:speech_preset");
+    CHECK(f.options["speech_preset"] == 1);
+    f.wheel(-1); // W.list draws only the visible rows. Bring the voice and playback controls into view.
+    REQUIRE(f.drew("Stop speech"));
+    REQUIRE(f.drew("Voice 255"));
+    f.click_row("setting:speech_voice");
+    CHECK(f.options["speech_voice"] == 0);
+    CHECK(f.drew("Voice 0"));
+    f.click_row("setting:speech_voice");
+    CHECK(f.options["speech_voice"] == 1);
+    f.click_row("setting:speech_test");
+    CHECK(f.options["speech_test"] == 1);
+    f.click_row("setting:speech_stop");
+    CHECK(f.options["speech_stop"] == 1);
+    f.wheel(1);
+    f.click_row("setting:speech_save");
+    f.click("##kb2_1"); // q
+    f.click("##kbcancel");
+    CHECK(saved.empty());
+    f.click_row("setting:speech_save");
+    f.click("##kb2_2"); // w
+    f.click("##kbok");
+    CHECK(saved == "w");
+    CHECK(f.options["speech_enabled"] == 0);
+    f.click_row("setting:speech_enabled");
+    CHECK(f.options["speech_enabled"] == 1);
+    CHECK(f.no_errors());
 }
 
 TEST_CASE("UI packs (gamepad): Options > Audio has reverb, Advanced the asset folder") {
@@ -412,6 +795,31 @@ TEST_CASE("UI packs (gamepad): Options > Audio has reverb, Advanced the asset fo
     CHECK(f.drew("/games/rof2"));
     f.click_row("setting:asset_folder_pick");
     CHECK(f.options["asset_folder_pick"] == 1);
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): the Beacon shortcut opens Pings and edits settings and bindings") {
+    PackFixture f;
+    f.options = {{"ping_enabled", 1}, {"ping_audience", 0}, {"ping_mute", 0}, {"ping_hide_bar", 0}, {"ping_radius", 82}};
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.api.set_tab_page("OptionsWindow", "OPTW_OptionsSubwindows", 100);
+    s.frames(3);
+    REQUIRE(f.no_errors());
+    CHECK(s.lua.setting("options.section") == "Pings");
+    for (auto key : {"ping_enabled", "ping_audience", "ping_mute", "ping_hide_bar", "ping_radius"})
+        f.click_row(std::string("setting:") + key);
+    CHECK(f.options["ping_enabled"] == 0);
+    CHECK(f.options["ping_audience"] == 1);
+    CHECK(f.options["ping_mute"] == 1);
+    CHECK(f.options["ping_hide_bar"] == 1);
+    CHECK(f.options["ping_radius"] == 83);
+    f.click_row("key:0");
+    CHECK(s.host.actions->key_capture().first == static_cast<int>(game::KeyCommand::PING_WHEEL));
+    CHECK(s.host.actions->key_capture().second == 0);
+    f.press("b");
+    CHECK_FALSE(s.api.shown("OptionsWindow"));
+    CHECK(s.host.actions->key_capture().first == -1);
     CHECK(f.no_errors());
 }
 
@@ -451,6 +859,19 @@ TEST_CASE("UI packs (gamepad): Options > Controls has the mouse and rebinds keys
     s.frames(3);
     f.click_row("keys-default");
     CHECK(s.host.confirm.has_value());
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): Controls opens Keybinding Diagnostics with the current issue count") {
+    PackFixture f({{"options.section", "Controls"}});
+    auto& s = *f.s;
+    s.api.show("OptionsWindow", true);
+    s.frames(3);
+    const auto count = f.run("return hs.UI.settings.KeyDiagnosticCount()");
+    REQUIRE(f.drew("Diagnostics (" + count + ")"));
+    f.click_row("keys-diagnostics");
+    CHECK(s.api.shown("KeyDiagnosticsWindow"));
+    CHECK_FALSE(s.api.shown("OptionsWindow"));
     CHECK(f.no_errors());
 }
 

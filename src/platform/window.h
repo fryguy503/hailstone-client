@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <bitset>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -12,6 +14,7 @@
 #include <vector>
 
 #include "platform/gamepad.h"
+#include "platform/input_swallow.h"
 #include "platform/mouse_capture.h"
 
 struct SDL_Window;
@@ -38,7 +41,6 @@ struct WindowDesc {
     bool pad_input_in_background = false;
     // Render probes can own a Vulkan surface without showing or activating a desktop window.
     bool hidden = false;
-    bool hidden_until_shown = false; // hidden until show(), where can_draw_hidden() lets it; else shown at once
     // A box set's other windows open without taking the focus from the window being played, and may start
     // minimized.
     bool activate = true;
@@ -60,9 +62,6 @@ struct DisplayMode {
 // system rounds the points to whole ones, so up to a point's worth of pixels may be missing (2844 x 1.35 is 3839.4 of
 // 3840).
 bool is_desktop_pixels(DisplayMode size, DisplayMode desktop, float density);
-// Whether frames go on while a window is hidden with this SDL video driver. Not on Wayland: the compositor asks a
-// hidden window for no frames, so with vertical sync the driver keeps the caller waiting for the last one.
-bool can_draw_hidden(std::string_view video_driver);
 
 // Whether Fullscreen at `size` names no display mode and takes the desktop's, as Borderless does: on a scaled Wayland
 // desktop (`density` above 1), with no size chosen (0 x 0) or all of its pixels. SDL draws a named mode there at one
@@ -151,10 +150,16 @@ public:
 
     // Pumps OS events and refreshes input(). Returns false once the user asked to quit.
     bool poll_events();
-    bool hidden() const;
-    // Shows a window created hidden (WindowDesc::hidden, hidden_until_shown), keeping its place, size and maximized state. Does nothing
-    // for one already shown.
-    bool show();
+    // Keeps the window answering the system during slow work that does not read input: pumps OS events on the main
+    // thread, at most once every 10 ms (events wait in SDL's queue for the next poll_events).
+    void pump_events();
+    // Runs `work` on a helper thread while this thread keeps pumping (platform/pumped_work.h).
+    void pump_while(const std::function<void()>& work);
+    // Swallows keyboard, mouse button, pad button and text input (the login cover): events kept from the listener and
+    // the game, and input() holds none of them until it is let go (platform/input_swallow.h).
+    void set_input_blocked(bool blocked) { swallow_.set_blocked(blocked); }
+    bool input_blocked() const { return swallow_.active(); }
+    bool take_blocked_press() { return swallow_.take_press(); }
     // The window's close button (Alt+F4, the title bar's X: WM_CLOSE in the original, which HandleWindowCloseRequest
     // @0x5f9660 answers). Held, a close no longer ends poll_events: take_close_request() reports it once, and the
     // owner decides (the client camps to the desktop in game). SDL_EVENT_QUIT (a signal, the OS logging out) still
@@ -206,6 +211,8 @@ public:
     // Called with every SDL event before the window handles it (e.g. by the UI layer).
     using EventListener = std::function<void(const SDL_Event&)>;
     void set_event_listener(EventListener listener) { listener_ = std::move(listener); }
+    // Offer a fresh scan code before either the UI or game sees it. A taken press also owns its repeats and release.
+    void set_key_filter(std::function<bool(std::uint8_t)> filter) { key_filter_ = std::move(filter); }
     // ProcessMouseInput @0x5f9e30 without MouseRightHanded (0xddf744): the left and right buttons trade places, for
     // the windows (the listener's events) and the game alike.
     void set_swap_mouse_buttons(bool swap) { swap_buttons_ = swap; }
@@ -286,10 +293,14 @@ private:
     bool text_input_ = false; // set_text_input turned it on
     mutable WindowGeometry normal_; // the last normal place and size (kept while it is maximized)
     InputState input_;
+    InputSwallow swallow_;
     EventListener listener_;
+    std::function<bool(std::uint8_t)> key_filter_;
+    std::bitset<kKeyCodes> filtered_keys_;
     MouseCapture capture_; // mouse look's hold on the system's cursor
     bool swap_buttons_ = false;
     bool hold_close_ = false, close_requested_ = false;
+    std::chrono::steady_clock::time_point last_pump_{}; // pump_events' last pump (default: never)
     SDL_Gamepad* pad_ = nullptr;
     SDL_Joystick* virtual_pad_ = nullptr;       // attach_virtual_gamepad's
     std::deque<std::string> pushed_text_;         // push_text's strings, alive until poll() has read their events

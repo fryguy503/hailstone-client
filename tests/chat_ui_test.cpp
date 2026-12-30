@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -23,7 +24,9 @@
 #include "net/game_connection.h"
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
+#include "ui/lua/window_replay.h"
 #include "ui/ui_ini.h"
+#include "manual_clock.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -485,6 +488,255 @@ TEST_CASE("Chat window script: a chat rolls up into its tab strip") {
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
     }
     ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("Chat window script: idle fading can ignore background tabs and keeps unread indicators") {
+    namespace tabs = app::chat_tabs;
+    test::ScratchDir scratch("chat_idle_fade");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    std::ofstream(dir / "UI.ini") << "[ChatManager]\nNumWindows=2\n"
+        "ChatWindow1_LanguageId=0\nChatWindow1_Name=Social\nChatWindow1_Group=1\nChannelMap5=1\n"
+        "ChatWindow2_LanguageId=0\nChatWindow2_Name=Guild\nChatWindow2_Group=2\nChannelMap4=2\n";
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    GameDir game(dir / "game");
+    net::GameConnection conn(game);
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.game = &game;
+    host.conn = &conn;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout({}, dir / "UI.ini", {});
+    ui::lua::LuaUi lua(ui_dir() / "modern", dir / "modern.txt");
+    lua.set_entry_scripts({"chat.lua", "chat_window_manager.lua"});
+    host.layout_setting = [&](std::string_view key) { return lua.setting(key); };
+    lua.add_ui_api([&](lua_State* L) { api.register_functions(L); });
+    test::ManualClock clock;
+    clock.hold();
+    auto now = clock.source();
+    const auto start = now();
+    auto step = [&](int milliseconds = 17) {
+        clock.advance(std::chrono::milliseconds(milliseconds));
+        ctx->Time = std::chrono::duration<double>(now() - start).count();
+        api.begin_frame();
+        frame(lua);
+    };
+    step();
+    REQUIRE(lua.run_for_test("", R"(
+      local hit, combo, choice, strip = ui.InvisibleButton, ui.BeginCombo, ui.Selectable, ui.ChatTabStrip
+      ui.InvisibleButton = function(id, ...)
+        local pressed = hit(id, ...)
+        if id == "##frame" and not frameX then frameX, frameY = ui.GetItemRect() end
+        return pressed
+      end
+      ui.BeginCombo = function(id, ...)
+        if id == "##fadeMode" then fadeX, fadeY = ui.GetCursorScreenPos() end
+        return combo(id, ...)
+      end
+      local checkbox = ui.Checkbox
+      ui.Checkbox = function(id, checked)
+        local result, changed = checkbox(id, checked)
+        if id == "Ignore background tabs" then
+          ignoreX, ignoreY = ui.GetItemRect()
+          ignoring = result
+        end
+        return result, changed
+      end
+      ui.Selectable = function(id, ...)
+        local selected = choice(id, ...)
+        if id == "Custom" then customX, customY = ui.GetItemRect() end
+        return selected
+      end
+      alpha = {}
+      ui.ChatTabStrip = function(slot, ...)
+        alpha[slot] = math.floor(ui.GetStyleAlpha() * 100 + 0.5)
+        return strip(slot, ...)
+      end
+      return true
+    )") == "true");
+    const auto click = [&](const char* x, const char* y) {
+        auto* L = lua.state();
+        REQUIRE(lua_getglobal(L, x) == LUA_TNUMBER);
+        REQUIRE(lua_getglobal(L, y) == LUA_TNUMBER);
+        io.AddMousePosEvent(static_cast<float>(lua_tonumber(L, -2)) + 8, static_cast<float>(lua_tonumber(L, -1)) + 8);
+        lua_pop(L, 2);
+        step();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        step();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        step();
+        step();
+    };
+    // No per-window entries. Main is the Enter destination, but that alone is
+    // not editing. Both frames follow the global delay and transition.
+    io.AddMousePosEvent(-1000, -1000);
+    lua.set_setting("hud.idleFade.fade", "1");
+    step();
+    step(3100);
+    step(510);
+    CHECK(lua.run_for_test("", "return alpha[1] == 20 and alpha[2] == 20") == "true");
+    lua.set_setting("chat.timestamps", "1");
+    step();
+    CHECK(lua.run_for_test("", "return alpha[1] == 20 and alpha[2] == 20") == "true");
+    view.add(ui::ChatChannel::OOC, "to another tab of Main");
+    step();
+    step(510);
+    CHECK(lua.run_for_test("", "return alpha[1] == 100 and alpha[2] == 20") == "true");
+    step(3100);
+    step(510);
+    CHECK(tabs::tab(2).unread);
+    lua.set_setting("hud.idleFade.fadeChange", "0");
+    view.add(ui::ChatChannel::OOC, "more background traffic");
+    view.add(ui::ChatChannel::Say, "to the active tab");
+    step();
+    step(510);
+    CHECK(lua.run_for_test("", "return alpha[1] == 20 and alpha[2] == 20") == "true");
+    lua.set_setting("hud.idleFade.fadeChange", "1");
+
+    api.show("ChatWindowManagerWindow", true);
+    step();
+    step();
+    click("frameX", "frameY");
+    CHECK(lua.run_for_test("", "return ignoring == false") == "true");
+    click("ignoreX", "ignoreY");
+    REQUIRE(lua.setting("hud.fadeVisibleOnly.Chat1") == "1");
+    CHECK(lua.setting("hud.fadeVisibleOnly.Chat2").empty());
+    CHECK(lua.setting("hud.idleFade.Chat1").empty()); // Still inherits the global fade.
+    api.show("ChatWindowManagerWindow", false);
+    io.AddMousePosEvent(-1000, -1000);
+    step();
+    step(3100);
+    step(510);
+    view.add(ui::ChatChannel::OOC, "another message in an unread tab");
+    step();
+    step(510);
+    CHECK(tabs::tab(2).unread);
+    CHECK(lua.run_for_test("", "return alpha[1] == 20 and alpha[2] == 20") == "true");
+    // A background message arriving last in the same draw cannot mask the visible message.
+    view.add(ui::ChatChannel::Say, "visible");
+    view.add(ui::ChatChannel::OOC, "hidden");
+    step();
+    step(510);
+    CHECK(lua.run_for_test("", "return alpha[1] == 100 and alpha[2] == 20") == "true");
+    step(2000);
+    view.add(ui::ChatChannel::OOC, "do not extend the hold");
+    step();
+    step(1100);
+    step(510);
+    CHECK(lua.run_for_test("", "return alpha[1] == 20") == "true");
+    REQUIRE(tabs::select(1, 2));
+    step();
+    step(510);
+    CHECK_FALSE(tabs::tab(2).unread);
+    CHECK(lua.run_for_test("", "return alpha[1] == 100") == "true");
+    step(3100);
+    step(510);
+    view.add(ui::ChatChannel::Say, "Main is now in the background");
+    step();
+    step(510);
+    CHECK(tabs::tab(1).unread);
+    CHECK(lua.run_for_test("", "return alpha[1] == 20") == "true");
+    view.add(ui::ChatChannel::OOC, "Social is now visible");
+    step();
+    step(510);
+    CHECK(lua.run_for_test("", "return alpha[1] == 100") == "true");
+    REQUIRE(tabs::select(1, 1));
+    lua.set_setting("hud.idleFade.fade", "0");
+    api.show("ChatWindowManagerWindow", true);
+    step();
+    step();
+    click("frameX", "frameY");
+    click("fadeX", "fadeY");
+    click("customX", "customY");
+    REQUIRE(lua.setting("hud.idleFade.Chat1") == "Custom");
+    CHECK(lua.setting("hud.idleFade.Chat2").empty());
+    CHECK(lua.run_for_test("", "return ignoring") == "true");
+    click("ignoreX", "ignoreY");
+    CHECK(lua.setting("hud.fadeVisibleOnly.Chat1") == "0");
+    api.show("ChatWindowManagerWindow", false);
+    io.AddMousePosEvent(-1000, -1000);
+    lua.set_setting("hud.fadeDelay.Chat1", "200");
+    lua.set_setting("hud.fadeDuration.Chat1", "0");
+    step();
+    step(700);
+    CHECK(lua.run_for_test("", "return alpha[1] == 20 and alpha[2] == 100") == "true");
+
+    for (int i = 0; i < 2; ++i) {
+        view.add(ui::ChatChannel::OOC, "to the background tab");
+        step();
+        CHECK(tabs::tab(2).unread);
+        CHECK(lua.run_for_test("", "return alpha[1]") == "100");
+        step(600); // Highlight toggles do not restart the hold.
+        CHECK(lua.run_for_test("", "return alpha[1]") == "20");
+    }
+    lua.set_setting("hud.fadeVisibleOnly.Chat1", "1");
+    step(); // Changing the option itself must not count as an arrival.
+    CHECK(lua.run_for_test("", "return alpha[1]") == "20");
+    view.add(ui::ChatChannel::OOC, "ignored by Custom too");
+    step();
+    CHECK(lua.run_for_test("", "return alpha[1]") == "20");
+    view.add(ui::ChatChannel::Guild, "to another window");
+    step();
+    CHECK(lua.run_for_test("", "return alpha[1]") == "20");
+    view.add(ui::ChatChannel::Say, "to the selected tab");
+    step();
+    CHECK(lua.run_for_test("", "return alpha[1]") == "100");
+    step(300);
+    lua.set_setting("hud.fadeChange.Chat1", "0");
+    view.add(ui::ChatChannel::Say, "stay faded");
+    step();
+    CHECK(lua.run_for_test("", "return alpha[1]") == "20");
+
+    // A saved enabled fade takes precedence. A saved disabled default still inherits.
+    lua.set_setting("hud.idleFade.Chat1", "1");
+    lua.set_setting("hud.idleFade.Chat2", "0");
+    lua.set_setting("hud.idleFade.fade", "1");
+    lua.set_setting("hud.idleFade.fadeOpacity", "40");
+    lua.set_setting("hud.idleFade.fadeDelay", "200");
+    lua.set_setting("hud.idleFade.fadeDuration", "0");
+    step();
+    step(700);
+    CHECK(lua.run_for_test("", "return alpha[1] == 20 and alpha[2] == 40") == "true");
+    lua.set_setting("hud.idleFade.Chat1", "Off");
+    step();
+    step(700);
+    CHECK(lua.run_for_test("", "return alpha[1] == 100 and alpha[2] == 40") == "true");
+    lua.set_setting("hud.idleFade.Chat1", "Use global");
+    step();
+    step(700);
+    CHECK(lua.run_for_test("", "return alpha[1] == 40 and alpha[2] == 40") == "true");
+    view.add(ui::ChatChannel::Guild, "wake just this window");
+    step();
+    CHECK(lua.run_for_test("", "return alpha[1] == 40 and alpha[2] == 100") == "true");
+    app::put_chat_input("/say ");
+    for (int i = 0; i < 5; ++i) step();
+    step(600);
+    CHECK(lua.run_for_test("", "return alpha[1]") == "100");
+    // Escape ends editing during the body. This frame began at full opacity,
+    // so its follow-up must run even when unchanged HUD paints are skipped.
+    REQUIRE(ctx->ActiveId != 0);
+    lua.set_paint_cache(true, false);
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    step();
+    lua.after_render();
+    REQUIRE(ctx->ActiveId == 0);
+    std::pair<std::string_view, ui::lua::PaintChange> why{};
+    CHECK(lua.paint_need(std::chrono::steady_clock::now(), &why) == ui::lua::LuaUi::PaintNeed::LuaWindows);
+    CHECK(why.first == "Chat 1");
+    CHECK(why.second == ui::lua::PaintChange::Timed);
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    lua.set_paint_cache(true, true);
+    step();
+    lua.after_render();
+    lua.set_paint_cache(false, false);
+    step(300);
+    CHECK(lua.run_for_test("", "return alpha[1] == 40 and alpha[2] == 40") == "true");
+    CHECK(lua.load_status().errors.empty());
 }
 
 TEST_CASE("Native chat tabs keep their identity, routing and flash settings across moves and layout reloads") {

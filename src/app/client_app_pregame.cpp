@@ -248,7 +248,7 @@ void ClientApp::update_pre_game(float dt) {
         update_login_scene();
         return;
     }
-    release_login_hold(LoginHoldRelease::LeftLogin);
+    stop_login_cover(LoginCoverEnd::LeftLogin);
     // Leaving the login screen: its scene (or preparing jobs) goes with it. A real zone ahead is not its own.
     drop_login_scene();
     login_view_.scene = false;

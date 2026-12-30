@@ -18,7 +18,7 @@
 --                     Servers       My servers: the saved servers, each one's name, address, interface and files;
 --                                   Save, Delete. Find servers: Hailstone's list of servers (docs/server-index.md),
 --                                   each with Add and the add-ons it needs
---                     Settings      the music, interface, renderer, game files, display mode and resolution,
+--                     Settings      the music, cursor, interface, renderer, game files, display mode and resolution,
 --                                   texture and animation packs, character select's scene
 --                     Box set       the accounts that log in together, each in a window of its own, and what each
 --                                   plays
@@ -33,6 +33,7 @@ local T = P.T
 local C = T.color
 local NAME_FONT = T.font[LS.values.nameFont] or T.font.large
 local LINE_FONT = T.font[LS.values.lineFont] or T.font.normal
+local addonCfg = dofile("lib/addon_cfg.lua") -- the question about an add-on's InGame.cfg lines (view.addons.cfgAsk)
 local addons = dofile("lib/addons_screen.lua") -- the add-on manager's card (view.addons)
 
 local ENTER = ui.InputTextFlags.EnterReturnsTrue
@@ -161,9 +162,9 @@ local function beginDetails(id, s, labelW)
   return true
 end
 
--- Whether the box set can show: a saved server with saved accounts.
+-- Whether the box set can show: a saved server (its accounts can be added or imported there).
 local function canBox(view)
-  return not view.transient and view.selected > 0 and #view.accounts > 0
+  return not view.transient and view.selected > 0
 end
 
 local function openServers()
@@ -1114,6 +1115,8 @@ local function windowRows(s)
   end)
 end
 
+local cursorHotkey = dofile("lib/cursor_hotkey.lua")
+
 local function settingsCard(view, s, bh)
   P.Title("Settings", "This computer's, for every server", s)
   ui.BeginDisabled(view.busy)
@@ -1124,6 +1127,27 @@ local function settingsCard(view, s, bh)
       ui.SameLine()
       P.Faint("On the login, server and character screens")
     end)
+    local cursor = API.settings.Option("find_cursor")
+    if cursor ~= nil then
+      detail("Cursor", s, function()
+        local on, changed = ui.Checkbox("Find my cursor##find_cursor", cursor ~= 0)
+        if changed then API.settings.SetOption("find_cursor", on and 1 or 0) end
+        ui.PushTextWrapPos(0)
+        P.Faint("Use the hotkey to pulse around the cursor.")
+        ui.PopTextWrapPos()
+      end)
+      if cursor ~= 0 then
+        detail("Cursor size", s, function()
+          local size = API.settings.Option("cursor_size")
+          local value, changed = ui.SliderInt("##cursor_size", size, 100, 300, size .. " %")
+          if changed then API.settings.SetOption("cursor_size", value) end
+          local outline = API.settings.Option("cursor_outline")
+          local on, toggled = ui.Checkbox("High-contrast outline##cursor_outline", outline ~= 0)
+          if toggled then API.settings.SetOption("cursor_outline", on and 1 or 0) end
+        end)
+        detail("Hotkey", s, cursorHotkey)
+      end
+    end
     local loginCharacter = API.settings.Option("login_character")
     if loginCharacter ~= nil then
       detail("Show character", s, function()
@@ -1155,6 +1179,17 @@ local function settingsCard(view, s, bh)
         end
         ui.EndDisabled()
         P.Faint("Restart Hailstone to apply")
+      end)
+    end
+    local stream = API.settings.Option("streamer_mode")
+    if stream ~= nil then
+      detail("Streamer mode", s, function()
+        local on, changed = ui.Checkbox("Vulkan only##streamer_mode", stream ~= 0)
+        if changed then API.settings.SetOption("streamer_mode", on and 1 or 0) end
+        ui.PushTextWrapPos(0)
+        P.Faint("Use OBS Window Capture for “Hailstone Stream Output” only. On Windows, select “Window title must match”. "
+          .. "Turn off Frame Generation. The output stays black outside the world.")
+        ui.PopTextWrapPos()
       end)
     end
     if view.gameFolders[1] then
@@ -1217,6 +1252,8 @@ local box = {
   copyTo = "all",   -- "all", "tag" or "selected"
   copyTag = "",
   password = "",    -- the password saved for the accounts without one
+  mqMaster = "",    -- the MacroQuest import's master password (not kept)
+  mqPath = "",      -- and its file's path, typed when the picker cannot open
   launchSeen = nil, -- the launch the Launch tab last opened for
   -- New account's fields (the password not kept); copyFrom: the account whose character's settings the new one gets
   acct = { username = "", password = "", world = "", character = "", copyFrom = nil, copyParts = 64 },
@@ -1314,6 +1351,9 @@ local function tagsOf(set)
   return out
 end
 
+local MQ_TIP = "Make box sets from the profile groups of MacroQuest's AutoLogin: pick config/login.db in the "
+  .. "MacroQuest folder. The file is only read."
+
 -- The set picker and what is done to a set (new, rename, duplicate, export, import, delete).
 local function boxSetHeader(view, set, s)
   ui.SetNextItemWidth(260 * s)
@@ -1341,7 +1381,7 @@ local function boxSetHeader(view, set, s)
   ui.BeginDisabled(not set)
   if ui.Button("More...") then ui.OpenPopup("##boxmore") end
   ui.EndDisabled()
-  P.Tip("Rename, copy, export or delete this set; import a set")
+  P.Tip("Rename, copy, export or delete this set; import a set, or MacroQuest's autologin")
   if not set then
     ui.SameLine()
     if ui.Button("Import") then
@@ -1349,6 +1389,11 @@ local function boxSetHeader(view, set, s)
       if not API.pregame.LoginDo("boxImport", text) then box.importFailed = true end
     end
     P.Tip("Add a set copied from another computer (its export, on the clipboard)")
+    ui.SameLine()
+    ui.BeginDisabled(view.boxLaunching)
+    if ui.Button("Import from MQ autologin...") then API.pregame.LoginDo("boxMqOpen") end
+    ui.EndDisabled()
+    P.Tip(MQ_TIP)
   end
 
   if ui.BeginPopup("##boxnew") then
@@ -1383,6 +1428,10 @@ local function boxSetHeader(view, set, s)
     if ui.Selectable("Import a set from the clipboard") then
       if not API.pregame.LoginDo("boxImport", ui.GetClipboardText() or "") then box.importFailed = true end
     end
+    ui.BeginDisabled(view.boxLaunching)
+    if ui.Selectable("Import from MQ autologin...") then API.pregame.LoginDo("boxMqOpen") end
+    ui.EndDisabled()
+    P.Tip(MQ_TIP)
     ui.Separator()
     if ui.Selectable("Delete this set...") then deleteAsk = true end
     ui.EndPopup()
@@ -1726,6 +1775,8 @@ local function boxOptions(view, set, s)
   end
   local v, changed = ui.Checkbox("Start a window again when it crashes (three times at most)", set.relaunch)
   if changed then API.pregame.LoginDo("boxSetOption", "relaunch", v) end
+  local con, conChanged = ui.Checkbox("Show a console window for each headless box", set.showConsole)
+  if conChanged then API.pregame.LoginDo("boxSetOption", "showConsole", con) end
 end
 
 -- The Copy settings tab: one character's settings to many.
@@ -1832,7 +1883,121 @@ local function boxPasswords(view, s)
     .. "passwords: log in with each once instead.")
 end
 
+-- The import from MacroQuest's AutoLogin (view.boxMq, hs.LoginDo "boxMq..."), in the card's place while it is open:
+-- the file, its master password, then which groups to take and which world each of its servers is.
+local function boxMqImport(view, mq, s, bh)
+  local function cancel()
+    ui.SameLine()
+    if ui.Button("Cancel") then
+      box.mqMaster = ""
+      API.pregame.LoginDo("boxMqCancel")
+    end
+  end
+  if mq.state == "picking" then
+    wrapped("Pick login.db: it is in the config folder of your MacroQuest folder.", C.muted)
+    ui.Dummy(0, 0)
+    cancel()
+  elseif mq.state == "reading" then
+    P.Muted("Reading login.db...")
+    cancel()
+  elseif mq.state == "failed" then
+    wrapped(mq.error, C.danger)
+    ui.SetNextItemWidth(-1)
+    local text, enter = ui.InputTextWithHint("##mqpath", "The path of MacroQuest's config/login.db", box.mqPath, 1024, ENTER)
+    box.mqPath = text
+    ui.BeginDisabled(box.mqPath == "")
+    if ui.Button("Read it") or (enter and box.mqPath ~= "") then API.pregame.LoginDo("boxMqOpen", box.mqPath) end
+    ui.EndDisabled()
+    ui.SameLine()
+    if ui.Button("Pick a file...") then API.pregame.LoginDo("boxMqOpen") end
+    cancel()
+  elseif mq.state == "password" then
+    wrapped("The passwords in this login.db are encrypted. Type MacroQuest's master password to import them too.", C.muted)
+    ui.SetNextItemWidth(260 * s)
+    if ui.IsWindowAppearing() then ui.SetKeyboardFocusHere() end
+    local text, enter = ui.InputTextWithHint("##mqmaster", "Master password", box.mqMaster, 256,
+      ui.InputTextFlags.Password | ENTER)
+    box.mqMaster = text
+    if mq.error ~= "" then wrapped(mq.error, C.danger) end
+    if ui.Button("Continue") or enter then
+      API.pregame.LoginDo("boxMqPassword", box.mqMaster)
+      box.mqMaster = ""
+    end
+    ui.SameLine()
+    if ui.Button("Import without passwords") then
+      box.mqMaster = ""
+      API.pregame.LoginDo("boxMqSkip")
+    end
+    cancel()
+  else
+    P.Muted("Where each of MacroQuest's servers is on " .. serverName(view))
+    if beginDetails("##mqservers", s, 170) then
+      for i, sv in ipairs(mq.servers) do
+        detail(sv.name, s, function()
+          ui.PushID(i)
+          ui.SetNextItemWidth(-1)
+          if #view.worlds > 0 then
+            if ui.BeginCombo("##world", sv.world ~= "" and sv.world or "Not here: leave its characters out") then
+              if ui.Selectable("Not here: leave its characters out", sv.world == "") then
+                API.pregame.LoginDo("boxMqWorld", i, "")
+              end
+              for _, w in ipairs(view.worlds) do
+                if ui.Selectable(w, w == sv.world) then API.pregame.LoginDo("boxMqWorld", i, w) end
+              end
+              ui.EndCombo()
+            end
+          else
+            local text = ui.InputTextWithHint("##world", "World, as the server lists it (empty: left out)", sv.world, 64)
+            if text ~= sv.world then API.pregame.LoginDo("boxMqWorld", i, text) end
+          end
+          if sv.longName ~= "" then P.Tip("MacroQuest knows it as " .. sv.longName) end
+          ui.PopID()
+        end)
+      end
+      ui.EndTable()
+    end
+    ui.Dummy(0, 2 * s)
+    P.Muted("Profile groups")
+    local _, lh = ui.CalcTextSize("Ag")
+    if ui.BeginChild("##mqgroups", 0, math.min(#mq.groups, 8) * (lh * 2 + 14 * s) + 8 * s) then
+      for i, g in ipairs(mq.groups) do
+        ui.PushID(i)
+        ui.BeginDisabled(g.count == 0)
+        local on, changed = ui.Checkbox(string.format("%s  (%d)", g.name, g.count), g.on and g.count > 0)
+        if changed then API.pregame.LoginDo("boxMqGroup", i, on) end
+        ui.EndDisabled()
+        if g.count == 0 then P.Faint("No character of it can be imported")
+        elseif g.replaces then P.Faint("Replaces the set " .. g.set .. ", with its tags and options")
+        elseif g.set ~= g.name then P.Faint("Becomes the set " .. g.set) end
+        if #g.leftOut > 0 then
+          P.Faint(string.format("%d left out", #g.leftOut))
+          P.Tip(table.concat(g.leftOut, "\n"))
+        end
+        ui.PopID()
+      end
+    end
+    ui.EndChild()
+    if mq.passwords then
+      wrapped("Passwords go to your system's keyring. One you saved in Hailstone yourself is kept.", C.muted)
+    else
+      wrapped("The accounts are imported without their passwords.", C.gold)
+    end
+    if mq.error ~= "" then wrapped(mq.error, C.danger) end
+    if P.Primary("Import###mqimport", 160 * s, bh, mq.ready) then
+      if API.pregame.LoginDo("boxMqImport") then
+        box.sel, box.tab = {}, "characters"
+      end
+    end
+    cancel()
+  end
+end
+
 local function boxSetCard(view, s, bh)
+  if view.boxMq then
+    P.Title("Import from MQ autologin", "MacroQuest's profile groups become box sets", s)
+    boxMqImport(view, view.boxMq, s, bh)
+    return
+  end
   P.Title("Box sets", "Characters that play together, each in its own window", s)
   local set = view.boxSets[view.boxSet]
   boxSetHeader(view, set, s)
@@ -1877,7 +2042,7 @@ local function boxSetCard(view, s, bh)
     end
   else
     wrapped("A box set is a list of characters that log in together, each in a Hailstone window of its own. Make one "
-      .. "with New, or import one copied from another computer.", C.muted)
+      .. "with New, or import one copied from another computer or from MacroQuest's autologin.", C.muted)
   end
   if set then
     ui.Dummy(0, 2 * s)
@@ -2209,6 +2374,7 @@ local CARDS = {
   addons = { key = "login.addons", draw = addonsCard, w = 940 },
   notes = { key = "login.notes", draw = notesCard, w = 560 },
 }
+local ADDON_CFG = { key = "login.addon-cfg", draw = addonCfg.Card, w = 480 }
 local BAR_OPTS = { padX = 12, padY = 8, alpha = 0.82 }
 local ADDON_NOTICE_OPTS = { padX = 12, padY = 8, noFocusOnAppearing = true }
 
@@ -2323,7 +2489,15 @@ ui.window("Login", function()
   if st.panel == "notes" and #view.about.notes == 0 then st.panel = nil end
   -- Escape closes the card on top (not while a field has the keyboard)
   local io = ui.GetIO()
-  if st.panel and not io.typing and ui.IsKeyPressed(ui.Key.Escape) then st.panel = nil end
+  local asksCfg = addonCfg.Wanted(view)
+  if (asksCfg or st.panel) and not io.typing and ui.IsKeyPressed(ui.Key.Escape) then
+    if asksCfg then
+      addonCfg.Close(view)
+      asksCfg = false
+    else
+      st.panel = nil
+    end
+  end
 
   local s = P.Scale()
   local _, lh = ui.CalcTextSize("Ag")
@@ -2347,7 +2521,8 @@ ui.window("Login", function()
   -- a little of its width for that); a narrower screen shows the add-ons or the panel in the card's place. When the
   -- card stands at the left (view.sceneSide: a character is picked and its scene shows, can come, or waits for its
   -- first login) the panel stands beside it, as in the mockup; otherwise the cards are centred as before.
-  local panel = view.addons.open and CARDS.addons or CARDS[st.panel]
+  -- (the question about an add-on's InGame.cfg lines takes the panel's place until it is answered or put away)
+  local panel = asksCfg and ADDON_CFG or view.addons.open and CARDS.addons or CARDS[st.panel]
   local maxH = function(y) return math.max(1, io.height - margin - y) end
   -- The sign-in card's width when at the left, and whether it stands there: not during the first-start setup, and
   -- only when the free place beside it exists.

@@ -28,6 +28,7 @@
 #include "app/ui_demo.h"
 #include "app/zone_particles.h"
 #include "render/ambient_probe.h"
+#include "render/lamp_shadow_plan.h"
 #include "render/portable_effects.h"
 #include "app/spell_particles.h"
 #include "render/portable_flora.h"
@@ -55,11 +56,13 @@
 #include "game/option_commands.h"
 #include "game/scene_light.h"
 #include "render/ambient_probe.h"
+#include "render/lamp_shadow_plan.h"
 #include "render/cover_map.h"
 #include "render/daylight_fill.h"
 #include "render/readback.h"
 #include "render/scene_lighting.h"
 #include "render/ambient_probe.h"
+#include "render/lamp_shadow_plan.h"
 #include "game/view_distance.h"
 #include "core/old_ui_settings.h"
 #include "app/window_icon.h"
@@ -140,14 +143,24 @@ void position_camera(hailstone::render::FlyCamera& camera, const hailstone::asse
 }
 
 // The same zone, camera, materials, characters and UI drive all modules.
-hailstone::game::ZoneFogInput viewer_fog_input(const Options& opts) {
+bool viewer_sky(const Options& opts, const hailstone::assets::Zone* zone) {
+    return opts.sky > 0 && !(zone && zone->native_world && zone->look && zone->look->sky == 0);
+}
+
+hailstone::game::ZoneFogInput viewer_fog_input(const Options& opts, const hailstone::assets::Zone* zone) {
     using namespace hailstone;
     game::ZoneFogInput viewer_fog = opts.zone_fog.value_or(game::ZoneFogInput{});
+    if (!opts.zone_fog && zone && zone->native_world && zone->look) {
+        viewer_fog.fog_color = zone->look->fog_color;
+        viewer_fog.fog_minclip = viewer_fog.minclip = zone->look->fog_near;
+        viewer_fog.fog_maxclip = viewer_fog.maxclip = zone->look->fog_far;
+        viewer_fog.fog_density = zone->look->fog_density;
+    }
     if (opts.fog) {
         viewer_fog.fog_minclip = opts.fog->x;
         viewer_fog.fog_maxclip = opts.fog->y;
     }
-    viewer_fog.time_type = static_cast<std::uint8_t>(opts.time_type >= 0 ? opts.time_type : (opts.sky > 0 ? 1 : 0));
+    viewer_fog.time_type = static_cast<std::uint8_t>(opts.time_type >= 0 ? opts.time_type : (viewer_sky(opts, zone) ? 1 : 0));
     return viewer_fog;
 }
 
@@ -216,9 +229,10 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         Workers() { core::set_workers(&pool); }
         ~Workers() { core::set_workers(nullptr); }
     } workers;
-    const auto viewer_fog = viewer_fog_input(opts);
+    const auto viewer_fog = viewer_fog_input(opts, zone.get());
+    const bool show_sky = viewer_sky(opts, zone.get());
     game::SceneFog scene_fog;
-    scene_fog.set_zone(viewer_fog, opts.sky > 0);
+    scene_fog.set_zone(viewer_fog, show_sky);
     std::uint8_t camera_region = 0;
     auto sky_clock = viewer_clock(opts);
     auto scene_options = opts.scene;
@@ -229,6 +243,8 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
     render::ProbeBlend ambient_blend;
     render::WorldDetail world_detail;
     render::PortableEffects effects;
+    render::PointShadows point_shadows;
+    render::LampShadowPlan lamps;
     std::optional<GameDir> fx_game;
     std::unique_ptr<app::ZoneParticles> zone_particles;
     std::unique_ptr<app::SpellParticles> spells;
@@ -273,16 +289,18 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
             if (!zone->flora.empty()) {
                 foliage = std::make_unique<render::PortableFlora>(*renderer, *zone);
                 foliage->set_reach(opts.flora_distance);
+                foliage->set_far_end(foliage->reach());
                 foliage->set_density(opts.grass_density / 100.0f);
             }
         }
         assets::release_drawn_ground(*zone); // the scene and the flora have read it
         if (opts.modern && outdoor && !opts.no_horizon && !scene->draws_itself())
             horizon = std::make_unique<render::PortableHorizon>(*renderer, *zone, !opts.no_land_trees);
-        if (opts.sky > 0) {
+        if (show_sky) {
             auto sky_game = open_game_dir(opts.game_dir, opts.classic_dir);
-            if (auto layers = assets::load_sky(sky_game, opts.sky)) {
-                sky = std::make_unique<render::PortableSky>(*renderer, *layers, &sky_game, opts.zone);
+            const auto* source = zone->native_world ? nullptr : &sky_game;
+            if (auto layers = assets::load_zone_sky(source, opts.sky)) {
+                sky = std::make_unique<render::PortableSky>(*renderer, *layers, source, opts.zone);
                 sky->set_time_scale(opts.sky_timescale);
             } else {
                 log::warn("sky {} not found in sky.s3d", opts.sky);
@@ -291,6 +309,7 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         position_camera(camera, *zone, opts);
         if (opts.yaw_deg) camera.yaw = glm::radians(*opts.yaw_deg);
         if (opts.pitch_deg) camera.pitch = glm::radians(*opts.pitch_deg);
+        if (opts.fov_deg) camera.fov_units = viewer_fov_units(*opts.fov_deg);
     }
     struct DrawCrowd : CrowdScene { std::unique_ptr<render::PortableActors> actors; };
     std::unique_ptr<DrawCrowd> crowd;
@@ -379,6 +398,8 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
         const render::rhi::Flora* flora = nullptr;
         const render::rhi::Actors* actors = nullptr;
         const render::rhi::Zone* zone_runs = nullptr;
+        const bool lamp_shadows = opts.modern && scene && scene->draws_itself() &&
+                                  renderer->draws_lamp_shadows() && scene_options.light_shadows > 0;
         if (scene) {
             const auto scene_light = viewer_light(viewer_fog, sky_hour, *zone, fog_frame);
             scene->set_scene_light(scene_light);
@@ -422,6 +443,11 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                     frame_zone.reflections = scene_options.quality.reflections;
                     frame_zone.cloud_shadows = frame_zone.atmosphere && !opts.no_clouds && sky && fog_frame.sky;
                 }
+                if (passes && lamp_shadows) {
+                    frame_zone.lamp_cubes = lamps.cubes();
+                    frame_zone.lamp_live = lamps.live();
+                    frame_zone.lamp_shadows = lamps.entries();
+                }
                 frame_zone.hide_flames = flames != nullptr; // the fire renderer draws them
                 frame_zone.depth_prepass = scene_options.depth_prepass;
                 frame_zone.samples = std::max(scene_options.msaa, 1u);
@@ -451,6 +477,7 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
             if (crowd) {
                 // Every character casts (no shadow clip), posed for the sun out of view with modern lighting.
                 crowd->actors->set_shadow_reach(camera.position, 0.0f, opts.modern);
+                if (lamp_shadows) crowd->actors->set_lamp_reach(point_shadows.caster_reach(zone->lights));
                 crowd->actors->set_zone_lights(zone->lights);
                 crowd->actors->append(vp, camera.position, crowd->world, 0, seconds);
                 crowd->actors->draws(draws, opts.modern); // a module without rhi::Actors: skinned on the CPU
@@ -505,6 +532,7 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                     const auto mood = world_detail.grade(glm::vec4(grade.tint, grade.saturation), fog);
                     grade = {glm::vec3(mood), mood.w};
                 }
+                const auto lamp_sky = day;
                 render::PortableSkyFrame atmosphere;
                 if (sky && fog_frame.sky && !render::horizon_open_below(zone->name)) {
                     atmosphere = {sky->sky_index(), !opts.no_clouds, sky_hour, std::max(opts.aurora, 0.0f),
@@ -527,7 +555,25 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                                    effects.scene_pixels(static_cast<std::uint32_t>(w)),
                                    effects.scene_pixels(static_cast<std::uint32_t>(h)), seconds);
                 effects.atlas_shadows(lighting);
+                // Plan the same cached and live cubes as the client. Without them a benchmark silently
+                // skips the lamps' casters and shows light through walls even with --light-shadows on.
+                if (passes && lamp_shadows) {
+                    if (const auto read = renderer->take_lamp_read())
+                        lamps.read_back(point_shadows, read->tag, read->size, read->texels);
+                    const auto movers = [&](const glm::vec3& light, float radius, std::span<const float> occluder) {
+                        return crowd && crowd->actors->in_lamp_reach(light, radius, occluder);
+                    };
+                    render::DynamicShadowLights moving;
+                    moving.spells = std::move(dynamic);
+                    lamps.plan(point_shadows, scene_options.light_shadows,
+                               std::clamp(scene_options.light_shadow_size, 128u, 1024u), renderer->shadow_epoch(),
+                               zone->lights, camera.position, dt, lamp_sky, static_cast<std::uint64_t>(seconds * 1000.0),
+                               lighting, movers, moving, &vp);
+                    effects.set_lamp_map(lamps.size(), lamps.map_cubes(), lamps.copies());
+                    if (const auto& ask = lamps.read_ask()) renderer->ask_lamp_read(ask->cube, ask->tag);
+                }
                 finish_zone(lighting);
+                if (lamp_shadows && zone_runs) lamps.built(point_shadows, scene->lamp_cutouts(), scene->lamp_moving());
                 if (foliage) {
                     // The flora as the client draws it (render/portable_flora.h), after every solid draw.
                     flora = foliage->build(vp, camera.position, seconds, lighting, true,
@@ -543,6 +589,11 @@ int run_portable_viewer(const Options& opts, hailstone::render::RendererChoice& 
                     actor_scene.cascades = effects.shadow_views();
                     actor_scene.mirror = effects.mirror_view();
                     actor_scene.lamps = scene_options.actor_lamps;
+                    if (passes && lamp_shadows) {
+                        actor_scene.lamp_shadows = lamps.entries();
+                        actor_scene.lamp_shadowed = lamps.shadowed();
+                        actor_scene.lamp_live = lamps.live();
+                    }
                     actor_scene.materials = scene_options.quality.materials;
                     actors = crowd->actors->finish(actor_scene);
                 }

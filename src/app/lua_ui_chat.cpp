@@ -461,8 +461,10 @@ SpeakerStyle speaker_style(const ChatPresentation& speaker, const chat_tabs::For
 // game::stml_link_data), and with `names`, a link on its player's name. A colour code's colour lasts across the
 // links, which keep their own link colour; any still open close at the end of the line.
 std::string line_stml(const ui::ChatLine& l, std::string_view text, bool names, TimestampFormat stamps,
-                      const chat_tabs::Formatting& style = {}, int sample_seconds = -1) {
-    std::uint32_t rgb = l.rgb ? l.rgb : l.color ? chat_index_rgb(static_cast<int>(l.color)) : channel_rgb(l.channel);
+                      const ui::ChatVision& vision, const chat_tabs::Formatting& style = {}, int sample_seconds = -1) {
+    const auto cue = vision.style(l, style.tags == chat_tabs::ChannelTags::Short);
+    const auto override_rgb = cue.rgb ? cue.rgb : l.rgb;
+    const auto rgb = override_rgb ? override_rgb : l.color ? chat_index_rgb(static_cast<int>(l.color)) : channel_rgb(l.channel);
     const std::uint32_t stamp_rgb = style.stamp_color.value_or(0x8a8a8a);
     std::string out = sample_seconds >= 0
         ? formatted_stamp(stamps, stamp_rgb, sample_seconds / 3600, sample_seconds / 60 % 60, sample_seconds % 60)
@@ -482,7 +484,9 @@ std::string line_stml(const ui::ChatLine& l, std::string_view text, bool names, 
     auto speaker = speaker_style(l.presentation, style);
     const std::string_view mention = style.mentions ? std::string_view(l.presentation.mention) : std::string_view();
     const auto channel = channel_tag(l.presentation, style.tags);
-    if (!channel.empty()) out += "[" + escape(channel) + "] ";
+    // A symbol replaces the tag only. Keep the tab's choice of full sentence or compact speaker and body.
+    if (!cue.tag.empty()) out += cue.tag;
+    else if (!channel.empty()) out += "[" + escape(channel) + "] ";
     if (!channel.empty() && !l.presentation.body.empty() && !l.presentation.speaker.empty()) {
         const bool link = name == l.presentation.speaker;
         out += speaker.label + styled_name(l.presentation.speaker, link, speaker.rgb) + ": ";
@@ -532,13 +536,14 @@ std::string line_stml(const ui::ChatLine& l, std::string_view text, bool names, 
     return out + "</c>";
 }
 
-std::string group_stml(const ui::ChatLine& l, TimestampFormat stamps, const chat_tabs::Formatting& style) {
+std::string group_stml(const ui::ChatLine& l, TimestampFormat stamps, const ui::ChatVision& vision,
+                       const chat_tabs::Formatting& style) {
     std::string out = timestamp_stml(l.time, stamps, style.stamp_color.value_or(0x8a8a8a)) +
         std::format("<c \"#{:06x}\"><a WndNotify=\"{},{}\">{}</a></c>",
                     ui::kChatGroupRgb, kChatGroupLink, l.seq, escape(l.group_label()));
     if (l.group_expanded)
         for (const auto& message : l.group_messages)
-            out += "\n  " + line_stml(l, message, false, TimestampFormat::Off);
+            out += "\n  " + line_stml(l, message, false, TimestampFormat::Off, vision);
     return out;
 }
 
@@ -670,6 +675,8 @@ struct ChatGroup {
     int selected = 0;           // logical slot (1-based)
     bool select = false;
     std::uint32_t serial = 0;   // guards dialogs targeting a reused frame slot
+    std::uint64_t last_message = 0; // newest live arrival in any tab, independent of unread flashes
+    std::uint64_t last_visible_message = 0; // newest arrival in the tab selected when the line was routed
 };
 
 struct ChatManager {
@@ -691,6 +698,7 @@ struct ChatManager {
     std::uint64_t scanned_revision = 0, scanned_serial = 0, scanned_colors = 0, scanned_class_colors = 0,
                   scanned_achievement_catalog = 0;
     std::uint64_t scanned_groups = 0;
+    ui::ChatVision scanned_vision;
     std::size_t scanned_size = 0;
     std::uint64_t next_gen = 1;                             // ChatWnd::gen's source (never reset)
     ui::UiIni* ini = nullptr;
@@ -1000,7 +1008,13 @@ auto after_seq(const ui::ChatLines::Tab& rows, std::uint64_t seq) {
 
 void note_tab_update(int w, std::uint64_t seq, double now) {
     ChatWnd& c = wnd(w);
-    if (seq <= c.cleared || group_at(c.group).selected == w + 1) return;
+    if (seq <= c.cleared) return;
+    auto& group = group_at(c.group);
+    group.last_message = std::max(group.last_message, seq);
+    if (group.selected == w + 1) {
+        group.last_visible_message = std::max(group.last_visible_message, seq);
+        return;
+    }
     c.unread = true;
     if (!c.flash) return;
     // The first unread message starts the pulse; later ones leave it alone, during it and after it, while the tab
@@ -1238,8 +1252,9 @@ void scan_windows(const ui::ChatView& v, int w_asked) {
     const auto* h = state().host;
     const auto catalog = h && h->conn ? h->conn->achievements().catalog_token() : 0;
     const auto class_colors = h ? h->class_colors.revision() : 0;
+    const auto vision = ui::chat_vision();
     bool fresh = m.scanned != &v || m.scanned_serial != m.serial || m.scanned_colors != state().colors ||
-        m.scanned_class_colors != class_colors || m.scanned_achievement_catalog != catalog;
+        m.scanned_class_colors != class_colors || m.scanned_achievement_catalog != catalog || m.scanned_vision != vision;
     const bool groups_changed = m.scanned_groups != v.group_revision;
     if (!fresh && !groups_changed && m.scanned_revision == v.revision &&
         m.scanned_size == v.lines.size() && wnd(w_asked).gen) return;
@@ -1265,6 +1280,7 @@ void scan_windows(const ui::ChatView& v, int w_asked) {
     m.scanned_revision = v.revision;
     m.scanned_serial = m.serial;
     m.scanned_colors = state().colors;
+    m.scanned_vision = vision;
     m.scanned_class_colors = class_colors;
     m.scanned_achievement_catalog = catalog; // existing links revalidate after catalog replacement/retirement
     m.scanned_groups = v.group_revision;
@@ -2578,7 +2594,9 @@ int ChatManagerPreview(lua_State* L) {
 }
 
 // windows = hs.ChatWindows([into])   -- visible windows in slot order with slot, title (selected tab), windowTitle,
-// main, tells, tab (selected position, 1-based), select (a selection request), tellsIn (received tell count), and
+// main, tells, tab (selected position, 1-based), select (a selection request), tellsIn (received tell count),
+// lastMessage (latest live message sequence in any tab), lastVisibleMessage (latest received while its tab
+// was selected, both sequences initially 0), and
 // ordered tabs with slot, title, unread, tell, scrollbar, flash, flashColor (RGB or nil), and highlighted (current phase).
 // A caller supplying `into` receives the same list and reusable records. Copy any data needed past the next fill.
 int ChatWindows(lua_State* L) {
@@ -2595,7 +2613,7 @@ int ChatWindows(lua_State* L) {
         const auto group = chat_tabs::group(w);
         if (!group.slot) continue;
         const auto tabs = group.tabs;
-        record::element(L, n + 1, 9);
+        record::element(L, n + 1, 11);
         lua_pushinteger(L, w);
         lua_setfield(L, -2, "slot");
         record::text(L, "title", chat_tabs::tab(group.selected).title);
@@ -2609,6 +2627,8 @@ int ChatWindows(lua_State* L) {
         lua_setfield(L, -2, "tab");
         lua_pushboolean(L, group.select);
         lua_setfield(L, -2, "select");
+        manager_integer(L, "lastMessage", static_cast<lua_Integer>(group_at(w).last_message));
+        manager_integer(L, "lastVisibleMessage", static_cast<lua_Integer>(group_at(w).last_visible_message));
         chat_tabs::consume_selection(w);
         std::uint64_t tells_in = 0;
         record::subrecord(L, "tabs", 0);
@@ -2668,6 +2688,7 @@ int ChatText(lua_State* L) {
     }
     sync_lines(*h.chat);
     scan_windows(*h.chat, w);
+    const auto& vision = manager().scanned_vision;
     const ChatWnd& c = wnd(w);
     bool names = lua_toboolean(L, 3) != 0;
     auto stamps = TimestampFormat::Off;
@@ -2710,10 +2731,10 @@ int ChatText(lua_State* L) {
             plugin::push_made(L, std::move(text)); // (out of this frame before the push: plugin/lua_keep.h)
             lua_rawseti(L, -2, ++i);
         };
-        if (l.group_messages.empty()) push(line_stml(l, l.text, names, stamps, style));
-        else if (groups) push(group_stml(l, stamps, style));
+        if (l.group_messages.empty()) push(line_stml(l, l.text, names, stamps, vision, style));
+        else if (groups) push(group_stml(l, stamps, vision, style));
         else
-            for (const auto& message : l.group_messages) push(line_stml(l, message, false, stamps, style));
+            for (const auto& message : l.group_messages) push(line_stml(l, message, false, stamps, vision, style));
     }
     if (!since) return 2;
     lua_pushboolean(L, !append);
@@ -3661,6 +3682,7 @@ std::vector<std::string> formatting_preview(int tab) {
     const int channel = wnd(tab - 1).channel;
     const auto style = formatting(tab);
     const auto stamps = tab_timestamps(tab - 1);
+    const auto vision = ui::chat_vision();
     const auto row = [&](std::string_view name, std::string_view text, std::uint8_t level,
                          std::uint8_t class_id, bool mention, int second, int minute) {
         ui::ChatLine line;
@@ -3680,7 +3702,7 @@ std::vector<std::string> formatting_preview(int tab) {
             else if (line.presentation.channel == 8) verb = "says";
             line.text = std::format("{} {}, ‘{}’", name, verb, text);
         }
-        return line_stml(line, line.text, false, stamps, style, 20 * 3600 + minute * 60 + second);
+        return line_stml(line, line.text, false, stamps, vision, style, 20 * 3600 + minute * 60 + second);
     };
     return {
         row("Mira", "Alden, port to West Commons in five.", 65, 2, true, 5, 41),

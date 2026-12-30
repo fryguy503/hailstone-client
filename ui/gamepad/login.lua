@@ -16,7 +16,7 @@
 --                   its add-ons (or all of them; the install cards show on this page) or opens its Discord or
 --                   website. Search servers (Y) narrows the list on the on-screen keys
 --   More (Y)        box sets, game files, renderer, texture and animation packs, character select's
---                   scene, add-ons, About Hailstone
+--                   scene, add-ons, Find my cursor, About Hailstone
 --                   (What's new, its GitHub page), music and Quit
 --   Box sets        the server's box sets (core/box_sets.h): the set played (made, renamed, copied, exported to and
 --                   imported from the clipboard, deleted), each character in it on or left out, what it plays, its
@@ -47,7 +47,7 @@ local WIDTH = 1180
 local ROW_H, GAP = 64, 10
 local st = {
   page = "main",      -- "setup", "main", "account", "server", "more", "boxset", "boxlaunch", "boxaccount", "addons",
-                      -- "notes", "find"
+                      -- "notes", "find", "cursor"
   findFrom = nil,     -- Find servers was opened from: "setup" (an Add goes on to the account step) or nil (Main)
   find = { offset = 0 },   -- Find servers' list
   findQuery = "",          -- Find servers' search
@@ -96,7 +96,7 @@ end
 
 -- Whether the box set can show: a saved server with saved accounts.
 local function canBox(v)
-  return not v.transient and v.selected > 0 and #v.accounts > 0
+  return not v.transient and v.selected > 0
 end
 
 local function serverName(v)
@@ -1154,6 +1154,13 @@ local function boxSetList(v, set)
         st.boxNote = "The clipboard holds no box set (copy one with Export first)."
       end
     end }
+  items[#items + 1] = { label = "Import from MQ autologin...", disabled = v.boxLaunching,
+    sub = "MacroQuest's profile groups, from its config/login.db", fn = function()
+      if API.pregame.LoginDo("boxMqOpen") then
+        st.boxNote, st.boxFirst, st.boxSel, st.mqFirst = nil, 0, {}, 0
+        F:want("##mqcancel")
+      end
+    end }
   if set then
     items[#items + 1] = { label = "Delete " .. set.name .. "...", sub = "Asked first", fn = function()
       openPick("Delete the set " .. set.name .. "? Only the set: the accounts, characters and their settings stay.", {
@@ -1391,6 +1398,12 @@ local function boxPage(v, x0, y, x1, w)
     API.pregame.LoginDo("boxSetOption", "relaunch", not set.relaunch)
   end
   y = y + rh + gap
+  P.at(x0, y)
+  if P.toggle(F, "##boxconsole", "Show a console window for each headless box", set.showConsole == true, w, rh,
+        { disabled = busy }) then
+    API.pregame.LoginDo("boxSetOption", "showConsole", not set.showConsole)
+  end
+  y = y + rh + gap
   y = boxPasswords(v, x0, y, x1, w)
   if st.boxNote then y = lines(st.boxNote, x0, y, x1) + gap end
   if v.boxStatus.text ~= "" then y = lines(v.boxStatus.text, x0, y, x1) + gap end
@@ -1408,6 +1421,123 @@ local function boxPage(v, x0, y, x1, w)
     st.page, st.boxNote = "more", nil
     F:want("##boxset")
   end
+  return y + px(72)
+end
+
+-- The import from MacroQuest's AutoLogin (view.boxMq, hs.LoginDo "boxMq..."), in the Box set page's place while it is
+-- open: the file, its master password, then which world each of its servers is and which groups to take, MQ_ROWS a page.
+local MQ_ROWS = 5
+local function mqCancel()
+  API.pregame.LoginDo("boxMqCancel")
+  F:want("##boxsetpick")
+end
+local function mqImport(mq)
+  if mq.state ~= "choose" or not mq.ready then return end
+  if API.pregame.LoginDo("boxMqImport") then
+    st.boxFirst, st.boxSel = 0, {}
+    F:want("##boxsetpick")
+  end
+end
+
+local function mqWorldPick(v, i, sv, back)
+  if #v.worlds == 0 then
+    openEdit({ title = "World, as the server lists it (empty: left out)", text = sv.world, back = back,
+      done = function(t) API.pregame.LoginDo("boxMqWorld", i, t) end })
+    return
+  end
+  local items = { { label = "Not here", sub = "Its characters are left out", current = sv.world == "",
+    fn = function() API.pregame.LoginDo("boxMqWorld", i, "") end } }
+  for _, wn in ipairs(v.worlds) do
+    items[#items + 1] = { label = wn, current = wn == sv.world,
+      fn = function() API.pregame.LoginDo("boxMqWorld", i, wn) end }
+  end
+  openPick("The world here that is " .. (sv.longName ~= "" and sv.longName or sv.name), items, back)
+end
+
+local function boxMqPage(v, x0, y, x1, w)
+  local rh, gap = px(ROW_H), px(GAP)
+  local mq = v.boxMq
+  y = heading("Import from MQ autologin", x0, y, w)
+  local bw = (w - gap) / 2
+  local first, firstReady, firstFn -- the button beside Cancel
+  if mq.state == "picking" then
+    y = lines("Pick login.db: it is in the config folder of your MacroQuest folder.", x0, y, x1) + gap
+  elseif mq.state == "reading" then
+    y = lines("Reading login.db...", x0, y, x1) + gap
+  elseif mq.state == "failed" then
+    y = lines(mq.error, x0, y, x1, true) + gap
+    P.at(x0, y)
+    if P.field(F, "##mqpath", "File", "", w, rh, { placeholder = "Type the path of config/login.db", labelW = 160 }) then
+      openEdit({ title = "The path of MacroQuest's config/login.db", max = 400, back = "##mqcancel", done = function(t)
+        if t ~= "" then API.pregame.LoginDo("boxMqOpen", t) end
+      end })
+    end
+    y = y + rh + gap
+    first, firstReady, firstFn = "Pick a file", true, function() API.pregame.LoginDo("boxMqOpen") end
+  elseif mq.state == "password" then
+    y = lines("The passwords in this login.db are encrypted. MacroQuest's master password imports them too.", x0, y, x1)
+      + gap
+    P.at(x0, y)
+    if P.field(F, "##mqmaster", "Master password", "", w, rh, { placeholder = "Type it on the keys", labelW = 240 }) then
+      openEdit({ title = "MacroQuest's master password", password = true, max = 256, back = "##mqgo",
+        done = function(t) API.pregame.LoginDo("boxMqPassword", t) end })
+    end
+    y = y + rh + gap
+    if mq.error ~= "" then y = lines(mq.error, x0, y, x1, true) + gap end
+    first, firstReady, firstFn = "Without passwords", true, function() API.pregame.LoginDo("boxMqSkip") end
+  else
+    local ns = #mq.servers
+    local n = ns + #mq.groups
+    st.mqFirst = math.max(0, math.min(st.mqFirst or 0, math.max(0, n - MQ_ROWS)))
+    for k = st.mqFirst + 1, math.min(n, st.mqFirst + MQ_ROWS) do
+      P.at(x0, y)
+      local id = "##mqrow" .. (k - st.mqFirst)
+      if k <= ns then
+        local sv = mq.servers[k]
+        if P.field(F, id, "Server " .. sv.name, sv.world, w, rh,
+              { placeholder = "Not here: left out", labelW = 300, chevron = true }) then
+          mqWorldPick(v, k, sv, id)
+        end
+      else
+        local g = mq.groups[k - ns]
+        local note = g.count == 0 and "No character of it can be imported"
+          or g.replaces and ("Replaces " .. g.set) or g.set ~= g.name and ("Becomes " .. g.set) or nil
+        if g.count > 0 and #g.leftOut > 0 then
+          note = (note and note .. ", " or "") .. #g.leftOut .. " left out"
+        end
+        if P.toggle(F, id, string.format("%s (%d)", g.name, g.count), g.on and g.count > 0, w, rh,
+              { disabled = g.count == 0, note = note }) then
+          API.pregame.LoginDo("boxMqGroup", k - ns, not g.on)
+        end
+      end
+      y = y + rh + gap
+    end
+    if n > MQ_ROWS then
+      P.at(x0, y)
+      if P.button(F, "##mqprev", "Previous", bw, rh, { disabled = st.mqFirst == 0, align = 0.5 }) then
+        st.mqFirst = st.mqFirst - MQ_ROWS
+      end
+      ui.SameLine(0, gap)
+      if P.button(F, "##mqnext", "Next", bw, rh, { disabled = st.mqFirst + MQ_ROWS >= n, align = 0.5 }) then
+        st.mqFirst = st.mqFirst + MQ_ROWS
+      end
+      y = y + rh + gap
+    end
+    y = lines(mq.passwords and "Passwords go to the system keyring. One you saved in Hailstone yourself is kept."
+      or "The accounts are imported without their passwords.", x0, y, x1) + gap
+    if mq.error ~= "" then y = lines(mq.error, x0, y, x1, true) + gap end
+    first, firstReady, firstFn = "Import", mq.ready, function() mqImport(mq) end
+  end
+  y = y + px(8)
+  P.at(x0, y)
+  if first then
+    if P.button(F, "##mqgo", first, w - bw - gap, px(72), { primary = mq.state == "choose" and firstReady,
+          disabled = not firstReady, glyph = mq.state == "choose" and "start" or nil, align = 0.5 }) then
+      firstFn()
+    end
+    ui.SameLine(0, gap)
+  end
+  if P.button(F, "##mqcancel", "Cancel", first and bw or w, px(72), { glyph = "b", align = 0.5 }) then mqCancel() end
   return y + px(72)
 end
 
@@ -1860,6 +1990,65 @@ local function boxLaunchPage(v, x0, y, x1, w)
 end
 
 
+local function cursorPage(v, x0, y, w)
+  local rh, gap = px(ROW_H), px(GAP)
+  local enabled = API.settings.Option("find_cursor") == 1
+  P.at(x0, y)
+  if P.toggle(F, "##find_cursor", "Find my cursor", enabled, w, rh,
+        { disabled = v.busy, note = "Use the hotkey to pulse around the cursor." }) then
+    API.settings.SetOption("find_cursor", enabled and 0 or 1)
+  end
+  y = y + rh + gap
+  local size = API.settings.Option("cursor_size")
+  local disabled = v.busy or not enabled
+  P.at(x0, y)
+  local step = P.cycle(F, "##cursor_size", "Cursor size", size .. " %", w, rh, { disabled = disabled })
+  if step then
+    local nextSize = size + step * 25
+    API.settings.SetOption("cursor_size", nextSize > 300 and 100 or nextSize < 100 and 300 or nextSize)
+  end
+  y = y + rh + gap
+  P.at(x0, y)
+  local outline = API.settings.Option("cursor_outline") == 1
+  if P.toggle(F, "##cursor_outline", "High-contrast outline", outline, w, rh, { disabled = disabled }) then
+    API.settings.SetOption("cursor_outline", outline and 0 or 1)
+  end
+  y = y + rh + gap
+  if enabled then
+    local capture = API.settings.Option("cursor_hotkey_capture")
+    P.at(x0, y)
+    if capture and capture > 0 then
+      local prompt = capture == 2 and "Key unavailable. Try another or press Esc." or "Press a new hotkey. Esc or B cancels."
+      local cancel = P.field(F, "##cursor_hotkey_capture", "Cancel hotkey change", prompt, w, rh, { labelW = 250 })
+      API.settings.SetOption("cursor_hotkey_capture", (cancel or v.busy) and 0 or 2)
+      ui.RedrawIn(0)
+    else
+      local keys = API.settings.OptionChoices("cursor_hotkey")
+      local label = keys and keys[1] or "Ctrl+Shift+L"
+      local resetW = px(208)
+      if P.field(F, "##cursor_hotkey_capture", capture and "Change hotkey" or "Cursor hotkey", label,
+            capture and w - gap - resetW or w, rh, { disabled = v.busy or capture == nil,
+            note = "The hotkey takes priority over game bindings." }) then
+        API.settings.SetOption("cursor_hotkey_capture", 1)
+        ui.RedrawIn(0)
+      end
+      if capture ~= nil then
+        ui.SameLine(0, gap)
+        if P.button(F, "##cursor_hotkey_reset", "Reset hotkey", resetW, rh, { disabled = v.busy }) then
+          API.settings.SetOption("cursor_hotkey", 0)
+        end
+      end
+    end
+    y = y + rh + gap
+  end
+  P.at(x0, y)
+  if P.button(F, "##back", "Back", w, rh, { glyph = "b", align = 0.5 }) then
+    st.page = "more"
+    F:want("##cursor")
+  end
+  return y + rh
+end
+
 local function morePage(v, x0, y, x1, w)
   local rh, gap = px(ROW_H), px(GAP)
   local busy = v.busy
@@ -1908,15 +2097,30 @@ local function morePage(v, x0, y, x1, w)
   if mode ~= nil then
     local MODES = { "Windowed", "Borderless", "Fullscreen" }
     local SUBS = { "A normal window", "The whole screen at the desktop's resolution", "Exclusive, at the resolution below" }
+    local stream = API.settings.Option("streamer_mode")
+    local modeW = stream ~= nil and (w - gap) / 2 or w
     P.at(x0, y)
-    if P.field(F, "##windowmode", "Display mode", MODES[mode + 1] or "", w, px(76),
-          { chevron = true, note = SUBS[mode + 1], disabled = busy }) then
+    if P.field(F, "##windowmode", "Display mode", MODES[mode + 1] or "", modeW, px(76),
+          { labelW = stream ~= nil and 160 or nil, chevron = true, note = SUBS[mode + 1], disabled = busy }) then
       local items = {}
       for i, name in ipairs(MODES) do
         items[#items + 1] = { label = name, sub = SUBS[i], current = i == mode + 1,
           fn = function() if i ~= mode + 1 then API.settings.SetOption("window_mode", i - 1) end end }
       end
       openPick("Display mode", items, "##windowmode", "Chosen")
+    end
+    if stream ~= nil then
+      ui.SameLine(0, gap)
+      if P.field(F, "##streamer_mode", "Streamer mode", stream ~= 0 and "On" or "Off", modeW, px(76),
+            { labelW = 176, chevron = true, disabled = busy, note = "Vulkan only" }) then
+        openPick("Streamer mode (Vulkan only)", {
+          { label = "Off", current = stream == 0, fn = function() API.settings.SetOption("streamer_mode", 0) end },
+          { label = "On", current = stream ~= 0, sub = "Use OBS Window Capture for Hailstone Stream Output only.",
+            fn = function() API.settings.SetOption("streamer_mode", 1) end },
+        }, "##streamer_mode")
+        st.pick.notice = { text = "On Windows, select “Window title must match”. Turn off Frame Generation. "
+          .. "The output stays black outside the world." }
+      end
     end
     y = y + px(76) + gap
     local res = API.settings.Option("resolution")
@@ -1997,11 +2201,23 @@ local function morePage(v, x0, y, x1, w)
   -- the add-ons (docs/addons.md): a page of their own
   local installed = 0
   for _, r in ipairs(v.addons.rows) do if r.group == "installed" then installed = installed + 1 end end
+  local cursor = API.settings.Option("find_cursor")
+  local half = (w - gap) / 2
   P.at(x0, y)
-  if P.field(F, "##addons", "Add-ons", installed == 1 and "1 installed" or (installed .. " installed"), w, px(76),
-        { chevron = true, note = "Find and install extra windows and features", disabled = busy }) then
+  if P.field(F, "##addons", "Add-ons", installed == 1 and "1 installed" or (installed .. " installed"),
+        cursor ~= nil and half or w, px(76), { labelW = 128, chevron = true,
+        note = "Find and install extra windows and features", disabled = busy }) then
     API.pregame.LoginSet("addonsOpen", true)
     F:want("##addonlink")
+  end
+  if cursor ~= nil then
+    ui.SameLine(0, gap)
+    local keys = cursor == 1 and API.settings.OptionChoices("cursor_hotkey")
+    if P.field(F, "##cursor", "Find my cursor", cursor == 1 and "On" or "Off", half, px(76),
+          { chevron = true, note = keys and keys[1] or "Size, outline and hotkey", disabled = busy }) then
+      st.page = "cursor"
+      F:want("##find_cursor")
+    end
   end
   y = y + px(76) + gap
 
@@ -2026,7 +2242,6 @@ local function morePage(v, x0, y, x1, w)
   y = y + px(76) + gap
 
   P.at(x0, y)
-  local half = (w - gap) / 2
   if P.toggle(F, "##music", "Music", v.music, half, rh, { disabled = busy, note = "On the login and character screens" }) then
     API.pregame.LoginSet("music", not v.music)
   end
@@ -2079,16 +2294,29 @@ local function addonActions(r, back)
     disabled = not r.canRemove,
     fn = function()
       st.confirm = { "Remove " .. r.name .. "? Its own files go; yours in its folder stay.", function()
-        API.pregame.LoginDo("addonRemove", r.name)
+        API.pregame.LoginDo("addonRemove", r.name, #(r.cfgFiles or {}) > 0)
       end }
     end,
   }
+  -- (Remove takes the InGame.cfg lines Hailstone added for it out too; the second one leaves them)
+  local keepLines
+  if #(r.cfgFiles or {}) > 0 then
+    local files = table.concat(r.cfgFiles, ", ")
+    remove.sub = "Its own files go, and its line in " .. files
+    keepLines = { label = "Remove, but keep its InGame.cfg line", sub = "It stays in " .. files,
+      disabled = not r.canRemove, fn = function()
+        st.confirm = { "Remove " .. r.name .. "? Its line stays in " .. files .. ".", function()
+          API.pregame.LoginDo("addonRemove", r.name, false)
+        end, wrap = true }
+      end }
+  end
   if removal then
     if not r.removalKept then
       items[#items + 1] = { label = "Keep add-on", disabled = not r.canRemove,
         fn = function() API.pregame.LoginDo("addonKeep", r.name) end }
     end
     items[#items + 1] = remove
+    if keepLines then items[#items + 1] = keepLines end
   end
   if r.group == "manual" and r.canRemove then
     items[#items + 1] = { label = "Remove", sub = "It is deleted for good",
@@ -2121,7 +2349,14 @@ local function addonActions(r, back)
     if r.page ~= "" then
       items[#items + 1] = { label = "Open its repository", sub = r.page, fn = function() API.pregame.LoginDo("addonPage", r.name) end }
     end
-    if not removal then items[#items + 1] = remove end
+    if #(r.cfgLines or {}) > 0 then
+      items[#items + 1] = { label = "Add to InGame.cfg...", sub = table.concat(r.cfgLines, ", "),
+        fn = function() API.pregame.LoginDo("addonCfgAsk", r.name) end }
+    end
+    if not removal then
+      items[#items + 1] = remove
+      if keepLines then items[#items + 1] = keepLines end
+    end
   end
   -- the server's compiled plugin: the player's word on it (docs/plugins.md "The server's compiled plugins ask first")
   if r.consent == "allowed" then
@@ -2145,6 +2380,27 @@ local function addonActions(r, back)
     st.pick.notice = { text = (r.removalKept and "Kept installed. Removal requested by " or "Removal requested by ")
       .. r.source .. ". " .. r.removalReason, lines = 5 }
   end
+end
+
+-- The question about an add-on's InGame.cfg lines (view.addons.cfgAsk, docs/addons.md "InGame.cfg lines"): the places
+-- they can go as a list, the lines above it. B puts it away until the next start.
+local function openCfgAsk(q)
+  local lines = table.concat(q.lines, ", ")
+  local items = {}
+  for _, p in ipairs(q.places) do
+    local add = function() API.pregame.LoginDo("addonCfgAdd", p.key, q.serial) end
+    items[#items + 1] = { label = p.label, sub = p.note ~= "" and p.note or p.file, disabled = p.has,
+      fn = p.note == "" and add or function()
+        st.confirm = { "Add " .. lines .. " to " .. p.file .. "? " .. p.note, add, "Add it", wrap = true }
+      end }
+  end
+  items[#items + 1] = { label = "Don't add it", sub = "You are not asked again; its row in Add-ons can add it later",
+    fn = function() API.pregame.LoginDo("addonCfgNo", q.serial) end }
+  openPick("Add to InGame.cfg?", items, F.last)
+  local text = q.name .. " asks to add this to InGame.cfg, whose commands run as if you typed them each time a "
+    .. "character enters the world: " .. lines
+  if #q.replaces > 0 then text = text .. "  (it replaces " .. table.concat(q.replaces, ", ") .. ")" end
+  st.pick.notice = { text = text, lines = 30, plain = true } -- (the player approves these commands: all of them shown)
 end
 
 -- An add-on's install card (view.addons.offer): the add-ons page's, and Find servers' for a listing's add-ons.
@@ -2447,6 +2703,7 @@ local HINTS_MAIN_SERVERS = { { "a", "Select" }, { "start", "Log in" }, { "y", "M
 local HINTS_SERVER = { { "a", "Select" }, { "start", "Log in" }, { "b", "Back" } }
 local HINTS_BOX = { { "a", "Select" }, { "start", "Play" }, { "b", "Back" } }
 local HINTS_OTHER = { { "a", "Select" }, { "b", "Back" } }
+local HINTS_IMPORT = { { "a", "Select" }, { "start", "Import" }, { "b", "Cancel" } }
 local HINTS_COPY = { { "a", "Select" }, { "start", "Copy" }, { "b", "Back" } }
 local HINTS_FIND = { { "a", "Select" }, { "y", "Search" }, { "b", "Back" } }
 
@@ -2465,6 +2722,7 @@ local function hints(v)
   end
   if st.page == "setup" and st.setupStep < 3 then return HINTS_OTHER end -- (Start logs in from the account step)
   if st.page == "server" or st.page == "account" or st.page == "setup" then return HINTS_SERVER end
+  if st.page == "boxset" and v.boxMq then return v.boxMq.ready and HINTS_IMPORT or HINTS_OTHER end
   if st.page == "boxset" then return HINTS_BOX end
   if st.page == "boxcopy" then return HINTS_COPY end
   if st.page == "boxlaunch" or st.page == "boxaccount" or st.page == "boxmany" then return HINTS_OTHER end
@@ -2505,6 +2763,17 @@ local function shortcuts(v)
   end
   -- (the keyboard's Enter and Escape: only while this window has the focus and nothing is being typed)
   local keys = W.focused() and not ui.GetIO().typing
+  if st.page == "cursor" then
+    if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then
+      if (API.settings.Option("cursor_hotkey_capture") or 0) > 0 then
+        API.settings.SetOption("cursor_hotkey_capture", 0)
+      else
+        st.page = "more"
+        F:want("##cursor")
+      end
+    end
+    return
+  end
   if st.page == "boxlaunch" then
     if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then
       st.page = "boxset"
@@ -2526,6 +2795,11 @@ local function shortcuts(v)
     if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then
       boxBack(st.page == "boxcopy" and "##boxcopyopen" or "##boxmanyopen")
     end
+    return
+  end
+  if st.page == "boxset" and v.boxMq then
+    if P.press("start") then mqImport(v.boxMq) end
+    if P.press("b") or (keys and ui.IsKeyPressed(ui.Key.Escape)) then mqCancel() end
     return
   end
   if st.page == "boxset" then
@@ -2631,6 +2905,14 @@ ui.window(NAME, function()
   elseif not v.addons.open and st.page == "addons" then st.page = "more" end
   if v.busy then st.edit, st.pick = nil, nil end -- (nothing can change while the server answers)
 
+  -- an add-on's InGame.cfg lines: asked once nothing else is open
+  local ask = v.addons.cfgAsk
+  if ask and ask.serial ~= st.cfgAsked and not v.busy and not v.addons.moving and not st.edit and not st.pick
+      and not st.confirm then
+    st.cfgAsked = ask.serial
+    openCfgAsk(ask)
+  end
+
   -- (a question keeps the page's size: it is drawn over it)
   local key = st.edit and "edit" or st.pick and "pick" or st.page
   local h = st.h[key] or 860
@@ -2647,6 +2929,7 @@ ui.window(NAME, function()
     T.unfont()
     local sub = st.page == "server" and ("Server settings  ·  " .. serverName(v))
       or st.page == "more" and "More options" or st.page == "addons" and "Add-ons"
+      or st.page == "cursor" and "Find my cursor"
       or st.page == "notes" and "What's new" or st.page == "find" and "Find servers"
       or st.page == "boxset" and "Box sets"
       or st.page == "boxlaunch" and "Box set playing" or st.page == "boxaccount" and "Box sets  ·  New account"
@@ -2677,6 +2960,8 @@ ui.window(NAME, function()
       bottom = serverPage(v, x0, y, x1, w)
     elseif st.page == "more" then
       bottom = morePage(v, x0, y, x1, w)
+    elseif st.page == "cursor" then
+      bottom = cursorPage(v, x0, y, w)
     elseif st.page == "addons" then
       bottom = addonsPage(v, x0, y, x1, w)
     elseif st.page == "find" then
@@ -2685,6 +2970,8 @@ ui.window(NAME, function()
       bottom = notesPage(v, x0, y, x1, w)
     elseif st.page == "account" then
       bottom = accountPage(v, x0, y, x1, w)
+    elseif st.page == "boxset" and v.boxMq then
+      bottom = boxMqPage(v, x0, y, x1, w)
     elseif st.page == "boxset" then
       bottom = boxPage(v, x0, y, x1, w)
     elseif st.page == "boxlaunch" then

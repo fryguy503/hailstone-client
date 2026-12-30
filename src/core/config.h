@@ -93,9 +93,12 @@ public:
     // copy hailstone.ini's value of one back in as a key the file never had.
     static constexpr std::string_view kCleared = "settings.cleared";
 
+    // On a character's file itself, as an attached layer or loaded alone to edit it: adds a key to kCleared, or
+    // takes it off. set() and erase() through an attached layer do this on their own.
+    void note_cleared(std::string_view key, bool cleared);
+
 private:
     std::vector<std::string> cleared_keys() const;
-    void note_cleared(std::string_view key, bool cleared); // on the character's layer itself
     Config* layer_for(std::string_view key) const;
     std::optional<std::string> stored(std::string_view key) const; // get() without the run's overrides
     void drop_run_override(std::string_view key);

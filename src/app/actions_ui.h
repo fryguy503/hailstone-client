@@ -25,6 +25,7 @@
 #include <glm/glm.hpp>
 
 #include "core/ini_file.h"
+#include "app/click_casting.h"
 #include "game/compass.h"
 #include "game/hot_button_press.h"
 #include "game/hot_button_sets.h"
@@ -39,6 +40,9 @@ namespace hailstone::game { class Inventory; }
 namespace hailstone::game::mechanics { class Character; }
 
 namespace hailstone::app {
+
+struct HotbuttonRepair;
+struct UiHost;
 
 // What the client knows about the player this frame that the connection does not.
 struct AbilityView {
@@ -69,12 +73,14 @@ struct HotButtonHooks {
 
 class ActionsUi {
 public:
-    ActionsUi(Config& config, std::filesystem::path config_path);
+    ActionsUi(Config& config, std::filesystem::path config_path, bool physical_keyboard = true);
     ~ActionsUi();
 
     game::KeyMap& keymap() { return keymap_; }
     // The key bindings read again (a character's settings took over, Config::attach_character).
     void reload_keymap();
+    ClickCasting click_casting;
+    void save_click_casting();
     // Copy Layout's Key Bindings box: apply another character's saved keyboard bindings and movement defaults.
     void copy_key_bindings(const std::filesystem::path& from_file);
     // The options window's Keys page (COptionsWnd::KeyboardPageWndNotification / sub_0070abc0): the next key pressed
@@ -112,7 +118,17 @@ public:
     const game::KeyCombo& hotbar_binding(int bar, int slot, int bank) const;
     bool hotbar_bindings_dirty() const;
     bool apply_hotbar_bindings(std::string& error);
+    // Diagnostics owns one press at a time, without changing the live map. Poll every frame until
+    // cancelled. Escape and reserved keys are left for the draft to handle.
+    bool begin_diagnostic_capture();
+    bool diagnostic_capture_active() const { return diagnostic_capture_.has_value(); }
+    void cancel_diagnostic_capture() { diagnostic_capture_.reset(); }
+    std::optional<game::KeyCombo> take_diagnostic_capture();
+    bool apply_diagnostic_bindings(const game::KeyMap& before, const game::KeyMap& draft, std::string& error);
     game::HotButtonStore& hot_buttons() { return store_; }
+    // Saved action contents, including the socials and abilities linked by hotbuttons. Page turns and timers
+    // do not affect diagnostics, which look at every page.
+    std::uint64_t hotbutton_revision() const { return hotbutton_revision_; }
     // CHotButtonWnd_UpdateButtonStates @0x5516c0: an item link (type 12) on a bar's current page whose GUID no item
     // has but whose item id one does takes that item's GUID, and the hotbuttons are saved at once (SaveHotButtonsToIni;
     // here handed to the file thread). game::rebind_hot_button_link. Looked at again only when the inventory's
@@ -184,7 +200,8 @@ public:
     // The key events of a frame through the key map (HandleKeyDown / HandleKeyUp). With keyboard_free false (chat
     // input has the keyboard) held commands are released and only the UI visibility toggle can start. A key
     // binding being captured in the key window takes the next key instead, including the visibility shortcut.
-    std::vector<game::KeyMap::Event> process_keys(const platform::InputState& in, bool keyboard_free);
+    std::vector<game::KeyMap::Event> process_keys(const platform::InputState& in, bool keyboard_free,
+                                                bool mouse_over_ui = false);
 
     // Loads the character's hotbuttons.ini (CharacterFiles::hot_buttons(); once per character) and resets the skill
     // state for a new zone.
@@ -276,7 +293,10 @@ public:
     void save_character();
     // Read only (a box shown, step 3d: the character's hot buttons and socials are its box's to write): a change is
     // kept until the character is left, never saved.
-    void set_read_only(bool on) { read_only_ = on; }
+    void set_read_only(bool on) {
+        read_only_ = on;
+        if (on) cancel_diagnostic_capture();
+    }
     static constexpr std::int64_t kSaveDelayMs = 3000;
     // Saves when a change has waited kSaveDelayMs (on GameConnection::now_ms()'s clock); whether it saved.
     bool save_if_due(std::int64_t now_ms);
@@ -315,7 +335,10 @@ private:
     void draw_actions(net::GameConnection& conn, const game::mechanics::Character* ch, const AbilityView& view);
     void draw_keys(net::GameConnection& conn);
     void hot_button_menu(net::GameConnection& conn, const game::mechanics::Character* ch, game::HotButton& b);
-    void changed() { dirty_ = true; }
+    void changed() { dirty_ = true; ++hotbutton_revision_; }
+    friend bool apply_hotbutton_repairs(UiHost&, std::span<const HotbuttonRepair>, bool, std::string&);
+    bool hotbutton_file_current(std::string& error) const;
+    bool save_hotbutton_edits(game::HotButtonStore&& staged, std::string& error);
     // The character file handed to the file thread now, not after the delay (SaveHotButtonsToIni,
     // SaveHotButtonLoadoutsToIni).
     void save_now();
@@ -326,6 +349,7 @@ private:
     game::KeyMap keymap_;
     std::vector<game::KeyMap::Event> pending_key_releases_;
     game::HotButtonStore store_;
+    std::uint64_t hotbutton_revision_ = 0;
     game::HotButtonSets sets_;
     // How the character's hotbutton file (char_ini_) is read everywhere, its copy on disk compared with it included
     // (one mode, so a re-read never differs only by whitespace).
@@ -368,7 +392,11 @@ private:
         bool accepts_keys = false;
     };
     std::optional<HotbarBindings> hotbar_bindings_;
-    bool process_hotbar_binding_keys(const platform::InputState& in, std::vector<game::KeyMap::Event>& out);
+    bool physical_keyboard_ = true;
+    std::optional<game::KeyCombo> diagnostic_capture_; // engaged with no key while waiting
+    bool diagnostic_renewed_ = false;
+    bool save_key_edits(const game::KeyMap& before, const game::KeyMap& draft, std::string& error);
+    bool process_binding_keys(const platform::InputState& in, std::vector<game::KeyMap::Event>& out);
     std::uint32_t key_category_ = 0; // 0 = all
     std::vector<std::pair<std::string, std::uint32_t>> messages_;
     bool attack_toggle_ = false;

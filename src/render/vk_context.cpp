@@ -23,9 +23,11 @@
 #include "render/contact_sun.h"
 #include "render/debug_labels.h"
 #include "render/descriptor_limits.h"
+#include "render/depth_snapshot.h"
 #include "render/device_build.h"
 #include "render/ground_shade_renderer.h"
 #include "render/device_fault.h"
+#include "render/far_skip.h"
 #include "render/frame_gen_logic.h"
 #include "render/frame_sync.h"
 #include "render/gpu_requirements.h"
@@ -151,6 +153,9 @@ bool has_layer(const char* name) {
 // The samplers of the post pass's set (create_post_pipeline).
 constexpr std::uint32_t kPostBindings = 8;
 
+// shaders/post.frag's flags for steady_post.frag alone (HAILSTONE_FAR_STEADY).
+constexpr std::uint32_t kPostFarSkipped = 512;
+
 // shaders/post.frag's push constants.
 struct PostPush {
     float exposure = 1.0f; // linear scale, 2^EV
@@ -251,7 +256,9 @@ static_assert(sizeof(AoPush) <= 128);
 // is there when `additive`.
 VkPipeline fullscreen_pipeline(VkDevice device, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule vertex,
                                VkShaderModule fragment, std::span<const VkFormat> formats, bool additive = false,
-                               const VkPipelineColorBlendAttachmentState* blend = nullptr) {
+                               const VkPipelineColorBlendAttachmentState* blend = nullptr,
+                               const VkPipelineDepthStencilStateCreateInfo* depth = nullptr,
+                               VkFormat depth_format = VK_FORMAT_UNDEFINED) {
     VkPipelineShaderStageCreateInfo stages[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main", nullptr},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main", nullptr},
@@ -269,6 +276,7 @@ VkPipeline fullscreen_pipeline(VkDevice device, VkPipelineCache cache, VkPipelin
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    if (depth) dss = *depth;
     VkPipelineColorBlendAttachmentState ba{};
     ba.colorWriteMask = 0xf;
     if (additive) {
@@ -289,6 +297,7 @@ VkPipeline fullscreen_pipeline(VkDevice device, VkPipelineCache cache, VkPipelin
     VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     ri.colorAttachmentCount = static_cast<std::uint32_t>(formats.size());
     ri.pColorAttachmentFormats = formats.data();
+    ri.depthAttachmentFormat = depth_format;
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     info.pNext = &ri;
     info.stageCount = 2;
@@ -308,8 +317,11 @@ VkPipeline fullscreen_pipeline(VkDevice device, VkPipelineCache cache, VkPipelin
     return pipeline;
 }
 VkPipeline fullscreen_pipeline(VkDevice device, VkPipelineCache cache, VkPipelineLayout layout, VkShaderModule vertex,
-                               VkShaderModule fragment, VkFormat format, bool additive = false) {
-    return fullscreen_pipeline(device, cache, layout, vertex, fragment, std::span<const VkFormat>(&format, 1), additive);
+                               VkShaderModule fragment, VkFormat format, bool additive = false,
+                               const VkPipelineDepthStencilStateCreateInfo* depth = nullptr,
+                               VkFormat depth_format = VK_FORMAT_UNDEFINED) {
+    return fullscreen_pipeline(device, cache, layout, vertex, fragment, std::span<const VkFormat>(&format, 1), additive,
+                               nullptr, depth, depth_format);
 }
 
 } // namespace
@@ -589,6 +601,7 @@ void VkContext::destroy() {
         gpu_shared_cache_.reset();
         if (gpu_queries_) vkDestroyQueryPool(device_, gpu_queries_, nullptr);
         pass_counters_.destroy();
+        frame_dump_.destroy();
         for (VkFence f : free_fences_) vkDestroyFence(device_, f, nullptr);
         free_fences_.clear();
         if (upload_pool_) vkDestroyCommandPool(device_, upload_pool_, nullptr);
@@ -928,11 +941,14 @@ void VkContext::create_device(bool ray_light) {
     f2.features.independentBlend = caps_.independent_blend ? VK_TRUE : VK_FALSE;
     // FSR 3.1's storage images in R8, R16F, RG16F ... (Fsr3Upscaler::supported requires it for DeviceCaps::fsr3).
     f2.features.shaderStorageImageExtendedFormats = caps_.fsr3 ? VK_TRUE : VK_FALSE;
-    if constexpr (core::profile::kEnabled) {
+    {
         VkPhysicalDeviceFeatures have{};
         vkGetPhysicalDeviceFeatures(physical_, &have);
-        f2.features.pipelineStatisticsQuery = have.pipelineStatisticsQuery; // PassCounters
-        if (!have.pipelineStatisticsQuery) log::warn("Profiler: no pixels a pass, the device cannot count them");
+        f2.features.pipelineStatisticsQuery = have.pipelineStatisticsQuery; // VulkanFrameDump, PassCounters
+        if constexpr (core::profile::kEnabled) {
+            if (!have.pipelineStatisticsQuery)
+                log::warn("Profiler: no pixels a pass, the device cannot count them");
+        }
     }
 
     // An upscaler provider's extensions and features: one the GPU lacks keeps the provider out, not the client.
@@ -1104,6 +1120,7 @@ void VkContext::create_device(bool ray_light) {
                                       VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
     volkLoadDevice(device_);
     if (f2.features.pipelineStatisticsQuery) pass_counters_.create(device_);
+    frame_dump_.create(device_, f2.features.pipelineStatisticsQuery == VK_TRUE);
     if (fault.deviceFault) fault_query_ = vkGetDeviceFaultInfoEXT;
     if (fault_query_) log::info("GPU fault reporting: VK_EXT_device_fault enabled");
     vkGetDeviceQueue(device_, queue_family_, 0, &queue_);
@@ -1289,6 +1306,19 @@ void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilities
         screenshots_supported_ = false;
         log::warn("swapchain: format {} is not 8-bit RGBA or BGRA; screenshots are off", static_cast<int>(chosen.format));
     }
+#ifndef HAILSTONE_METAL_MODULE
+    stream_filter_.reset();
+    if (screenshots_supported_) {
+        // Nearest is the fallback for a format without linear filtering. Native copies need neither.
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(physical_, chosen.format, &fp);
+        constexpr VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                              VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if ((fp.optimalTilingFeatures & need) == need)
+            stream_filter_ = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)
+                                 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    }
+#endif
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.preTransform = caps.currentTransform;
     info.compositeAlpha = surface_alpha(caps.supportedCompositeAlpha);
@@ -1309,7 +1339,8 @@ void VkContext::create_swapchain(VkSwapchainKHR old, const VkSurfaceCapabilities
             info.presentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
         }
     }
-    info.clipped = VK_TRUE;
+    // Both stream copies and screenshots need defined pixels under other windows, including our own output.
+    info.clipped = screenshots_supported_ ? VK_FALSE : VK_TRUE;
     info.oldSwapchain = old; // retired by this call, whether it succeeds or not
     VkSwapchainKHR chain = VK_NULL_HANDLE;
     const VkResult made = vkCreateSwapchainKHR(device_, &info, nullptr, &chain);
@@ -1577,7 +1608,8 @@ void VkContext::create_scene_targets() {
                                   VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, shafts_extent_);
     constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     // An upscaler provider that failed, or cannot upscale between these sizes, gives way to the client's own
-    // temporal upscaler: its targets are made below instead. Every caller has the device idle.
+    // temporal upscaler: its targets are made below instead. Every caller has waited for the frames in flight
+    // (uploads do not touch these targets), so nothing still uses the old ones.
     if (scene_options_.upscaler == Upscaler::External) {
         if (provider_failed_)
             drop_provider("it failed");
@@ -1595,7 +1627,8 @@ void VkContext::create_scene_targets() {
     if (upscaling())
         upscale_source_ = create_target(kUpscaleFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     if (needs_sharpen_target(scene_options_.upscaler, upscaling(), external && provider_->sharpens()))
-        upscaled_ = create_target(kUpscaleFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, view_extent_);
+        upscaled_ = create_target(kUpscaleFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                                  fast_upscale() ? scene_extent_ : view_extent_);
     if (scene_motion()) {
         object_motion_ = create_target(kMotionFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         reactive_ = create_target(kReactiveFormat, kUsage, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1619,7 +1652,7 @@ void VkContext::create_scene_targets() {
                                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                          (external ? VkImageUsageFlags{VK_IMAGE_USAGE_TRANSFER_DST_BIT} : VkImageUsageFlags{0}),
                                      VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, view_extent_);
-        if (fsr3) fsr3_->resize(scene_extent_, view_extent_); // every caller has the device idle
+        if (fsr3) fsr3_->resize(scene_extent_, view_extent_); // every caller has waited for the frames in flight
     }
     if (frame_gen_ && (taa || fsr3 || external)) {
         // Frame generation's pictures at the view's size, and the UI's image at the window's.
@@ -1710,6 +1743,7 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
         ao_term_logged_ = true;
     }
     const bool upscaler_changed = chosen.upscaler != scene_options_.upscaler;
+    const bool fast_changed = chosen.fast_upscale != scene_options_.fast_upscale;
     frame_gen_requested_ = chosen.frame_gen;
     // Frame generation follows the temporal upscaler's motion: without one it is off.
     if (chosen.frame_gen && chosen.upscaler == Upscaler::Fsr1) {
@@ -1779,8 +1813,8 @@ void VkContext::set_scene_options(const SceneOptions& options, const std::filesy
     if (frame_gen_changed) {
         // The pending swapchain recreation also builds the targets, including any new resolve mode.
         scene_samples_ = samples;
-    } else if (samples != scene_samples_ || rescaled || upscaler_changed || targets_changed || smaa_targets_changed ||
-               far_steady_changed) {
+    } else if (samples != scene_samples_ || rescaled || upscaler_changed || fast_changed || targets_changed ||
+               smaa_targets_changed || far_steady_changed) {
 #ifdef HAILSTONE_METAL_MODULE
         // Ordinary Metal command buffers retain their encoded resources, and all targets
         // use tracked hazards on the same queue. Only a pure input-size change qualifies.
@@ -1963,6 +1997,10 @@ void VkContext::create_post_pipeline(const std::filesystem::path& shader_dir) {
     const PipelineShader rcas(device_, shader_dir / "fsr_rcas.frag.spv");
     easu_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, upscale_layout_, vs, easu, kUpscaleFormat);
     rcas_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, upscale_layout_, vs, rcas, swapchain_format_);
+    const PipelineShader bilinear(device_, shader_dir / "upscale_bilinear.frag.spv");
+    upscale_bilinear_pipeline_ =
+        fullscreen_pipeline(device_, pipeline_cache_, upscale_layout_, vs, bilinear, swapchain_format_);
+    fast_rcas_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, upscale_layout_, vs, rcas, kUpscaleFormat);
     const PipelineShader prep(device_, shader_dir / "temporal_prep.frag.spv");
     const PipelineShader resolve(device_, shader_dir / "taa_resolve.frag.spv");
     const VkFormat prep_formats[2] = {kSceneFormat, kMotionFormat};
@@ -2087,7 +2125,7 @@ void VkContext::write_post_descriptors() {
     }
     // FSR 1's and the sharpening's, while their images exist.
     if (upscale_source_.view) writes.push_back({easu_set_, 0, {post_linear_sampler_, upscale_source_.view, kRead}});
-    if (upscaled_.view) writes.push_back({rcas_set_, 0, {post_sampler_, upscaled_.view, kRead}});
+    if (upscaled_.view) writes.push_back({rcas_set_, 0, {post_linear_sampler_, upscaled_.view, kRead}});
     // The temporal upscaler's, under it: resolve set i writes history i and reads the other.
     if (lit_.view && history_[0].view)
         for (std::uint32_t i = 0; i < 2; ++i) {
@@ -2118,6 +2156,13 @@ void VkContext::write_post_descriptors() {
             writes.push_back({pass, 3, {post_linear_sampler_, other, kRead}});
             writes.push_back({pass, 4, {post_sampler_, other, kRead}});
             writes.push_back({pass, 5, {post_linear_sampler_, fog_half_.view, kRead}});
+            const VkDescriptorSet skip = far_skip_sets_[i];
+            writes.push_back({skip, 0, {post_sampler_, scene_resolved_.view, kRead}});
+            writes.push_back({skip, 1, {post_sampler_, ao_.view, kRead}});
+            writes.push_back({skip, 2, {post_sampler_, depth.view, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL}});
+            writes.push_back({skip, 3, {post_linear_sampler_, other, kRead}});
+            writes.push_back({skip, 4, {post_sampler_, other, kRead}});
+            writes.push_back({skip, 5, {post_linear_sampler_, fog_half_.view, kRead}});
             const VkDescriptorSet post = far_post_sets_[i];
             writes.push_back({post, 0, {post_linear_sampler_, scene_resolved_.view, kRead}});
             writes.push_back({post, 1, {post_sampler_, ao_.view, kRead}});
@@ -2300,7 +2345,10 @@ void VkContext::destroy_post_pipeline() {
     if (post_upscale_pipeline_) vkDestroyPipeline(device_, post_upscale_pipeline_, nullptr);
     if (easu_pipeline_) vkDestroyPipeline(device_, easu_pipeline_, nullptr);
     if (rcas_pipeline_) vkDestroyPipeline(device_, rcas_pipeline_, nullptr);
-    post_upscale_pipeline_ = easu_pipeline_ = rcas_pipeline_ = VK_NULL_HANDLE;
+    if (upscale_bilinear_pipeline_) vkDestroyPipeline(device_, upscale_bilinear_pipeline_, nullptr);
+    if (fast_rcas_pipeline_) vkDestroyPipeline(device_, fast_rcas_pipeline_, nullptr);
+    post_upscale_pipeline_ = easu_pipeline_ = rcas_pipeline_ = upscale_bilinear_pipeline_ = fast_rcas_pipeline_ =
+        VK_NULL_HANDLE;
     if (upscale_layout_) vkDestroyPipelineLayout(device_, upscale_layout_, nullptr);
     upscale_layout_ = VK_NULL_HANDLE;
     easu_set_ = rcas_set_ = VK_NULL_HANDLE;
@@ -2356,17 +2404,18 @@ bool VkContext::create_far_steady(const std::filesystem::path& shader_dir) try {
     li.pBindings = b.data();
     check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &far_set_layout_), far_set_layout_,
                   "vkCreateDescriptorSetLayout (far history)");
-    // Two sets for the pass, two of the post set's layout for the post pass.
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * (kFarBindings + kPostBindings)};
+    // Two sets for the pass, two of the same layout with the depth read-only for the skipped pass, two of the post
+    // set's layout for the post pass.
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * (2 * kFarBindings + kPostBindings)};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.maxSets = 4;
+    pi.maxSets = 6;
     pi.poolSizeCount = 1;
     pi.pPoolSizes = &size;
     check_created(vkCreateDescriptorPool(device_, &pi, nullptr, &far_pool_), far_pool_,
                   "vkCreateDescriptorPool (far history)");
-    const std::array<VkDescriptorSetLayout, 4> layouts{far_set_layout_, far_set_layout_, post_set_layout_,
-                                                       post_set_layout_};
-    std::array<VkDescriptorSet, 4> sets{};
+    const std::array<VkDescriptorSetLayout, 6> layouts{far_set_layout_, far_set_layout_,       post_set_layout_,
+                                                       post_set_layout_, far_set_layout_, far_set_layout_};
+    std::array<VkDescriptorSet, 6> sets{};
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = far_pool_;
     ai.descriptorSetCount = static_cast<std::uint32_t>(sets.size());
@@ -2374,6 +2423,7 @@ bool VkContext::create_far_steady(const std::filesystem::path& shader_dir) try {
     vk_check(vkAllocateDescriptorSets(device_, &ai, sets.data()), "vkAllocateDescriptorSets (far history)");
     far_history_sets_ = {sets[0], sets[1]};
     far_post_sets_ = {sets[2], sets[3]};
+    far_skip_sets_ = {sets[4], sets[5]};
     VkPushConstantRange pc{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(FarHistoryPush)};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount = 1;
@@ -2387,6 +2437,14 @@ bool VkContext::create_far_steady(const std::filesystem::path& shader_dir) try {
     const PipelineShader post(device_, shader_dir / "steady_post.frag.spv");
     const PipelineShader fog_up(device_, shader_dir / "zone_fog_up.frag.spv");
     far_history_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, far_layout_, vs, history, kSceneFormat);
+    // The history pass's depth test: a pixel nearer than the threshold fails and stays cleared.
+    VkPipelineDepthStencilStateCreateInfo far_skip_depth{
+        VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    far_skip_depth.depthTestEnable = VK_TRUE;
+    far_skip_depth.depthWriteEnable = VK_FALSE;
+    far_skip_depth.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+    far_skip_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, far_layout_, vs, history, kSceneFormat, false,
+                                             &far_skip_depth, depth_format_);
     post_steady_pipeline_ = fullscreen_pipeline(device_, pipeline_cache_, post_layout_, vs, post, kSmaaColorFormat);
     // The edge fog's upsample again, blending the colour alone: the alpha keeps the marks.
     VkPipelineColorBlendAttachmentState over{};
@@ -2408,7 +2466,8 @@ bool VkContext::create_far_steady(const std::filesystem::path& shader_dir) try {
 }
 
 void VkContext::destroy_far_steady() {
-    for (VkPipeline* p : {&far_history_pipeline_, &post_steady_pipeline_, &zone_fog_up_steady_pipeline_}) {
+    for (VkPipeline* p :
+         {&far_history_pipeline_, &far_skip_pipeline_, &post_steady_pipeline_, &zone_fog_up_steady_pipeline_}) {
         if (*p) vkDestroyPipeline(device_, *p, nullptr);
         *p = VK_NULL_HANDLE;
     }
@@ -2419,6 +2478,7 @@ void VkContext::destroy_far_steady() {
     far_pool_ = VK_NULL_HANDLE;
     far_set_layout_ = VK_NULL_HANDLE;
     far_history_sets_ = {};
+    far_skip_sets_ = {};
     far_post_sets_ = {};
 }
 
@@ -2448,7 +2508,8 @@ void VkContext::drop_far_steady(const char* why) {
 }
 
 VkDescriptorSet VkContext::draw_far_history(const FrameInfo& frame, const glm::mat4& view, const glm::mat4& proj,
-                                            const AoView& ao_view, glm::vec2 depth_terms, bool ao, float fog_clear) {
+                                            const AoView& ao_view, glm::vec2 depth_terms, bool ao, float fog_clear,
+                                            bool skip) {
     VkCommandBuffer cmd = frame.cmd;
     const std::uint32_t write = far_history_index_;
     const bool keep = far_history_valid_ && far_history_frame_ + 1 == frames_begun_ &&
@@ -2465,8 +2526,14 @@ VkDescriptorSet VkContext::draw_far_history(const FrameInfo& frame, const glm::m
     push.depth = glm::vec4(depth_terms, ao ? (ao_half_ ? 2.0f : 1.0f) : 0.0f, corner);
     push.params = glm::vec4(keep ? 0.0f : 1.0f, std::exp2(scene_options_.exposure), fog_clear, 0.0f);
     gpu_pass(frame, "far history");
-    draw_into(cmd, far_history_[write], scene_extent_, far_history_pipeline_, far_layout_, far_history_sets_[write],
-              &push, sizeof(push));
+    if (skip) {
+        const Image& depth = depth_resolved_.image ? depth_resolved_ : depth_;
+        draw_far_history_skip(cmd, far_history_[write], depth, far_skip_sets_[write], &push, sizeof(push),
+                              far_skip_depth(corner, depth_terms));
+    } else {
+        draw_into(cmd, far_history_[write], scene_extent_, far_history_pipeline_, far_layout_, far_history_sets_[write],
+                  &push, sizeof(push));
+    }
     gpu_mark(frame, "far history");
     const bool rests = keep && camera_rests(far_prev_view_.view, far_prev_view_.proj, view, proj);
     far_rest_frames_ = rests ? std::min(far_rest_frames_ + 1, kFarRestFrames) : 0;
@@ -2477,59 +2544,209 @@ VkDescriptorSet VkContext::draw_far_history(const FrameInfo& frame, const glm::m
     return far_post_sets_[write];
 }
 
-void VkContext::collect_old_swapchains() {
-    if (old_swapchains_.empty()) return;
-    if (!present_fences_enabled_) {
-        if (presentation_.completed(frames_done_)) release_old_swapchains();
-        return;
-    }
-    for (auto& old : old_swapchains_) {
-        for (auto& f : old.fences) {
-            if (!f.pending) continue;
-            const auto result = vkGetFenceStatus(device_, f.handle);
-            if (result == VK_NOT_READY) return;
-            vk_check(result, "poll retired presentation");
-            f.pending = false;
-        }
-    }
-    release_old_swapchains();
+void VkContext::draw_far_history_skip(VkCommandBuffer cmd, const Image& target, const Image& depth, VkDescriptorSet set,
+                                      const void* push, std::uint32_t push_size, float depth_value) {
+    // The target was the last pass's history, read by shaders: a fresh rendering writes all of it.
+    image_barrier(cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
+                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    // The depth is the pass's read-only attachment and its shader's, so its read-only layout.
+    image_barrier(cmd, depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                  VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                  VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    color.imageView = target.view;
+    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color.clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+    VkRenderingAttachmentInfo depth_attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    depth_attachment.imageView = depth.view;
+    depth_attachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+    depth_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth_attachment.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+    VkRenderingInfo r{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    r.renderArea = {{0, 0}, scene_extent_};
+    r.layerCount = 1;
+    r.colorAttachmentCount = 1;
+    r.pColorAttachments = &color;
+    r.pDepthAttachment = &depth_attachment;
+    vkCmdBeginRendering(cmd, &r);
+    // post.vert gives z 0; the viewport's depth range is the pass's depth (reverse Z).
+    VkViewport vp{0.0f, 0.0f, static_cast<float>(scene_extent_.width), static_cast<float>(scene_extent_.height),
+                  depth_value, depth_value};
+    VkRect2D scissor{{0, 0}, scene_extent_};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, far_skip_pipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, far_layout_, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(cmd, far_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, push_size, push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    // Readable again by the post pass and the next frame's history read.
+    image_barrier(cmd, depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                  VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    image_barrier(cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 }
 
+// One second: the wait slice for presentation fences, as acquire and resize waits.
+constexpr std::uint64_t kWaitSliceNs = 1'000'000'000;
+
 void VkContext::destroy_present_fences(std::vector<PresentFence>& fences) {
-    for (const auto& f : fences) {
-        // Only final teardown can reach here with pending presentations. Even a simulated loss or
-        // surface restart needs real completion. A genuinely lost device ends the wait immediately.
-        while (f.pending) {
-            const auto r = vkWaitForFences(device_, 1, &f.handle, VK_TRUE, UINT64_MAX);
-            if (r == VK_SUCCESS || r == VK_ERROR_DEVICE_LOST) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    for (auto& f : fences) {
+        if (f.pending && f.handle && !f.may_stall) {
+            // Final teardown only, after destroy() waited for the device to be idle or lost. Ordinary fences (also
+            // replaced older fences) are awaited in full (a simulated loss or surface restart still needs real
+            // completion); a lost device ends the wait immediately. Drivers may never signal an OUT_OF_DATE fence
+            // (may_stall): that fence is deliberately destroyed without waiting, below, as a documented exception
+            // to the Vulkan rule that a fence must not be in use when destroyed, because waiting on the driver bug
+            // could hang shutdown.
+            int waited_s = 0;
+            for (;;) {
+                const VkResult r = vkWaitForFences(device_, 1, &f.handle, VK_TRUE, kWaitSliceNs);
+                if (r == VK_SUCCESS || r == VK_ERROR_DEVICE_LOST) break;
+                if (r == VK_TIMEOUT) {
+                    if (++waited_s == 2)
+                        log::warn("GPU not responding: presentation fence at teardown has waited {} s; still waiting",
+                                  waited_s);
+                    continue;
+                }
+                // A failed allocation is not a completion signal: keep trying, as the old teardown loop did.
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
         }
         if (f.handle) vkDestroyFence(device_, f.handle, nullptr);
     }
     fences.clear();
 }
 
-void VkContext::release_old_swapchains() {
-    for (auto& old : old_swapchains_) {
-        destroy_present_fences(old.fences);
-        for (VkSemaphore s : old.semaphores) vkDestroySemaphore(device_, s, nullptr);
-        core::profile::gpu_memory_freed(old.chain);
-        vkDestroySwapchainKHR(device_, old.chain, nullptr);
+bool VkContext::poll_older_fences(std::vector<PresentFence>& fences) {
+    bool signalled = true;
+    for (auto it = fences.begin(); it != fences.end();) {
+        if (!it->pending) {
+            ++it;
+            continue;
+        }
+        const VkResult r = vkGetFenceStatus(device_, it->handle);
+        if (r == VK_NOT_READY) {
+            signalled = false;
+            ++it;
+            continue;
+        }
+        vk_check(r, "poll older presentation fence");
+        if (it->handle) vkDestroyFence(device_, it->handle, nullptr);
+        it = fences.erase(it);
     }
+    return signalled;
+}
+
+void VkContext::release_retired_swapchain(RetiredSwapchain& old) {
+    destroy_present_fences(old.fences);
+    destroy_present_fences(old.older_fences);
+    for (VkSemaphore s : old.semaphores) vkDestroySemaphore(device_, s, nullptr);
+    core::profile::gpu_memory_freed(old.chain);
+    if (old.chain) vkDestroySwapchainKHR(device_, old.chain, nullptr);
+    old.semaphores.clear();
+    old.chain = VK_NULL_HANDLE;
+}
+
+void VkContext::collect_old_swapchains() {
+    // Quarantined chains never block a replacement: poll them and release those whose fences all signalled.
+    for (auto it = quarantined_swapchains_.begin(); it != quarantined_swapchains_.end();) {
+        bool signalled = true;
+        for (auto& f : it->fences) {
+            if (!f.pending) continue;
+            const VkResult r = vkGetFenceStatus(device_, f.handle);
+            if (r == VK_NOT_READY) {
+                signalled = false;
+                continue;
+            }
+            vk_check(r, "poll quarantined presentation");
+            f.pending = false;
+            f.may_stall = false;
+        }
+        signalled = poll_older_fences(it->older_fences) && signalled;
+        if (!signalled) {
+            ++it;
+            continue;
+        }
+        release_retired_swapchain(*it);
+        it = quarantined_swapchains_.erase(it);
+    }
+    // The current chain's fences replaced on reuse go once they signal, not only with the chain.
+    poll_older_fences(older_present_fences_);
+    if (old_swapchains_.empty()) return;
+    if (!present_fences_enabled_) {
+        if (presentation_.completed(frames_done_)) release_old_swapchains();
+        return;
+    }
+    bool blocked = false;
+    for (auto it = old_swapchains_.begin(); it != old_swapchains_.end();) {
+        bool stalled = false, chain_blocked = false;
+        for (auto& f : it->fences) {
+            if (!f.pending) continue;
+            const VkResult r = vkGetFenceStatus(device_, f.handle);
+            if (r == VK_SUCCESS) {
+                f.pending = false;
+                f.may_stall = false;
+                continue;
+            }
+            if (r == VK_NOT_READY) {
+                if (presentation_fence_blocks_retirement(f.pending, f.may_stall)) chain_blocked = true;
+                else {
+                    stalled = true;
+                    break;
+                }
+                continue;
+            }
+            vk_check(r, "poll retired presentation");
+        }
+        if (!stalled && !poll_older_fences(it->older_fences)) stalled = true;
+        if (stalled) {
+            if (quarantined_swapchains_.size() >= ReplacementGate::limit)
+                throw SurfaceChanged("swapchain replacements cannot finish presentation");
+            quarantined_swapchains_.push_back(std::move(*it));
+            it = old_swapchains_.erase(it);
+            continue;
+        }
+        blocked |= chain_blocked;
+        ++it;
+    }
+    if (!blocked) release_old_swapchains();
+}
+
+void VkContext::release_old_swapchains() {
+    for (auto& old : old_swapchains_) release_retired_swapchain(old);
     old_swapchains_.clear();
 }
 
 void VkContext::destroy_swapchain() {
     // Only at device teardown. A failed or unsubmitted capture has no readable pixels.
     if (!device_lost_) drain_screenshots();
-    for (auto& frame : frames_) finish_readback(frame.readback, false);
+    for (auto& frame : frames_) {
+        finish_readback(frame.readback, false);
+        release_stream(frame.stream);
+    }
     release_old_swapchains();
+    for (auto& old : quarantined_swapchains_) release_retired_swapchain(old);
+    quarantined_swapchains_.clear();
     destroy_present_fences(present_fences_);
+    destroy_present_fences(older_present_fences_);
     destroy_scene_targets();
     destroy_hud_cache();
     for (VkSemaphore s : render_finished_) vkDestroySemaphore(device_, s, nullptr);
-    for (VkImageView v : views_) vkDestroyImageView(device_, v, nullptr);
     render_finished_.clear();
+    for (VkImageView v : views_) vkDestroyImageView(device_, v, nullptr);
     views_.clear();
     images_.clear();
     core::profile::gpu_memory_freed(swapchain_);
@@ -2547,11 +2764,11 @@ bool VkContext::recreate_swapchain() {
     window_.framebuffer_size(framebuffer.width, framebuffer.height);
     if (surface_paused(caps, framebuffer)) return false;
     collect_old_swapchains();
+    if (!wait_resize_frames()) return false;
+    collect_old_swapchains();
     if (!replacement_gate_.ready(old_swapchains_.size(),
             {{framebuffer.width, framebuffer.height}, {caps.currentExtent.width, caps.currentExtent.height},
              static_cast<int>(vsync_), scene_options_.frame_gen})) return false;
-    if (!wait_idle("wait idle (resize)")) return false;
-    collect_old_swapchains();
     // A surface that repeatedly becomes unusable before even one reacquire
     // needs the normal surface restart. Never discard pending presentation waits.
     if (old_swapchains_.size() >= ReplacementGate::limit)
@@ -2563,8 +2780,11 @@ bool VkContext::recreate_swapchain() {
         retired.chain = swapchain_;
         retired.semaphores.swap(render_finished_);
         retired.fences.swap(present_fences_);
+        retired.older_fences.swap(older_present_fences_);
     }
     VkSwapchainKHR old = std::exchange(swapchain_, VK_NULL_HANDLE);
+    // All slots are idle. Their mapped copies belong to the old swapchain's size and channel order.
+    for (auto& frame : frames_) release_stream(frame.stream);
     destroy_scene_targets();
     destroy_hud_cache();
     for (VkImageView v : views_) vkDestroyImageView(device_, v, nullptr);
@@ -2628,6 +2848,10 @@ void VkContext::check_device(std::string_view stage) const {
 
 void VkContext::simulate_device_lost() { simulate_lost_pending_ = true; }
 
+void VkContext::dump_next_frame(std::filesystem::path folder, std::vector<std::string> header) {
+    frame_dump_.request(std::move(folder), std::move(header));
+}
+
 // Waits for as long as the GPU takes. It does not give up on its own: past a timeout the work may still be running,
 // and destroying what it uses (the recovery's teardown) could fault in the driver. A hung GPU is ended by the
 // driver's own reset (Windows' TDR, amdgpu's lockup timeout), which reports VK_ERROR_DEVICE_LOST here
@@ -2676,6 +2900,20 @@ bool VkContext::wait_idle(const char* what) {
     frames_done_ = recording_ ? frames_begun_ - 1 : frames_begun_;
     if (!recording_) last_idle_frame_ = frames_done_;
     uploads_.all_done([this](const Upload& u) { recycle_upload(u); });
+    retired_.collect({frames_done_, uploads_.completed()});
+    drain_screenshots();
+    return !device_lost_;
+}
+
+bool VkContext::wait_resize_frames() {
+    if (recording_ || device_lost_) return false;
+    const core::profile::Zone zone("vkWaitForFences (resize)");
+    for (const auto& frame : frames_) {
+        const VkResult r = vkWaitForFences(device_, 1, &frame.in_flight, VK_TRUE, kWaitSliceNs);
+        if (r == VK_TIMEOUT) return false; // skip the frame; nothing is destroyed and resize_pending_ stays set
+        vk_check(r, "vkWaitForFences (resize)");
+    }
+    frames_done_ = frames_begun_;
     retired_.collect({frames_done_, uploads_.completed()});
     drain_screenshots();
     return !device_lost_;
@@ -2932,6 +3170,170 @@ MemoryReport VkContext::memory_report() const {
     return report;
 }
 
+// Make a copy's writes available to the host, which reads the buffer after the slot's fence.
+static void readback_barrier(VkCommandBuffer cmd, VkBuffer buffer) {
+    VkBufferMemoryBarrier2 host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    host.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    host.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    host.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    host.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    host.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    host.buffer = buffer;
+    host.size = VK_WHOLE_SIZE;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.bufferMemoryBarrierCount = 1;
+    dep.pBufferMemoryBarriers = &host;
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
+Extent VkContext::stream_output_size(int max_height) const {
+#ifdef HAILSTONE_METAL_MODULE
+    // A Metal drawable must be made readable before acquire. This path is for Vulkan swapchain images only.
+    (void)max_height;
+    return {};
+#else
+    // The frame generator renders the world into a separate image and composites only after the UI.
+    if (device_lost_ || !swapchain_ || !screenshots_supported_ || frame_gen_active()) return {};
+    const Extent source{extent_.width, extent_.height};
+    const Extent size = stream_extent(source, max_height);
+    // Never fall back to a full-size readback when the player asked for a smaller one.
+    if (size != source && !stream_filter_) return {};
+    if (std::uint64_t{size.width} * size.height > SIZE_MAX / 4) return {};
+    return size;
+#endif
+}
+
+bool VkContext::stream_supported(int max_height) const { return stream_output_size(max_height).width != 0; }
+
+void VkContext::release_stream(StreamReadback& stream) {
+    if (stream.scaled) vmaDestroyImage(allocator_, stream.scaled, stream.scaled_allocation);
+    if (stream.buffer) vmaDestroyBuffer(allocator_, stream.buffer, stream.allocation);
+    stream = {};
+}
+
+bool VkContext::stream_frame(const FrameInfo& frame, bool capture, std::uint64_t epoch, const StreamConsumer& consume,
+                             int max_height) {
+    if (!recording_ || frame.frame_slot != frame_index_ || frame.cmd != frames_[frame_index_].cmd) return false;
+    StreamReadback& stream = frames_[frame_index_].stream;
+    if (!stream.slot.open()) return false; // too late or already requested
+    const Extent size = stream_output_size(max_height);
+    const int height = epoch && size.width ? max_height : -1;
+    if (stream_height_ != height) {
+        // A quick switch back can reach a matching old slot even though its picture is no longer current.
+        // Invalidate both now, but resize each slot's allocation only after its own fence.
+        stream_height_ = height;
+        for (auto& f : frames_) f.stream.slot.invalidate();
+    }
+    if (!epoch || !size.width) {
+        release_stream(stream);
+        return !epoch;
+    }
+    if (stream.size != size) {
+        release_stream(stream);
+        stream.size = size;
+        stream.slot.acquired();
+    }
+
+    // begin_frame_commands has waited for this slot's fence. The consumer finishes before the next copy.
+    const std::size_t bytes = std::size_t{size.width} * size.height * 4;
+    if (stream.slot.request(capture, epoch) && consume) {
+        const VkResult result = vmaInvalidateAllocation(allocator_, stream.allocation, 0, VK_WHOLE_SIZE);
+        if (result != VK_SUCCESS) {
+            release_stream(stream);
+            if (result == VK_ERROR_DEVICE_LOST) vk_check(result, "invalidate stream readback");
+            log::warn("stream readback failed to invalidate (VkResult {})", static_cast<int>(result));
+            return false;
+        }
+        const bool bgra = swapchain_format_ == VK_FORMAT_B8G8R8A8_UNORM || swapchain_format_ == VK_FORMAT_B8G8R8A8_SRGB;
+        consume({stream.mapped, bytes}, size.width, size.height, bgra, epoch);
+    }
+    if (!capture || stream.buffer) return true;
+
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = bytes;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VmaAllocationCreateInfo ai{};
+    ai.usage = VMA_MEMORY_USAGE_AUTO;
+    ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VmaAllocationInfo out{};
+    const VkResult made = vmaCreateBuffer(allocator_, &bi, &ai, &stream.buffer, &stream.allocation, &out);
+    if (made != VK_SUCCESS) {
+        stream = {};
+        if (made == VK_ERROR_DEVICE_LOST) vk_check(made, "stream readback");
+        log::warn("stream readback could not allocate a buffer (VkResult {})", static_cast<int>(made));
+        return false;
+    }
+    stream.mapped = static_cast<const std::byte*>(out.pMappedData);
+    if (!stream.mapped) {
+        release_stream(stream);
+        return false;
+    }
+    if (size != Extent{extent_.width, extent_.height}) {
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType = VK_IMAGE_TYPE_2D;
+        ii.format = swapchain_format_;
+        ii.extent = {size.width, size.height, 1};
+        ii.mipLevels = 1;
+        ii.arrayLayers = 1;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        VmaAllocationCreateInfo image_memory{};
+        image_memory.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        VkImage image{};
+        VmaAllocation allocation{};
+        const VkResult result = vmaCreateImage(allocator_, &ii, &image_memory, &image, &allocation, nullptr);
+        if (result != VK_SUCCESS) {
+            release_stream(stream);
+            if (result == VK_ERROR_DEVICE_LOST) vk_check(result, "stream downscale");
+            log::warn("stream readback could not allocate a smaller image (VkResult {})", static_cast<int>(result));
+            return false;
+        }
+        stream.scaled = image;
+        stream.scaled_allocation = allocation;
+    }
+    return true;
+}
+
+void VkContext::copy_stream(const FrameInfo& frame, StreamReadback& stream) {
+    const VkImage image = images_[frame.image_index];
+    const VkCommandBuffer cmd = frame.cmd;
+    const auto read_stage = stream.scaled ? VK_PIPELINE_STAGE_2_BLIT_BIT : VK_PIPELINE_STAGE_2_COPY_BIT;
+    vkCmdEndRendering(cmd);
+    image_barrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, read_stage, VK_ACCESS_2_TRANSFER_READ_BIT);
+    if (stream.scaled) {
+        // The slot fence covers the last copy. Discard its image and overwrite every pixel before reading.
+        image_barrier(cmd, stream.scaled, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                      VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkImageBlit blit{};
+        blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[1] = {static_cast<std::int32_t>(extent_.width), static_cast<std::int32_t>(extent_.height), 1};
+        blit.dstOffsets[1] = {static_cast<std::int32_t>(stream.size.width),
+                              static_cast<std::int32_t>(stream.size.height), 1};
+        vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stream.scaled,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, *stream_filter_);
+        image_barrier(cmd, stream.scaled, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    }
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {stream.size.width, stream.size.height, 1};
+    vkCmdCopyImageToBuffer(cmd, stream.scaled ? stream.scaled : image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           stream.buffer, 1, &region);
+    readback_barrier(cmd, stream.buffer);
+    image_barrier(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, read_stage, VK_ACCESS_2_TRANSFER_READ_BIT,
+                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    begin_overlay_rendering(cmd, views_[frame.image_index], VK_ATTACHMENT_LOAD_OP_LOAD, 1.0f);
+    stream.slot.copied();
+}
+
 void VkContext::finish_readback(Readback& shot, bool save) noexcept {
     if (!shot.buffer) return;
     // Called with proof of completion, or to discard an unsubmitted capture or a lost device's buffer.
@@ -3150,6 +3552,7 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     remember_marker("frame start");
     if (recording_) ++abandoned_frames_; // the last frame's commands were never submitted
     recording_ = true;
+    f.stream.slot.acquired();
     pass_label_.reset(); // one left open went with an abandoned frame's commands (its buffer is reset)
     // The passes' GPU time: the slot's last frame is done (its fence above), so its timestamps are read, then the
     // slot starts again.
@@ -3181,6 +3584,11 @@ std::optional<FrameInfo> VkContext::begin_frame_commands_impl() {
     }
     pass_counters_.begin_frame(f.cmd, frame_index_);
 #endif
+    frame_dump_.begin_frame(f.cmd, frame_index_);
+    if (frame_dump_.recording())
+        frame_dump_.line(std::format("frame {} slot {} scene {}x{} samples {} motion {} gpu {}", frames_begun_, frame_index_,
+                                     scene_extent_.width, scene_extent_.height, static_cast<int>(scene_samples_),
+                                     scene_motion(), gpu_name_));
     // The temporal upscaler's jitter for this frame: a cycle as long as the upscale asks (render/temporal.h).
     if (temporal()) {
         const float scale = static_cast<float>(scene_extent_.width) / static_cast<float>(std::max(view_extent_.width, 1u));
@@ -3215,6 +3623,7 @@ void VkContext::begin_scene(const FrameInfo& frame, const glm::vec4& clear_color
     opaque_depth_snapshot_ready_ = false;
     scene_split_ = false;
     scene_late_depth_ = true;
+    depth_in_place_ = false;
     VkCommandBuffer cmd = frame.cmd;
     // The scene target is shared by the frames in flight: the previous frame's post pass read it.
     constexpr VkPipelineStageFlags2 kColorStages =
@@ -3360,10 +3769,12 @@ void VkContext::begin_scene_rendering(const FrameInfo& frame, bool load, const g
     }
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     depth.imageView = multisampled || !depth_resolved_.image ? depth_.view : depth_resolved_.view;
-    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    depth.loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    // In place the depth is read by the resumed rendering's tests and shaders, which write none of it.
+    depth.imageLayout = depth_in_place_ ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp = load || depth_in_place_ ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth.clearValue.depthStencil = {0.0f, 0}; // reverse Z
-    depth.storeOp = ends.store_depth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depth.storeOp = depth_in_place_ ? VK_ATTACHMENT_STORE_OP_NONE
+                                    : ends.store_depth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
     if (multisampled && depth_resolved_.image && !kDepthResolvedOnDemand) {
         depth.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
         depth.resolveImageView = depth_resolved_.view;
@@ -3515,10 +3926,17 @@ void VkContext::begin_translucent(const FrameInfo& frame, bool copy_color) {
         if (frame.split_stats) frame.split_stats->mark(SceneSplits::Skipped);
         return;
     }
+    const DepthSnapshot snapshot =
+        depth_snapshot(caps_.tile_memory, scene_samples_ == VK_SAMPLE_COUNT_1_BIT, late_depth, frame.snapshot_unread);
+    if (snapshot == DepthSnapshot::Skip) {
+        if (frame.split_stats) frame.split_stats->mark(SceneSplits::Skipped);
+        return;
+    }
     const bool color = copy_color && water_copy_full_ && !frame.depth_only_snapshot;
     scene_late_depth_ = late_depth;
     scene_split_ = true;
-    if (copy_opaque_scene(frame, color, "opaque resolve, copies", true) && frame.split_stats) {
+    const bool in_place = snapshot == DepthSnapshot::InPlace;
+    if (copy_opaque_scene(frame, color, "opaque resolve, copies", true, {}, in_place) && frame.split_stats) {
         frame.split_stats->mark(SceneSplits::Snapshot);
         if (color) frame.split_stats->mark(SceneSplits::Color);
     }
@@ -3531,7 +3949,7 @@ bool VkContext::begin_depth_projectors(const FrameInfo& frame) {
 }
 
 bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last,
-                                  const DepthPass& pass) {
+                                  const DepthPass& pass, bool depth_in_place) {
     if (!scene_open_ || !frame.cmd) return false;
     // The scene's last rendering has begun (begin_translucent): nothing may split the scene after it.
     if (scene_last_) {
@@ -3540,12 +3958,13 @@ bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const
             log::warn("VkContext: the scene split after its last rendering ({}); not split", timing_section);
         return false;
     }
+    depth_in_place_ = depth_in_place;
     VkCommandBuffer cmd = frame.cmd;
     // A scene drawn from secondary buffers has nothing but their execution in its rendering: no label there.
     if (!scene_secondary_) gpu_pass(frame, timing_section);
     end_scene_rendering(cmd, last);
     // Colour is resolved at the split only when the water's colour copy reads it, otherwise at the scene's end; the
-    // depth snapshot for every reader here.
+    // depth snapshot for every reader here (copied, or depth_ itself in place).
     resolve_scene(cmd, copy_color, !pass);
     const bool far_depth = pass && resolve_far_depth(cmd);
     // Multisampled, after_zone_depth without a farthest depth reads sample 0 from depth_resolved_.
@@ -3569,6 +3988,7 @@ bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const
     };
     for (const Copy& c : copies) {
         if (!copy_color && c.aspect == VK_IMAGE_ASPECT_COLOR_BIT) continue;
+        if (depth_in_place && c.aspect == VK_IMAGE_ASPECT_DEPTH_BIT) continue;
         if (kDepthResolvedOnDemand && c.aspect == VK_IMAGE_ASPECT_DEPTH_BIT && scene_msaa_.image) {
             // Multisampled there is no depth copy: depth_resolved_ (or the farthest depth) is the snapshot itself.
             if (pass) {
@@ -3603,6 +4023,15 @@ bool VkContext::copy_opaque_scene(const FrameInfo& frame, bool copy_color, const
         // Back to an attachment: the next rendering loads (the single-sampled targets) or resolves into it again.
         image_barrier(cmd, c.from, c.aspect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c.layout,
                       VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, c.stages, c.access);
+    }
+    if (depth_in_place) {
+        // No depth copy: depth_ rests read-only for the resumed rendering's tests and the shaders that sample it.
+        image_barrier(cmd, depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                      VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, depth_sync.attachment.stages,
+                      depth_sync.attachment.access,
+                      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                          VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
     if (!copy_color)
         image_barrier(cmd, scene_resolved_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -3716,8 +4145,14 @@ void VkContext::set_ground_shades(const glm::mat4& view, std::span<const GroundS
 }
 
 void VkContext::begin_overlay(const FrameInfo& frame) {
-    if (!scene_open_) return;
+    if (!scene_open_) {
+        depth_in_place_ = false;
+        return;
+    }
     scene_open_ = false;
+    const bool depth_in_place = std::exchange(depth_in_place_, false);
+    StreamReadback& stream = frames_[frame.frame_slot].stream;
+    if (stream.slot.open()) release_stream(stream); // no request this frame
     // The next frame's scene says again (set_scene_secondary).
     const bool scene_secondary = std::exchange(scene_secondary_, false);
     // This frame's AO view (set_ao_view), used up here.
@@ -3752,7 +4187,9 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     const Image& depth = depth_resolved_.image ? depth_resolved_ : depth_;
     const auto depth_sync = depth_frame_sync(scene_samples_).sampled;
     if (!depth_resolved_.image || !kDepthResolvedOnDemand)
-        image_barrier(cmd, depth.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+        image_barrier(cmd, depth.image, VK_IMAGE_ASPECT_DEPTH_BIT,
+                      depth_in_place ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                                     : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth_sync.stages, depth_sync.access,
                       VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     scene_depth_kept_ = true;
@@ -3783,6 +4220,10 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     // Whether this frame runs the calm distance's pass (SMAA's, so never under a temporal upscaler).
     const bool far = far_steady_ && view && taken && !taa && far_history_[0].image && far_history_[1].image &&
                      smaa_color_.image;
+    // Its history pass leaves the near pixels out unless the zone's edge blur runs: that reads four taps of the
+    // history for every pixel, near ones too, by plain sampling. Then the old path runs with every pixel kept, and
+    // the distance blur's taps rebuild skipped texels from the scene otherwise (shaders/post.frag).
+    const bool far_skip = far && zone_effects.y == 0u;
     if (!far) reset_far_history();
     // The fog past the zone's edge, over the scene before anything reads it (render/zone_fog.h).
     // Where only the bloom and the final pass read the scene, those lay it over what they read instead, and the scene
@@ -3894,7 +4335,8 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
             image_barrier(cmd, fog_half_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
                           VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        far_post_set = draw_far_history(frame, view->view, view->proj, *taken, {depth_x, depth_y}, ao, fog_clear);
+        far_post_set =
+            draw_far_history(frame, view->view, view->proj, *taken, {depth_x, depth_y}, ao, fog_clear, far_skip);
     }
     // The bloom, with the AO's frames; otherwise its first level is only made readable (the post set holds it).
     const float weather_bloom = static_cast<float>(zone_effects.w) / 255.0f;
@@ -3933,6 +4375,7 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
                       ? 0u : kPostEncodeOutput) |
                  (scene_options_.dither ? kPostDither : 0u) | (ao && !taa ? kPostAo : 0u) |
                  (taken && scene_options_.distance_blur ? kPostBlur : 0u) | (ao && ao_half_ ? kPostAoHalf : 0u);
+    if (far_skip) push.flags |= kPostFarSkipped;
     // The viewer's --ao-term, on the plain path: no dither (nor any other effect; post.frag returns the term).
     if (ao_test.term && !taa)
         push.flags = (push.flags & (kPostEncodeOutput | kPostAo | kPostAoHalf)) | kPostAoTerm;
@@ -4059,12 +4502,15 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
     }
     // Below a render scale of 1 without it, FSR 1: the post pass's picture at the scene's size (encoded, as EASU wants
     // it; the dither waits for the last pass, or EASU would enlarge it), EASU's upscale of it to the view's size, then
-    // RCAS sharpens that into the swapchain below. Under a temporal upscaler (FSR 3.1's included) RCAS alone sharpens
-    // the post pass's picture at the view's size, when sharpness is above 0 (temporal_sharpening).
+    // RCAS sharpens that into the swapchain below. Fast (fast_upscale()) leaves out EASU: RCAS sharpens the post
+    // pass's picture at the scene's size and upscale_bilinear.frag brings it to the swapchain. Under a temporal
+    // upscaler (FSR 3.1's included) RCAS alone sharpens the post pass's picture at the view's size, when sharpness is
+    // above 0 (temporal_sharpening).
     // The non-temporal path post-processes at scene resolution before scaling. Direct texelFetch at
     // view resolution would read past the scene when a provider fails below native scale.
     const bool temporal_output = taa && !(external && provider_failed_);
     const bool fsr = !temporal_output && upscaling() && post_pipeline_;
+    const bool fast = fsr && fast_upscale();
     // A provider that sharpens itself (HAILSTONE_UPSCALER_SHARPENS) has done it; any other temporal upscaler gets RCAS.
     const bool provider_sharpens = external && provider_ && provider_->sharpens();
     const Sharpening sharpening =
@@ -4114,7 +4560,17 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
         }
         up.sizes = glm::vec4(static_cast<float>(scene_extent_.width), static_cast<float>(scene_extent_.height),
                              static_cast<float>(view_extent_.width), static_cast<float>(view_extent_.height));
-        draw_into(cmd, upscaled_, view_extent_, easu_pipeline_, upscale_layout_, easu_set_, &up, sizeof(up));
+        if (fast) {
+            if (up.sharpness > 0.0f) {
+                UpscalePush into = up;
+                into.offset = glm::vec4(0.0f);
+                into.flags = kPostEncodeOutput; // the bilinear pass adds the dither
+                draw_into(cmd, upscaled_, scene_extent_, fast_rcas_pipeline_, upscale_layout_, easu_set_, &into,
+                          sizeof(into));
+            }
+        } else {
+            draw_into(cmd, upscaled_, view_extent_, easu_pipeline_, upscale_layout_, easu_set_, &up, sizeof(up));
+        }
     }
 
     if (frame_gen_active()) {
@@ -4154,14 +4610,22 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     const bool whole = area.extent.width == extent_.width && area.extent.height == extent_.height;
-    const VkAttachmentLoadOp load = whole ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    // A streamed frame must contain no pixels left by a previous UI, even if a post pass is unavailable.
+    const VkAttachmentLoadOp load = whole && !stream.slot.requested() ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
+                                                                     : VK_ATTACHMENT_LOAD_OP_CLEAR;
     begin_overlay_rendering(cmd, views_[frame.image_index], load, 1.0f); // the post pass covers the 3D view
 
     VkViewport vp{static_cast<float>(area.offset.x), static_cast<float>(area.offset.y + static_cast<std::int32_t>(area.extent.height)),
                   static_cast<float>(area.extent.width), -static_cast<float>(area.extent.height), 0.0f, 1.0f};
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &area);
-    if (sharpen) {
+    if (sharpen && fast) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, upscale_bilinear_pipeline_);
+        VkDescriptorSet source = up.sharpness > 0.0f ? rcas_set_ : easu_set_;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, upscale_layout_, 0, 1, &source, 0, nullptr);
+        vkCmdPushConstants(cmd, upscale_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(up), &up);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+    } else if (sharpen) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, rcas_pipeline_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, upscale_layout_, 0, 1, &rcas_set_, 0, nullptr);
         vkCmdPushConstants(cmd, upscale_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(up), &up);
@@ -4176,6 +4640,11 @@ void VkContext::begin_overlay(const FrameInfo& frame) {
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     gpu_mark(frame, smaa && !fsr ? "smaa" : "upscale and post");
+    if (stream.slot.requested()) {
+        gpu_pass(frame, "stream readback");
+        copy_stream(frame, stream);
+        gpu_mark(frame, "stream readback");
+    }
     gpu_pass(frame, "UI"); // the UI draws into this rendering, to end_frame's mark
 }
 
@@ -4621,6 +5090,7 @@ void VkContext::gpu_mark(const FrameInfo& frame, const char* name) {
     if (recording_) end_gpu_pass(frame, name);
     if (recording_ && name) remember_marker(name);
     if (recording_) pass_counters_.mark(frame.cmd, name);
+    if (name && frame_dump_.recording()) frame_dump_.line(std::format("pass {}", name));
     if (!recording_ || !gpu_timing_ || !gpu_started_[frame.frame_slot]) return;
     auto& marks = gpu_marks_[frame.frame_slot];
     if (marks.size() >= kMaxGpuMarks) return;
@@ -4631,6 +5101,7 @@ void VkContext::gpu_mark(const FrameInfo& frame, const char* name) {
 
 int VkContext::reserve_gpu_mark(const FrameInfo& frame, const char* name) {
     if (recording_ && name) remember_marker(name);
+    if (name && frame_dump_.recording()) frame_dump_.line(std::format("pass {}", name));
     if (!recording_ || !gpu_timing_ || !gpu_started_[frame.frame_slot]) return -1;
     auto& marks = gpu_marks_[frame.frame_slot];
     if (marks.size() >= kMaxGpuMarks) return -1;
@@ -4945,21 +5416,7 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
             vkCmdCopyImageToBuffer(frame.cmd, shots[i].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback, 1,
                                    &region);
         }
-        // The copy's writes made available to the host, which reads the buffer after the fence.
-        VkBufferMemoryBarrier2 host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
-        host.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        host.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        host.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-        host.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-        host.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        host.buffer = readback;
-        host.offset = 0;
-        host.size = VK_WHOLE_SIZE;
-        VkDependencyInfo host_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        host_dep.bufferMemoryBarrierCount = 1;
-        host_dep.pBufferMemoryBarriers = &host;
-        vkCmdPipelineBarrier2(frame.cmd, &host_dep);
+        readback_barrier(frame.cmd, readback);
         for (const Shot& shot : shots)
             image_barrier(frame.cmd, shot.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                           VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
@@ -5001,6 +5458,7 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
     }
     end_gpu_pass(frame, nullptr);
     pass_counters_.end_frame(frame.cmd);
+    frame_dump_.end_frame();
     vk_check(vkEndCommandBuffer(frame.cmd), "vkEndCommandBuffer");
 
     // The frame's image, and under frame generation the in-between frame's too.
@@ -5073,6 +5531,7 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
     }
 
     if (readback) f.readback.submitted = true;
+    f.stream.slot.submitted();
     if (!old_swapchains_.empty()) presentation_.on_submit(frames_begun_, frame.image_index, generated);
     auto present_image = [&](std::uint32_t index, const char* zone_name) {
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -5085,9 +5544,29 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
         if (present_fences_enabled_) {
             auto& fence = present_fences_[index];
             if (fence.pending) {
-                wait_fence(fence.handle, "reuse presentation fence");
-                fence.pending = false;
-                vk_check(vkResetFences(device_, 1, &fence.handle), "reset presentation fence");
+                VkResult ready = VK_SUCCESS;
+                if (fence.may_stall) {
+                    ready = vkGetFenceStatus(device_, fence.handle);
+                    if (ready == VK_NOT_READY) ready = VK_TIMEOUT;
+                } else {
+                    const core::profile::Zone zone("reuse presentation fence");
+                    ready = vkWaitForFences(device_, 1, &fence.handle, VK_TRUE, kWaitSliceNs);
+                }
+                if (presentation_fence_needs_replacement(ready)) {
+                    log::warn("swapchain: presentation fence did not signal; presenting with a fresh fence");
+                    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+                    VkFence fresh = VK_NULL_HANDLE;
+                    vk_check(vkCreateFence(device_, &fi, nullptr, &fresh), "replace presentation fence");
+                    older_present_fences_.push_back(fence);
+                    fence.handle = fresh;
+                    fence.pending = false;
+                    fence.may_stall = false;
+                } else {
+                    vk_check(ready, "reuse presentation fence");
+                    fence.pending = false;
+                    fence.may_stall = false;
+                    vk_check(vkResetFences(device_, 1, &fence.handle), "reset presentation fence");
+                }
             }
             fence_info.swapchainCount = 1;
             fence_info.pFences = &fence.handle;
@@ -5095,7 +5574,11 @@ void VkContext::end_frame_impl(const FrameInfo& frame, FrameOutcome& outcome) {
         }
         const core::profile::Zone zone(zone_name);
         const VkResult result = vkQueuePresentKHR(queue_, &present);
-        if (present_fences_enabled_) present_fences_[index].pending = presentation_enqueued(result);
+        if (present_fences_enabled_) {
+            auto& fence = present_fences_[index];
+            fence.pending = presentation_enqueued(result);
+            fence.may_stall = fence.pending && presentation_fence_may_stall(result);
+        }
         if (result == VK_ERROR_OUT_OF_DATE_KHR) {
             resize_pending_ = true;
         } else {
@@ -5237,10 +5720,13 @@ void VkContext::create_shadow_resources() {
     check_created(vkCreateDescriptorSetLayout(device_, &li, nullptr, &zone_scene_layout_), zone_scene_layout_,
                   "vkCreateDescriptorSetLayout (zone scene)");
     const std::uint32_t sets = caps_.tile_memory ? kFramesInFlight : 1u;
-    VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * sets},
-                                     {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, sets + 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}};
+    // Without tile memory, one more set samples depth_ in place (depth_in_place_).
+    const std::uint32_t shadow_sets = sets + (caps_.tile_memory ? 0u : 1u);
+    VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * shadow_sets},
+                                     {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, shadow_sets + 1},
+                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.maxSets = sets + 1;
+    pi.maxSets = shadow_sets + 1;
     pi.poolSizeCount = 3;
     pi.pPoolSizes = sizes;
     check_created(vkCreateDescriptorPool(device_, &pi, nullptr, &shadow_pool_), shadow_pool_, "vkCreateDescriptorPool (shadow)");
@@ -5270,6 +5756,12 @@ void VkContext::create_shadow_resources() {
         vk_check(vkAllocateDescriptorSets(device_, &ai, &shadow_sets_[slot]), "vkAllocateDescriptorSets (shadow)");
         tw.dstSet = shadow_sets_[slot];
         if (temporal_frames_) tinfo.buffer = temporal_frames_->buffer(slot);
+        vkUpdateDescriptorSets(device_, 1, &tw, 0, nullptr);
+    }
+    if (!caps_.tile_memory) {
+        vk_check(vkAllocateDescriptorSets(device_, &ai, &shadow_in_place_set_),
+                 "vkAllocateDescriptorSets (shadow in place)");
+        tw.dstSet = shadow_in_place_set_;
         vkUpdateDescriptorSets(device_, 1, &tw, 0, nullptr);
     }
     // Without a zone, a zero-width header selects the existing list path.
@@ -5325,6 +5817,16 @@ void VkContext::write_shadow_images(std::span<VkWriteDescriptorSet> writes) {
         for (auto& write : writes) write.dstSet = set;
         vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
+    if (!shadow_in_place_set_) return;
+    // The in-place set samples depth_ itself, read-only (one sample only; otherwise it is never bound).
+    VkDescriptorImageInfo in_place_depth{water_depth_sampler_, depth_.view, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL};
+    std::vector<VkWriteDescriptorSet> in_place(writes.begin(), writes.end());
+    for (auto& write : in_place) {
+        write.dstSet = shadow_in_place_set_;
+        if (write.dstBinding == 2 && scene_samples_ == VK_SAMPLE_COUNT_1_BIT && depth_.view)
+            write.pImageInfo = &in_place_depth;
+    }
+    vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(in_place.size()), in_place.data(), 0, nullptr);
 }
 
 void VkContext::write_water_descriptors() {

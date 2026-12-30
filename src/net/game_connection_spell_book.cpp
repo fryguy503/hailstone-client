@@ -81,8 +81,45 @@ void GameConnection::spell_book_swap_click(int book_slot) {
         if (s && s->deletable) system(4027, {}, 15); // ... can be permanently removed ... by pressing the delete key
         return;
     }
-    // The pick stays until the server's echo.
-    send_zone(encode(SwapSpell{static_cast<std::uint32_t>(book_swap_slot_), static_cast<std::uint32_t>(book_slot)}));
+    // One unanswered swap or delete at a time: the pick stays until the server's echo.
+    if (book_request_pending()) return;
+    const auto from = static_cast<std::uint32_t>(book_swap_slot_);
+    const auto to = static_cast<std::uint32_t>(book_slot);
+    // (read first: a plugin's packet hook can open the book, which drops the picked slot)
+    const std::uint32_t from_spell = spells_.book[from];
+    if (!send_zone(encode(SwapSpell{from, to}))) return;
+    if (from_spell != game::kNoSpell && from_spell != 0) {
+        book_request_ = BookRequest{true, from, to, 0, session_now_ms() + kBookReplyLimitMs};
+    }
+}
+
+bool GameConnection::delete_spell(int book_slot, std::uint32_t spell_id) {
+    // CSpellBookWnd::WndNotification VK_DELETE @0x75d5d0 sends after its confirmation
+    // (eqstr 9065) only for a Deletable spell (0x75c620 +0x23a). Hailstone keeps the swap click's sitting-or-still
+    // rule and refuses while a scribe, a memorization of that spell, a spell set or an unanswered swap or delete uses
+    // the book.
+    if (!in_zone_before_exit() || book_slot < 0 || book_slot >= game::kSpellBookSize) return false;
+    if (spell_id == game::kNoSpell || spell_id == 0 ||
+        spells_.book[static_cast<std::size_t>(book_slot)] != spell_id) {
+        chat(ChatEvent::Kind::System, "That spell is no longer in that book slot. Nothing was deleted.");
+        return false;
+    }
+    const game::SpellData* s = spell_table_ ? spell_table_->get(spell_id) : nullptr;
+    if (!s || !s->deletable) {
+        chat(ChatEvent::Kind::System, "That spell cannot be deleted.");
+        return false;
+    }
+    if (spells_.scribing || (!sitting() && speed_run_ != 0.0f) ||
+        (spells_.memorizing && spells_.memorizing->spell == spell_id) || set_mem_.mode != 0 ||
+        book_request_pending()) {
+        chat(ChatEvent::Kind::System, "You cannot delete that spell right now.");
+        return false;
+    }
+    // The book and the picked slot stay until the server answers.
+    if (!send_zone(encode(DeleteSpell{static_cast<std::int16_t>(book_slot), 0}))) return false;
+    book_request_ = BookRequest{false, static_cast<std::uint32_t>(book_slot), static_cast<std::uint32_t>(book_slot),
+                                spell_id, session_now_ms() + kBookReplyLimitMs};
+    return true;
 }
 
 } // namespace hailstone::net

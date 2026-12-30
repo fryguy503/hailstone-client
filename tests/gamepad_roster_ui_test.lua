@@ -67,6 +67,7 @@ local function rig(pack)
     ["lib/markets.lua"] = { view = identity, frame = noop, order = function(_, rows) return rows end,
       viewBar = function() return 160 end },
     ["lib/extensions.lua"] = { Reset = noop, Used = noop, HasReview = noop },
+    ["lib/click_casting.lua"] = {},
     ["lib/textbox.lua"] = {}, ["lib/pad.lua"] = {},
   }
   dofile = function(path) return assert(libs[path], path) end

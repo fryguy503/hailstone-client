@@ -7,9 +7,15 @@
 #include <functional>
 #include <vector>
 #include <glm/glm.hpp>
+#include "game/clicks.h"
 #include "game/picking.h"
 
+namespace hailstone::game { struct WorldState; }
+
 namespace hailstone::app {
+
+// CDisplay_PickActorAtPoint: supply the active view actor and the local player's mount, if present.
+game::PickCall world_pick_call(const game::WorldState& world, game::PickCallInput input);
 
 struct SpawnPickSource {
     glm::vec3 position{0.0f}; // where the spawn stands (its display position)

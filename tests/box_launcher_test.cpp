@@ -155,6 +155,51 @@ TEST_CASE("Box launcher: added from a window already playing, its own row by acc
     CHECK_FALSE(solo.windows()[0].self);
 }
 
+TEST_CASE("Box launcher: characters of a second set join while the first still runs, each by its own set's options") {
+    BoxSet raid = set_of(3, BoxPacing::Delay, 0);
+    raid.name = "Raid";
+    raid.relaunch = true;
+    raid.background_fps = 10;
+    BoxSet duo = set_of(2, BoxPacing::Delay, 5);
+    duo.name = "Duo";
+    duo.entries[0].username = "other0";
+    duo.entries[1].username = "ACCT1"; // (in both sets)
+    duo.entries[1].character = "Another";
+    BoxLauncher l;
+    CHECK(l.add(raid, {1, 2}, "acct0") == 2);
+    l.started(1, 11, t0);
+    l.started(2, 12, t0);
+    CHECK(l.add(duo, {0, 1}, "acct0") == 1); // acct1 plays already, for Raid
+    REQUIRE(l.windows().size() == 4);
+    CHECK(l.windows()[0].self);
+    CHECK(l.windows()[1].entry.character == "C1");
+    CHECK(l.windows()[3].entry.username == "other0");
+    CHECK(l.set_of(0).background_fps == 10);
+    CHECK(l.set_of(3).background_fps == 0);
+    CHECK(l.set_of(9).entries.empty());
+    // Duo's delay for Duo's window
+    CHECK_FALSE(l.due(t0 + seconds(4)));
+    REQUIRE(l.due(t0 + seconds(5)) == std::size_t{3});
+    l.started(3, 13, t0 + seconds(5));
+    // a crash: Raid's start again, Duo's do not
+    CHECK(l.exited(12, 1));
+    CHECK_FALSE(l.exited(13, 1));
+    // the view's: both names, each account once
+    CHECK(l.has_set("duo"));
+    const BoxSet all = l.all_sets();
+    CHECK(all.name == "Raid, Duo");
+    CHECK(all.entries.size() == 4);
+    // acct1 ended, then started from Duo: it plays Duo's character, by Duo's options
+    CHECK_FALSE(l.exited(11, 0));
+    CHECK(l.add(duo, {1}, "acct0") == 1);
+    CHECK(l.windows()[1].entry.character == "Another");
+    CHECK(l.set_of(1).name == "Duo");
+    CHECK(l.windows()[1].launches == 0); // (its starts for Raid do not use up Duo's)
+    l.clear();
+    CHECK_FALSE(l.has_set("Raid"));
+    CHECK(l.all_sets().name.empty());
+}
+
 TEST_CASE("Box launcher: an entry starts as a window, or with headless as a box with the same arguments") {
     BoxSet set;
     set.background_fps = 5;

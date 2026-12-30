@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <ctime>
 #include <format>
 #include <limits>
 #include <map>
 
+#include "core/ascii_case.h"
 #include "core/log.h"
 #include "game/coords.h"
 #include "game/distance.h"
@@ -39,8 +41,8 @@ std::uint32_t bits(float f) { return std::bit_cast<std::uint32_t>(f); }
 
 class CastQueries final : public cast::Queries {
 public:
-    CastQueries(GameConnection& c, cast::State& st, std::uint32_t spell_id)
-        : c_(c), st_(st), rank_max_id_(std::max(c.spell_id_limit(), spell_id)) {
+    CastQueries(GameConnection& c, cast::State& st, std::uint32_t spell_id, const std::function<bool()>& still_current)
+        : c_(c), st_(st), rank_max_id_(std::max(c.spell_id_limit(), spell_id)), still_current_(still_current) {
         if (c.profile_) {
             game::mechanics::LiveState live;
             live.leadership = c.leadership_bonuses();
@@ -334,9 +336,12 @@ public:
     std::uint32_t spell_crc(std::int32_t id) override { return c_.spell_table_->spell_crc(static_cast<std::uint32_t>(id)); }
     void hton(std::uint32_t, std::int32_t) override {}
     bool send(std::int32_t, const cast::Packet& p, std::int32_t) override {
-        c_.send_zone(encode(cast_spell_packet(p)));
+        // A member click can be invalidated by a callback during CastSpell, including the outgoing packet hook.
+        if (still_current_ && p.target_id != c_.world_.target_id) return true;
+        sent_ = c_.send_zone(encode(cast_spell_packet(p)), true, still_current_);
         return true;
     }
+    bool sent() const { return sent_; }
     void operator_delete(std::int32_t) override {}
     void close_connection() override {}
     void debug_log(std::uint32_t opcode) override { log::warn("attempt to send message {} on a void connection", opcode); }
@@ -359,6 +364,8 @@ private:
     GameConnection& c_;
     cast::State& st_;
     std::uint32_t rank_max_id_;
+    const std::function<bool()>& still_current_;
+    bool sent_ = false;
     std::map<const cast::Spell*, std::uint8_t> raw_bard_level_; // the record's own Bard byte (server_ext().song_blocked)
     static inline const game::mechanics::GameTables no_tables_{}; // the checks read no tables
     std::optional<game::mechanics::CharacterSheet> sheet_;
@@ -401,6 +408,98 @@ void GameConnection::cast_gem(int gem) {
         return;
     }
     cast_spell_slot(gem, id);
+}
+
+bool GameConnection::click_cast_spell(const game::SpellData& spell) {
+    // Hailstone: start with beneficial single-target spells. Never let a pet, corpse, group or self spell
+    // silently substitute a recipient other than the living player named by the frame.
+    return spell.beneficial() && spell.target_type == 5 && spell.pcnpc_only != 2 && !spell.is_skill;
+}
+
+ClickCastResult GameConnection::click_cast_member(bool raid, std::string_view name, std::uint32_t spell_id,
+                                                  std::uint32_t expected_spawn_id, bool commit,
+                                                  std::uint64_t expected_incarnation) {
+    ClickCastResult result;
+    const auto refuse = [&](const char* reason) {
+        result.reason = reason;
+        if (commit) chat(ChatEvent::Kind::System, std::format("Click casting: {}.", reason));
+        return result;
+    };
+    if (observing_ || !in_zone_before_exit() || pstatus_.dead || interface_locked() || attack_locked_)
+        return refuse("Cannot cast now");
+
+    const auto table = spell_table_;
+    const auto* spell = table ? table->get(spell_id) : nullptr;
+    if (!spell || !click_cast_spell(*spell)) return refuse("Not a single-target beneficial spell");
+    for (int i = 0; i < usable_gems(); ++i) {
+        if (spells_.gems[static_cast<std::size_t>(i)].spell == spell_id) {
+            result.gem = i;
+            break;
+        }
+    }
+    if (result.gem < 0) return refuse("Not memorized");
+
+    // As in CastSpell, a membership tier may lower the cast's rank. Check the actual record for range and kind.
+    const auto rank = game_feature(3);
+    if (!player_is_gm() && spell->spell_group > 0 && rank != -1 && rank < spell->spell_rank) {
+        spell = table->by_group_and_rank(spell->spell_group, spell->spell_subgroup, rank, true,
+                                         std::max(spell_id_limit(), spell_id));
+        if (!spell || !click_cast_spell(*spell)) return refuse("Spell rank unavailable");
+    }
+
+    // Both rosters can outlive a zone's spawns. Use the name index, never a remembered list offset, the
+    // group's corpse fallback or the raid selection (which can leave an unrelated target in place).
+    game::GroupMember member;
+    member.name = name;
+    const auto resolve = [&]() -> const game::Spawn* {
+        if (raid) {
+            if (!raid_.active || !raid_.is_member(member.name)) return nullptr;
+        } else {
+            const int slot = group_.slot_of(member.name);
+            if (!group_.active || slot < 0) return nullptr;
+            const auto& entry = group_.slots[static_cast<std::size_t>(slot)];
+            if (entry.offline || entry.merc) return nullptr;
+        }
+        const auto* s = group_member_spawn(member);
+        if (!s || !s->id || s->is_npc || s->mercenary || s->temp_pet || s->pet_owner_id || s->is_corpse ||
+            s->stand_state == STANDSTATE_DEAD || !s->targetable || s->linkdead || !iequals(base_name(s->name), member.name))
+            return nullptr;
+        return s;
+    };
+    const auto* recipient = resolve();
+    if (!recipient) return refuse("Out of zone or unavailable");
+    result.spawn_id = recipient->id;
+    result.incarnation = recipient->incarnation;
+    if (commit && (expected_spawn_id != result.spawn_id || expected_incarnation != result.incarnation))
+        return refuse("Member changed");
+
+    // CastSpell measures horizontal distance and caps the range including focus at five times base range.
+    result.distance = result.spawn_id == world_.player_id ? 0.0f : game::player_distance(&position_, &recipient->position, 0.0f);
+    const double base = spell->range;
+    result.range = static_cast<float>(std::min(base + spell_range_focus(*spell), base * 5));
+    if (!std::isfinite(result.distance) || !(result.distance <= result.range)) return refuse("Out of range");
+    if (result.distance < spell->min_range) return refuse("Too close");
+    if (spells_.casting.casting()) return refuse("Already casting");
+    if (spells_.pending > 0 || !spells_.gem_castable(result.gem, eq_time())) return refuse("Recovering");
+    if (!commit) return result;
+
+    // Check again after targeting and on either side of the cast's outgoing hooks. A failed send must not
+    // install the pending request and gem locks of a cast for which no reply can come.
+    const auto current = [&] {
+        const auto* s = resolve();
+        return s && s->id == result.spawn_id && s->incarnation == result.incarnation &&
+               in_zone_before_exit() && !observing_ && !pstatus_.dead && !interface_locked() &&
+               spell_table_ == table && result.gem < usable_gems() &&
+               spells_.gems[static_cast<std::size_t>(result.gem)].spell == spell_id &&
+               !spells_.casting.casting() && spells_.pending == 0 && spells_.gem_castable(result.gem, eq_time());
+    };
+    if (!current()) return refuse("Member or spell changed");
+    set_target(result.spawn_id);
+    const auto targeted = [&] { return world_.target_id == result.spawn_id && current(); };
+    if (!targeted()) return refuse("Member or spell changed");
+    clear_bard_twist();
+    if (!cast_spell_slot(result.gem, spell_id, nullptr, false, true, targeted)) result.reason = "Cast refused";
+    return result;
 }
 
 // The callees of doCombatAbility and Cmd_discipline over the connection.
@@ -516,14 +615,15 @@ std::uint32_t GameConnection::discipline_reuse_timer(std::int32_t id) const {
                : 0;
 }
 
-void GameConnection::cast_spell_slot(int gem, std::uint32_t id, const ItemSlot* item_slot, bool keep_target,
-                                     bool send) {
+bool GameConnection::cast_spell_slot(int gem, std::uint32_t id, const ItemSlot* item_slot, bool keep_target,
+                                     bool send, const std::function<bool()>& still_current) {
     const auto now = now_ms();
     // CharacterZoneClient::CastSpell(gem, spell, no item, ..., send, no position).
     cast::State st;
     // The class CastSpell reads (the profile's +0x3374): the extension's while it spoofs it (NMS: the cast spoof).
     const std::uint8_t class_id = visible_class();
-    CastQueries q(*this, st, id);
+    CastQueries q(*this, st, id, still_current);
+    if (still_current && !still_current()) return false;
     st.caster = q.me();
     st.local_player = st.caster;
     st.target = q.spawn(world_.target_id);
@@ -564,8 +664,9 @@ void GameConnection::cast_spell_slot(int gem, std::uint32_t id, const ItemSlot* 
     if (st.target != target_before && !keep_target) set_target(st.target ? st.target->spawn_id : 0);
     if (!ok) {
         log::debug("cast {} from {} {}: refused", id, item_slot ? "item slot" : "gem", item_slot ? item_slot->slot : gem + 1);
-        return;
+        return false;
     }
+    if (still_current && !q.sent()) return false;
     const cast::Spawn& me = *st.caster;
     if (me.casting.spell_id != -1 && me.casting.eta != 0) {
         const std::uint32_t cast_ms = me.casting.eta - st.now;
@@ -611,6 +712,7 @@ void GameConnection::cast_spell_slot(int gem, std::uint32_t id, const ItemSlot* 
                    sent->crc, spells_.pending, cast_reply_ ? cast_reply_->due_ms - now : 0);
     } else
         log::debug("cast {}: started, nothing sent", id);
+    return true;
 }
 
 } // namespace hailstone::net

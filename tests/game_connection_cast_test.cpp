@@ -19,6 +19,8 @@
 #include "net/item_packets.h"
 #include "net/packet_io.h"
 #include "net/spell_packets.h"
+#include "net/zone_packets.h"
+#include "plugin/hooks.h"
 
 using namespace hailstone;
 using namespace hailstone::net;
@@ -375,6 +377,169 @@ TEST_CASE("CastSpell over the live adapter: SPA 129 range focus from a worn item
     CHECK(packet->spell_id == spell_id);
     CHECK(packet->spell_crc == table->spell_crc(spell_id));
     CHECK(packet->target_id == kTarget);
+}
+
+TEST_CASE("Click casting checks a living roster member and follows the spell across gems") {
+    plugin::Hooks hooks;
+    auto options = quick_options();
+    options.hooks = &hooks;
+    auto cfg = MockConfig::standard();
+    cfg.characters[0].class_ = 2;
+    Rig rig(cfg, options);
+    auto& conn = rig.conn;
+    REQUIRE(rig.to_zone());
+    constexpr std::uint32_t kHeal = 106820, kFriend = 502;
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(spell_line({{0, "106820"}, {1, "Click Heal"}, {9, "100"}, {13, "1000"}, {83, "1"},
+                                     {98, "5"}, {105, "1"}, {122, "3"}, {213, "1"}, {214, "1"}}) + "\n" +
+                         spell_line({{0, "6821"}, {1, "Range Focus"}, {20, "5"}, {83, "1"}, {86, "129"}}) + "\n" +
+                         spell_line({{0, "6822"}, {1, "Detrimental"}, {83, "0"}, {98, "5"}}) + "\n" +
+                         spell_line({{0, "6823"}, {1, "Self Only"}, {83, "1"}, {98, "6"}})) == 4);
+    conn.set_spell_table_for_test(table);
+    auto& world = A::world(conn);
+    world.target_id = 101;
+    auto& member = world.spawns[kFriend];
+    member.id = kFriend;
+    member.name = "Willow";
+    member.incarnation = 81;
+    member.position = A::position(conn) + glm::vec3(50, 0, 150); // the cast uses horizontal distance
+    auto& group = A::group(conn);
+    auto& raid = A::raid(conn);
+    auto& spells = A::spells(conn);
+    spells.gems[0].spell = kHeal;
+    spells.gems[0].ready = 0;
+    spells.recovery_ready = 0;
+    REQUIRE(group.add(member.name, 50, false, ""));
+    const auto pressed = conn.click_cast_member(false, "Willow", kHeal, 0, false);
+    REQUIRE(pressed.reason.empty());
+    CHECK(pressed.gem == 0);
+    CHECK(pressed.distance == doctest::Approx(50));
+    CHECK(pressed.spawn_id == kFriend);
+    CHECK(pressed.incarnation == 81);
+    CHECK(world.target_id == 101);
+    CHECK_FALSE(spells.casting.casting());
+    const auto click = [&](bool from_raid = false) {
+        return conn.click_cast_member(from_raid, "Willow", kHeal, pressed.spawn_id, true, pressed.incarnation);
+    };
+    const auto count = [&](Op op) { return MockEqServer::count(rig.server.zone_log, op); };
+    rig.server.zone_log.clear();
+    const auto check_cast = [&](bool from_raid, std::uint32_t gem) {
+        const auto result = click(from_raid);
+        REQUIRE(result.reason.empty());
+        CHECK(world.target_id == kFriend);
+        CHECK(spells.casting.target == kFriend);
+        CHECK_FALSE(click(from_raid).reason.empty());
+        REQUIRE(rig.until([&] { return count(Op::CastSpell) >= 1; }));
+        CHECK(count(Op::CastSpell) == 1);
+        CHECK(count(Op::TargetMouse) == 1);
+        for (const auto& p : rig.server.zone_log) {
+            if (from_wire(p.opcode) != Op::CastSpell) continue;
+            const auto packet = decode_cast_spell(p);
+            REQUIRE(packet);
+            CHECK(packet->target_id == kFriend);
+            CHECK(packet->spell_id == kHeal);
+            CHECK(packet->slot == gem);
+        }
+    };
+    SUBCASE("a group's own player row is valid only while on its roster") {
+        const auto* me = world.player();
+        REQUIRE(me);
+        CHECK_FALSE(conn.click_cast_member(false, me->name, kHeal, 0, false).reason.empty());
+        REQUIRE(group.add(me->name, 50, false, ""));
+        const auto self = conn.click_cast_member(false, me->name, kHeal, 0, false);
+        REQUIRE(self.reason.empty());
+        CHECK(self.spawn_id == world.player_id);
+        CHECK(self.distance == 0);
+        REQUIRE(conn.click_cast_member(false, me->name, kHeal, self.spawn_id, true, self.incarnation).reason.empty());
+        REQUIRE(rig.until([&] { return count(Op::CastSpell) == 1; }));
+        for (const auto& p : rig.server.zone_log) {
+            if (from_wire(p.opcode) != Op::CastSpell) continue;
+            const auto packet = decode_cast_spell(p);
+            REQUIRE(packet);
+            CHECK(packet->target_id == world.player_id);
+        }
+    }
+    SUBCASE("the binding follows the usable gem, including a focused cast past base range") {
+        spells.gems[0].spell = 6823;
+        CHECK_FALSE(click().reason.empty());
+        spells.gems[3].spell = kHeal;
+        spells.gems[3].ready = 0;
+        member.position = A::position(conn) + glm::vec3(101, 0, 0);
+        CHECK(click().reason == "Out of range");
+        CHECK(world.target_id == 101);
+        Item ear = make_item(2001, "Range Earring", 1);
+        ear.effects[kEffectFocus].effect = 6821;
+        REQUIRE(A::inventory(conn).put(ItemSlot::possessions(1), ear));
+        auto preview = conn.click_cast_member(false, "Willow", kHeal, 0, false);
+        CHECK(preview.range == doctest::Approx(105));
+        CHECK(preview.gem == 3);
+        CHECK(preview.reason.empty());
+        check_cast(false, 3);
+    }
+    SUBCASE("a raid member outside the player's group") {
+        group.clear();
+        game::RaidMember row;
+        row.name = member.name;
+        REQUIRE(raid.add(row));
+        raid.active = true;
+        CHECK_FALSE(click().reason.empty());
+        CHECK(conn.click_cast_member(true, "Willow", kHeal, 0, false).reason.empty());
+        check_cast(true, 0);
+    }
+    SUBCASE("unavailable spells and stale rows never redirect a cast to the previous target") {
+        CHECK_FALSE(conn.click_cast_member(false, "Willow", kHeal, 0, true).reason.empty());
+        for (const auto id : {6822u, 6823u}) {
+            spells.gems[0].spell = id;
+            CHECK_FALSE(conn.click_cast_member(false, "Willow", id, kFriend, true, 81).reason.empty());
+        }
+        spells.gems[0].spell = kHeal;
+        spells.pending = 1;
+        CHECK_FALSE(click().reason.empty());
+        spells.pending = 0;
+        spells.gems[0].ready = 0xffffffffu;
+        CHECK_FALSE(click().reason.empty());
+        spells.gems[0].ready = 0;
+        member.is_corpse = true;
+        CHECK_FALSE(click().reason.empty());
+        member.is_corpse = false;
+        member.is_npc = true;
+        CHECK_FALSE(click().reason.empty());
+        member.is_npc = false;
+        member.linkdead = true;
+        CHECK_FALSE(click().reason.empty());
+        member.linkdead = false;
+        ++member.incarnation;
+        CHECK_FALSE(click().reason.empty());
+        --member.incarnation;
+        group.clear();
+        CHECK_FALSE(click().reason.empty());
+        CHECK(world.target_id == 101);
+        CHECK_FALSE(spells.casting.casting());
+        conn.set_target(0); // reliable barrier after the rejected clicks
+        REQUIRE(rig.until([&] { return count(Op::TargetMouse) > 0; }));
+        CHECK(count(Op::TargetMouse) == 1);
+        CHECK(count(Op::CastSpell) == 0);
+    }
+    SUBCASE("a roster change in an outgoing hook cancels the cast without locking gems") {
+        auto op = Op::TargetMouse;
+        SUBCASE("during targeting") {}
+        SUBCASE("during the spell send") { op = Op::CastSpell; }
+        const auto owner = hooks.new_owner("click casting test");
+        hooks.on_packet(owner, plugin::Stream::Zone, plugin::Direction::Out, to_wire(op), [&](AppPacket&) {
+            group.clear();
+            return plugin::Flow::Continue;
+        });
+        CHECK_FALSE(click().reason.empty());
+        hooks.remove(owner);
+        CHECK_FALSE(group.active);
+        CHECK_FALSE(spells.casting.casting());
+        CHECK(spells.pending == 0);
+        CHECK(spells.gems[0].ready == 0);
+        CHECK(spells.recovery_ready == 0);
+        conn.set_target(0);
+        REQUIRE(rig.until([&] { return count(Op::TargetMouse) >= 2; }));
+        CHECK(count(Op::CastSpell) == 0);
+    }
 }
 
 TEST_CASE("CastSpell checks direct spawn properties and expands explicit body type sets") {

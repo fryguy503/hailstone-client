@@ -64,6 +64,7 @@ void target_alpha_pairs(const std::vector<PlateBox>& boxes, std::vector<float>& 
                 if (!order.empty()) break;
                 continue;
             }
+            if (!other.covers) continue;
             covered = std::max(covered, overlap_area(b, other) / own);
             if (covered >= kPlateFadeTo) break; // more overlap cannot fade this name any further
         }
@@ -174,7 +175,7 @@ void plate_target_alpha(const std::vector<PlateBox>& boxes, std::vector<float>& 
                     const std::size_t j = members[m];
                     if (seen[j] == stamp) continue;
                     seen[j] = stamp;
-                    if (i != j && nearer(boxes[j], b)) {
+                    if (i != j && boxes[j].covers && nearer(boxes[j], b)) {
                         covered = std::max(covered, overlap_area(b, boxes[j]) / own);
                         if (covered >= kPlateFadeTo) break;
                     }

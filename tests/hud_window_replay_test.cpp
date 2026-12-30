@@ -852,6 +852,9 @@ TEST_CASE("Kept windows: the hs reads, the facade's aliases and hs.CanReuseItemR
     // The players to reply to: a tell's line (Chat) or another packet (the zone's reset of the social state).
     CHECK(classes_of("pcall(hs.ChatReplyNames)") == (paint::kGame | paint::kAreaChat | paint::kAreaOther));
     CHECK(classes_of("pcall(hs.MapPolicy)") == (paint::kGame | paint::kAreaOther)); // a server plugin's state
+    CHECK(classes_of("hs.UI.map.BreadcrumbTrail()") == (paint::kGame | paint::kAreaOther));
+    CHECK((classes_of("hs.MapBreadcrumbTrail(true)") & paint::kEffect) != 0);
+    CHECK(classes_of("hs.UI.map.BreadcrumbTrail(true)") == (paint::kGame | paint::kAreaOther));
     CHECK(classes_of("pcall(hs.ServerManagementView, 0, 0)") == (paint::kGame | paint::kAreaOther));
     CHECK(classes_of("pcall(hs.ZoneName, true)") == (paint::kGame | paint::kAreaOther)); // zoning
     CHECK(classes_of("pcall(hs.MapZoneShown)") == (paint::kGame | paint::kAreaOther));

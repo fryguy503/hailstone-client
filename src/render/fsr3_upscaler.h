@@ -32,8 +32,8 @@ public:
     Fsr3Upscaler(const Fsr3Upscaler&) = delete;
     Fsr3Upscaler& operator=(const Fsr3Upscaler&) = delete;
 
-    // Makes the internal images for a `render` (input) and `display` (output) size; the device must be idle (no
-    // frame in flight uses the old ones). The next dispatch starts a new history.
+    // Makes the internal images for a `render` (input) and `display` (output) size; no frame in flight may use the
+    // old ones (the device need not be idle). The next dispatch starts a new history.
     void resize(VkExtent2D render, VkExtent2D display);
 
     struct Inputs {

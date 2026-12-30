@@ -312,6 +312,28 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.boolean("neededByServer", of.needed_by_server);
         o.close("offer");
     }
+    if (a.cfg_ask) {
+        const ui::AddonCfgAskView& q = *a.cfg_ask;
+        o.table();
+        o.integer("serial", static_cast<lua_Integer>(q.serial));
+        o.str("name", q.name);
+        o.str("title", q.title);
+        emit_strings(o, "lines", q.lines);
+        emit_strings(o, "replaces", q.replaces);
+        o.table();
+        for (std::size_t i = 0; i < q.places.size(); ++i) {
+            const ui::AddonCfgPlaceView& p = q.places[i];
+            o.table();
+            o.str("key", p.key);
+            o.str("label", p.label);
+            o.str("file", p.file);
+            o.str("note", p.note);
+            o.boolean("has", p.has);
+            o.close(i);
+        }
+        o.close("places");
+        o.close("cfgAsk");
+    }
     o.table();
     for (std::size_t i = 0; i < a.rows.size(); ++i) {
         const ui::AddonRowView& r = a.rows[i];
@@ -347,6 +369,8 @@ void emit_addons(Out& o, const ui::AddonsView& a) {
         o.boolean("canUpdate", r.can_update);
         o.boolean("canRemove", r.can_remove);
         o.str("removeWarning", r.remove_warning);
+        emit_strings(o, "cfgLines", r.cfg_lines);
+        emit_strings(o, "cfgFiles", r.cfg_files);
         o.boolean("canStart", r.can_start);
         o.str("folder", r.folder);
         o.close(i);
@@ -466,6 +490,45 @@ void emit_class_ids(Out& o, std::string_view classes) {
     o.close("classIds");
 }
 
+// view.boxMq: the import of a MacroQuest login.db while it is open (ui/mq_import.h). No password is in it.
+template <class Out>
+void emit_mq_import(Out& o, const ui::LoginView& v, const ui::MqImport& m) {
+    using State = ui::MqImport::State;
+    o.table();
+    o.str("state", m.state == State::Picking    ? "picking"
+                   : m.state == State::Reading  ? "reading"
+                   : m.state == State::Failed   ? "failed"
+                   : m.state == State::Password ? "password"
+                                                : "choose");
+    o.str("error", m.error);
+    o.boolean("passwords", m.passwords && ui::can_save_passwords(v));
+    o.boolean("ready", ui::mq_import_ready(v));
+    o.table();
+    for (std::size_t i = 0; i < m.groups.size(); ++i) {
+        const auto& g = m.groups[i];
+        o.table();
+        o.str("name", m.db.groups[i].name);
+        o.boolean("on", g.on);
+        o.str("set", g.set);
+        o.boolean("replaces", g.replaces);
+        o.integer("count", static_cast<lua_Integer>(g.count));
+        emit_strings(o, "leftOut", g.left_out);
+        o.close(i);
+    }
+    o.close("groups");
+    o.table();
+    for (std::size_t i = 0; i < m.servers.size(); ++i) {
+        const auto& s = m.servers[i];
+        o.table();
+        o.str("name", s.short_name);
+        o.str("longName", s.long_name);
+        o.str("world", s.world);
+        o.close(i);
+    }
+    o.close("servers");
+    o.close("boxMq");
+}
+
 // The picked server's box sets (core/box_sets.h) and the box set screen's state.
 template <class Out>
 void emit_box_sets(Out& o, const ui::LoginView& v) {
@@ -482,6 +545,7 @@ void emit_box_sets(Out& o, const ui::LoginView& v) {
         o.boolean("launcher", s.launcher);
         o.integer("backgroundFps", s.background_fps);
         o.boolean("relaunch", s.relaunch);
+        o.boolean("showConsole", s.show_console);
         o.table();
         for (std::size_t j = 0; j < s.entries.size(); ++j) {
             const BoxEntry& e = s.entries[j];
@@ -520,6 +584,7 @@ void emit_box_sets(Out& o, const ui::LoginView& v) {
     o.close("boxStatus");
     o.str("boxCopyBackup", b.copy_backup);
     o.str("boxExport", set ? export_box_set(*set) : std::string());
+    if (b.mq_import) emit_mq_import(o, v, *b.mq_import);
 }
 
 template <class Out>
@@ -693,11 +758,15 @@ void emit_login(Out& o, const ui::LoginView& v) {
 //     with neededByServer, the server Find servers added, which requires it), hostFirst (a hosted add-on's host,
 //     whose card addonInstall opens first and then this one again; "" none), bundled (a plugin's code of its own
 //     besides its library, a sentence; "" none)},
+//     cfgAsk (nil: nothing to ask; docs/addons.md "InGame.cfg lines") {serial (another question, another number), name,
+//     title, lines (the commands, to be shown whole), replaces (lines adding these takes out), places {key (for
+//     LoginDo "addonCfgAdd"), label, file, note ("" none), has (they run there already)}},
 //     rows {name, title ("" none), kind ("script"/"plugin"/"tool"/"upscaler"), group ("installed", "manual", "server"), version, source, page, author,
 //     description, state, stateText, newVersion, removalReason ("" when absent), removalKept (the player kept this
 //     add-on on this request), caps, strongCaps, needs (a sentence each), notes ("" none: the release notes' link,
 //     hs.LoginDo "addonNotes"), newCaps, modified, note, autoUpdate, signed, canUpdate,
-//     canRemove, removeWarning (a manual add-on's Remove question: what goes; "" else), canStart (an installed tool: hs.LoginDo "addonStart"), folder, consent (the server's compiled plugins: "allowed", "denied", "unasked"; else "")},
+//     canRemove, removeWarning (a manual add-on's Remove question: what goes; "" else), cfgLines (InGame.cfg lines it asks for),
+//     cfgFiles (the files Hailstone added them to), canStart (an installed tool: hs.LoginDo "addonStart"), folder, consent (the server's compiled plugins: "allowed", "denied", "unasked"; else "")},
 //     store {name, title, source ("owner/repo", the key hs.LoginDo "addonNotes" and "addonStoreLook" name), kind, version,
 //     author, description, worlds ("" for any server), state ("install", "update", "installed", "manual", "unavailable"),
 //     installedVersion, problem, caps, strongCaps, needs (a sentence each), minClient ("" none), notes ("" none),
@@ -944,7 +1013,7 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
         b.selected = i;
         b.copy_to.clear();
     } else if (what == "boxSetNew" || what == "boxSetDuplicate") {
-        if (sets.size() >= 64) return false;
+        if (sets.size() >= kBoxMaxSets) return false;
         BoxSet fresh;
         if (what == "boxSetDuplicate") {
             if (!set) return false;
@@ -977,6 +1046,7 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
             set->max_loading = std::clamp(static_cast<int>(luaL_checkinteger(L, 3)), 1, kBoxMaxLoading);
         else if (key == "launcher") set->launcher = lua_toboolean(L, 3) != 0;
         else if (key == "relaunch") set->relaunch = lua_toboolean(L, 3) != 0;
+        else if (key == "showConsole") set->show_console = lua_toboolean(L, 3) != 0;
         else if (key == "backgroundFps")
             set->background_fps = std::clamp(static_cast<int>(luaL_checkinteger(L, 3)), -1, 1000);
         else return false;
@@ -1023,7 +1093,7 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
         }
     } else if (what == "boxImport") {
         auto got = import_box_sets(luaL_checkstring(L, 2), b.sets);
-        if (got.empty() || sets.size() + got.size() > 64) return false;
+        if (got.empty() || sets.size() + got.size() > kBoxMaxSets) return false;
         b.selected = static_cast<int>(sets.size());
         for (auto& s : got) sets.push_back(std::move(s));
         b.status = {std::to_string(got.size()) + (got.size() == 1 ? " set imported." : " sets imported."), false};
@@ -1076,6 +1146,26 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
             b.new_copy_from = index_arg(L, 6, set->entries.size());
             b.new_copy_parts = static_cast<unsigned>(luaL_optinteger(L, 7, 0)) & kCopyAll;
             action = A::BoxAccountNew;
+        } else if (what == "boxMqOpen") {
+            if (v.box_launching || ui::selected_profile_id(v).empty()) return false;
+            b.mq_path = luaL_optstring(L, 2, "");
+            action = A::BoxMqPick;
+        } else if (what == "boxMqPassword") {
+            return ui::unlock_mq_import(v, luaL_checkstring(L, 2));
+        } else if (what == "boxMqSkip") {
+            if (!b.mq_import || b.mq_import->state != ui::MqImport::State::Password) return false;
+            ui::skip_mq_passwords(v);
+        } else if (what == "boxMqGroup") {
+            const int i = b.mq_import ? index_arg(L, 2, b.mq_import->groups.size()) : -1;
+            return i >= 0 && ui::set_mq_import_group(v, static_cast<std::size_t>(i), lua_toboolean(L, 3) != 0);
+        } else if (what == "boxMqWorld") {
+            const int i = b.mq_import ? index_arg(L, 2, b.mq_import->servers.size()) : -1;
+            return i >= 0 && ui::set_mq_import_world(v, static_cast<std::size_t>(i), luaL_optstring(L, 3, ""));
+        } else if (what == "boxMqImport") {
+            if (!ui::mq_import_ready(v)) return false;
+            action = A::BoxMqImport;
+        } else if (what == "boxMqCancel") {
+            b.mq_import.reset();
         } else {
             return luaL_error(L, "hs.LoginDo: no action %s", lua_tostring(L, 1)) != 0;
         }
@@ -1127,6 +1217,14 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
 //                      (characters[].checked), and the account's entry playing it. With from (an entry of the set)
 //                      and parts (boxCopy's bits), that entry's character's settings are then copied to the new one,
 //                      ready for its first login. boxStatus says what was done or why not
+//   "boxMqOpen" [, path]  import a MacroQuest AutoLogin login.db: the file picker, or the file at path. view.boxMq is
+//                      then there until it is imported or cancelled: state ("picking", "reading", "failed",
+//                      "password", "choose"), error, passwords (they are imported too), ready (boxMqImport can go),
+//                      groups {name, on, set (the box set it becomes, "" none), replaces (that set, from an earlier
+//                      import), count, leftOut {who and why}}, servers {name, longName, world ("" left out)}
+//   "boxMqPassword", master  the file's master password (false: wrong); "boxMqSkip": import without the passwords
+//   "boxMqGroup", i, on; "boxMqWorld", i, world  take a group or not; the world here of the file's server i
+//   "boxMqImport"      import what was chosen; "boxMqCancel": close it
 //   "character", name, c  the character it enters, on its world ("" choose at character select)
 //   "addonInspect"     fetch the add-on link's manifest (addons.offer, the install card)
 //   "addonInstall" [, "older"]  install the offer (the player said yes to what it asks); an offer older than the
@@ -1134,6 +1232,10 @@ bool box_do(lua_State* L, ui::LoginView& v, std::string_view what, std::optional
 //                      "addonCancel" drops it
 //   "addonUpdate", n   update add-on n now (approves what it asks for more; overwrites the player's changes)
 //   "addonRemove", n   remove add-on n (ask first): an installed one's name, or "manual:<kind>:<name>" for one in the player's own folders (deleted for good); never the server's
+//                      an installed one: then true takes the InGame.cfg lines Hailstone added for it (cfgFiles) out too
+//   "addonCfgAsk", n   ask where add-on n's InGame.cfg lines go (its cfgLines): addons.cfgAsk is then there
+//   "addonCfgAdd", key, serial  add addons.cfgAsk's lines at the place key; "addonCfgNo", serial: leave them out, and
+//                      do not ask again. serial is the shown question's: false when it is another one by now
 //   "addonAuto", n, on  auto-update for add-on n
 //   "addonFolder", n   open row n's folder; "addonPage" [, n]: its page (none: the offer's)
 //   "addonNotes" [, key]  its release notes (a link; none: the offer's; a row's name, or a store item's source)
@@ -1196,7 +1298,8 @@ int LoginDo(lua_State* L) {
                                                              "addonSuggestLook",
                                                              "addonSuggestLater", "addonSuggestNever",
                                                              "addonBrowse",  "addonStoreLook", "addonStart", "addonEnabled",
-                                                             "addonReviewPending", "addonDismissPending", "addonKeep"};
+                                                             "addonReviewPending", "addonDismissPending", "addonKeep",
+                                                             "addonCfgAsk", "addonCfgAdd", "addonCfgNo"};
         if (std::find(std::begin(kAddonActions), std::end(kAddonActions), what) == std::end(kAddonActions))
             return luaL_error(L, "hs.LoginDo: no action %s", lua_tostring(L, 1));
         if (what != "addonBrowse") luaL_optstring(L, 2, ""); // (addonBrowse's is a flag: any value)
@@ -1236,7 +1339,23 @@ int LoginDo(lua_State* L) {
         } else if (what == "addonRemove") {
             ok = row && row->can_remove && !v.busy && !a.moving &&
                  (row->group == "installed" || (row->group == "manual" && name == addon_row_key(*row)));
-            if (ok) action = A::AddonRemove;
+            if (ok) {
+                a.choice_on = lua_toboolean(L, 3) != 0;
+                action = A::AddonRemove;
+            }
+        } else if (what == "addonCfgAsk") {
+            ok = row && row->group == "installed" && !row->cfg_lines.empty() && !v.busy && !a.moving;
+            if (ok) action = A::AddonCfgAsk;
+        } else if (what == "addonCfgAdd") {
+            // The answer names the question it is to: an update may have changed the lines since they were shown.
+            ok = a.cfg_ask && std::to_string(a.cfg_ask->serial) == luaL_optstring(L, 3, "") &&
+                 !v.busy && !a.moving &&
+                 std::any_of(a.cfg_ask->places.begin(), a.cfg_ask->places.end(),
+                             [&](const ui::AddonCfgPlaceView& p) { return p.key == name && !p.has; });
+            if (ok) action = A::AddonCfgAdd;
+        } else if (what == "addonCfgNo") {
+            ok = a.cfg_ask && std::to_string(a.cfg_ask->serial) == luaL_optstring(L, 2, "") && !v.busy && !a.moving;
+            if (ok) action = A::AddonCfgNo;
         } else if (what == "addonEnabled") {
             ok = row && row->switchable && !v.busy && !a.moving && lua_type(L, 3) == LUA_TBOOLEAN;
             if (ok) {
@@ -1510,9 +1629,10 @@ int BoxLaunchDo(lua_State* L) {
 // view = hs.BoxSets([revision])   -- in the world: the server's box sets for the in-game Box Set window (Hailstone's
 // own), the picked one's characters and which are ticked to start; nil elsewhere. revision: as hs.LoginScreen's.
 // view: revision, sets {names}, selected (1-based; 0 none), rows {username, character, world, tag, on (ticked),
-//   online (its window runs now: never ticked), self (this window: never ticked)}, ticked, missing {accounts with no
-//   saved password}, blocked ("" a set can start; else why not), status {text, error}.
-// The ticks start from the set's own and last this run only: nothing here changes the saved set.
+//   online (its window runs now: never ticked), self (this window: never ticked), headless (starts as a headless box,
+//   with no window; of an online one, runs as one)}, ticked, missing {accounts with no saved password}, blocked ("" a
+//   set can start; else why not), status {text, error}.
+// Both ticks start from the set's own and last this run only: nothing here changes the saved set.
 int BoxSets(lua_State* L) {
     UiHost& h = host_of(L);
     if (!h.box_pick || plugin_window() || !h.trusted_ui) {
@@ -1535,6 +1655,7 @@ int BoxSets(lua_State* L) {
             o.boolean("on", r.on);
             o.boolean("online", r.online);
             o.boolean("self", r.self);
+            o.boolean("headless", r.headless);
             o.close(i);
         }
         o.close("rows");
@@ -1550,7 +1671,8 @@ int BoxSets(lua_State* L) {
 
 // ok = hs.BoxSetsDo(action [, i]): the in-game Box Set window's controls. "pick", i shows set i; "toggle", i ticks row
 // i or not (an online row or this window's cannot be); "all", on ticks every row that can be (on true) or none;
-// "start" starts the ticked rows, each in a window of its own, this window's launch (hs.BoxLaunch) showing them.
+// "toggleBox", i starts row i as a headless box or in a window (the same rows as "toggle"); "start" starts the ticked
+// rows, each as a box or in a window of its own, this window's launch (hs.BoxLaunch) showing them.
 // False outside the world or with no such set or row.
 int BoxSetsDo(lua_State* L) {
     UiHost& h = host_of(L);
@@ -1567,6 +1689,9 @@ int BoxSetsDo(lua_State* L) {
     } else if (what == "toggle") {
         const int i = index_arg(L, 2, h.box_pick->rows.size());
         if (i >= 0) act = {static_cast<int>(A::Toggle), i};
+    } else if (what == "toggleBox") {
+        const int i = index_arg(L, 2, h.box_pick->rows.size());
+        if (i >= 0) act = {static_cast<int>(A::ToggleBox), i};
     } else if (what == "all") {
         act = {static_cast<int>(A::All), lua_toboolean(L, 2) ? 1 : 0};
     } else if (what == "start") {

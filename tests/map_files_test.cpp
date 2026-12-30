@@ -6,7 +6,9 @@
 #include <fstream>
 
 #include "core/game_dir.h"
+#include "fuzz_support.h"
 #include "game/map_files.h"
+#include "game/map_data.h"
 #include "net/server_files.h"
 #include "scratch_dir.h"
 
@@ -128,4 +130,80 @@ TEST_CASE("map files: the maps directories of every source, once each") {
 TEST_CASE("map files: a server's client_files/maps/ and assets/maps/ both land in its assets' maps/") {
     CHECK(net::server_file_destination("maps/qeynos.txt") == "assets/maps/qeynos.txt");
     CHECK(net::server_file_destination("assets/maps/brewall/qeynos_1.txt") == "assets/maps/brewall/qeynos_1.txt");
+}
+
+TEST_CASE("map files: a native map supplies every layer within its own source") {
+    Folders f;
+    Folders::put(f.overlay / "maps" / "sample_1.txt");
+    Folders::put(f.overlay / "maps" / "Sample.HSMAP");
+    CHECK_FALSE(f.find("sample").native);
+    Folders::put(f.overlay / "sample.hszone");
+    auto m = f.find("sample");
+    REQUIRE(m.source == game::MapSource::Server);
+    CHECK(m.native == f.overlay / "maps" / "Sample.HSMAP");
+    CHECK_FALSE(m.layers[1]);
+    Folders::put(f.own / "sample.txt");
+    m = f.find("sample");
+    CHECK(m.source == game::MapSource::Own);
+    CHECK_FALSE(m.native);
+    Folders::put(f.own / "sample.hsmap");
+    CHECK(f.find("sample").native == f.own / "sample.hsmap");
+    Folders::put(f.base / "sample.eqg");
+    CHECK_FALSE(f.find("sample").native);
+    CHECK(f.find("sample").layers[0] == f.own / "sample.txt");
+}
+
+TEST_CASE("map files: native map preserves world positions, RGB bytes, ordering and literal labels") {
+    game::MapView v;
+    v.lines.push_back({{-20, -10, 30}, {-50, -40, 60}, 0xff0d0a27, 3});
+    auto& label = v.labels.emplace_back();
+    label.pos = {-34, -12, 3.5f};
+    label.text = "Gate to town_2";
+    label.layer = 1;
+    v.labels.emplace_back().text = "Tower";
+    const auto bytes = game::write_native_map(v);
+    REQUIRE(bytes.has_value());
+    CHECK(bytes->substr(0, 5) == "HSMAP");
+    CHECK(bytes->substr(15, 2) == "\r\n");
+    game::MapView out;
+    REQUIRE(game::read_native_map(*bytes, out));
+    REQUIRE(out.lines.size() == 1);
+    CHECK(out.lines.front().start == v.lines.front().start);
+    CHECK(out.lines.front().end == v.lines.front().end);
+    CHECK(out.lines.front().color == 0xff0d0a27);
+    CHECK(out.lines.front().layer == 3);
+    REQUIRE(out.labels.size() == 2);
+    CHECK(out.labels.front().text == "Gate to town_2");
+    CHECK(out.labels.front().pos == label.pos);
+    CHECK(out.labels.front().layer == 1);
+    CHECK(out.labels.front().id != out.labels.back().id);
+    CHECK(game::write_native_map(out) == bytes);
+
+    for (std::size_t i = 0; i < bytes->size(); ++i)
+        CHECK_FALSE(game::read_native_map(std::string_view(*bytes).substr(0, i), out));
+    CHECK_FALSE(game::read_native_map(*bytes + "x", out));
+    for (std::size_t pos : {0, 5, 9, 14, 42}) {
+        auto corrupt = *bytes;
+        corrupt[pos] = '\xff';
+        CHECK_FALSE(game::read_native_map(corrupt, out));
+    }
+    CHECK(game::write_native_map(out) == bytes);
+    label.text.assign(1025, 'x');
+    CHECK_FALSE(game::write_native_map(v));
+}
+
+TEST_CASE("fuzz: native maps from a server reject malformed counts and short records safely") {
+    game::MapView view;
+    view.lines.emplace_back();
+    view.labels.emplace_back().text = "Town";
+    const auto bytes = game::write_native_map(view);
+    REQUIRE(bytes.has_value());
+    const auto raw = std::as_bytes(std::span(*bytes));
+    fuzz::Bytes seed(raw.begin(), raw.end());
+    fuzz::Rng rng(0x48534d41);
+    for (int i = 0; i < 400; ++i)
+        fuzz::run_case("hsmap", fuzz::mutate(seed, rng), fuzz::Throws::Never, [](std::span<const std::byte> in) {
+            game::MapView parsed;
+            if (!in.empty()) game::read_native_map({reinterpret_cast<const char*>(in.data()), in.size()}, parsed);
+        });
 }

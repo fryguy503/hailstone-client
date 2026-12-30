@@ -22,12 +22,14 @@ bool upscaling_off(std::string_view name) { return name == kUpscalerOff; }
 
 int upscaler_choice(std::string_view name, const std::vector<std::string>& providers) {
     if (upscaling_off(name)) return 0;
+    if (name == kUpscalerFast) return kFastUpscaleChoice;
     for (std::size_t i = 0; i < providers.size(); ++i)
         if (providers[i] == name) return kFirstProviderChoice + static_cast<int>(i);
     return static_cast<int>(parse_upscaler(name)) + 1;
 }
 
 std::string upscaler_choice_name(int choice, const std::vector<std::string>& providers) {
+    if (choice == kFastUpscaleChoice) return std::string(kUpscalerFast);
     if (choice == 0) return std::string(kUpscalerOff);
     if (choice >= kFirstProviderChoice && static_cast<std::size_t>(choice - kFirstProviderChoice) < providers.size())
         return providers[static_cast<std::size_t>(choice - kFirstProviderChoice)];

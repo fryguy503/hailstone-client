@@ -15,6 +15,8 @@
 -- Unlocked (any frame's menu), a chat window is moved by dragging and resized from its corner.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
+local chatFade = dofile("lib/chat_fade.lua")
+local Fade = dofile("lib/idle_fade.lua")
 local stml = dofile("lib/stml.lua")
 local textselect = dofile("lib/textselect.lua")
 local T = hud.T
@@ -198,7 +200,11 @@ local function body(slot, c, w, x, y, width, height, s)
   if ui.ChatTabStrip(slot, x + 3 * s, y, width - right - 3 * s, header * s, s,
       C.text, C.muted, C.accent, C.textShadow, rolled) then T.TakeRightClick() end
   collapseButton(slot, x + width - right, y, s, rolled, header)
-  if rolled then chatContext(slot, c); return false end
+  if rolled then
+    c.grab, c.sel.dragging = 0, false
+    chatContext(slot, c)
+    return false
+  end
   ui.DrawLine(x + pad, y + header * s, x + width - pad, y + header * s, C.ink[1], C.ink[2], C.ink[3], 0.06, 1)
 
   -- the output
@@ -325,6 +331,10 @@ local function body(slot, c, w, x, y, width, height, s)
   return editing
 end
 
+local function inputActive(c)
+  return c.editing or c.sel.dragging or (c.grab or 0) > 0
+end
+
 -- The chat windows by slot, asked for once a frame: each of the 32 windows below used to build the whole list
 -- (a table per window and per tab) every frame, though only a few exist.
 -- The list and the table by slot are refilled each frame rather than made anew (hs.ChatWindows' `into`: its records
@@ -372,19 +382,33 @@ for slot = 1, 32 do
     if not win then chats[slot] = nil; return end
     local c = state(slot)
     local tab = (win.tabs[win.tab] or {}).slot or slot
+    -- Track both arrival sequences so changing the filter itself never counts as a new message.
+    -- Text formatting and unread flashes leave both sequences alone.
+    local settings = chatFade(slot)
+    local fade = Fade.resolve(settings, nil, settings.legacy)
+    c.winOpts.idleFade, c.winOpts.fadeOff = fade, settings.fadeMode == "Off"
+    if fade then
+      local arrived = c.lastMessage ~= win.lastMessage
+      if settings.fadeVisibleOnly then arrived = c.lastVisibleMessage ~= win.lastVisibleMessage end
+      c.winOpts.fadeChanged = c.tab ~= tab or arrived
+      c.winOpts.fadeActive = inputActive(c)
+      c.lastMessage, c.lastVisibleMessage = win.lastMessage, win.lastVisibleMessage
+    end
     if c.tab ~= tab then c.version, c.tab = -1, tab end
     update(slot, c)
     local title = win.windowTitle or (win.tells and "Tells" or ("Chat " .. slot))
-    -- quieter while nobody is using it: 2 s after the mouse left (ui.Clock keeps a cached HUD's window; it asks to be
-    -- drawn again when the time it shows changes, ui.RedrawIn)
+    -- Keep the original two-second background dim only without manager fading.
     local clock = ui.Clock or ui.GetTime
-    local now = clock()
-    local since = now - (c.hoverTime or -100)
-    local busy = c.editing or since < 2
-    if since < 2 and ui.RedrawIn then ui.RedrawIn(2 - since) end
+    local busy = fade or c.editing
+    if not busy and c.hoverTime then
+      local left = c.hoverTime + 2 - clock()
+      busy = left > 0
+      if busy and ui.RedrawIn then ui.RedrawIn(left) else c.hoverTime = nil end
+    end
     -- a tell window flashes once, a ring in the accent colour fading out over a second, when a tell comes in
     local glow = nil
     if win.tells then
+      local now = clock()
       -- (a window a tell has just opened flashes too: it is first seen with a tell in it)
       if (win.tellsIn or 0) > (c.tellsIn or 0) then c.flash = now end
       c.tellsIn = win.tellsIn or 0
@@ -403,8 +427,11 @@ for slot = 1, 32 do
     c.win = win
     c.winOpts.titleHeight = headerHeight(slot) -- (a rolled up frame is the strip's height)
     c.body = c.body or function(x, y, w, h, s)
-      if ui.IsMouseHoveringRect(x, y, x + w, y + h) then c.hoverTime = (ui.Clock or ui.GetTime)() end
+      if not c.winOpts.idleFade and ui.IsMouseHoveringRect(x, y, x + w, y + h) then c.hoverTime = clock() end
       c.editing = body(slot, c, c.win, x, y, w, h, s)
+      -- Begin already took the previous input state. After a release the cached HUD
+      -- needs one more draw to start the idle countdown, even with no more chat.
+      if c.winOpts.idleFade and c.winOpts.fadeActive ~= inputActive(c) then ui.RedrawIn(0) end
     end
     hud.Window(window, title, c.winOpts, c.body)
   end)

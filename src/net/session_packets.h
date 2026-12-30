@@ -5,7 +5,7 @@
 // An extension past RoF2, handled only after a world's OP_HailstoneHandshake carried kCapPolicy
 // (net/handshake_packets.h); a stock EQEmu server sends no handshake and never this opcode. Little-endian, 16 bytes:
 //   {u32 magic 'HSSS'; u16 format 1; u16 reserved 0; u32 flags; u16 account status; u16 reserved 0}.
-// The flags are OP_HailstoneSettings' (kServerManagementOffered, kServerAccountStatus, kServerGroupVitals); the status
+// The flags are OP_HailstoneSettings' (including kServerGroupVitals and kServerPingRelay); the status
 // counts only with kServerAccountStatus. Sent after the handshake, at each zone-in, and whenever the account's status
 // or the server's settings change, so the status it carries holds until the next one (it does not lapse as the
 // settings reply's does). Later fields go after these, and a reader ignores what it does not know.

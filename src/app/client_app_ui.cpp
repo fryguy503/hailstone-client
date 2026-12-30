@@ -58,9 +58,17 @@ void ClientApp::draw_screen_picture_behind() {
     // (reload_server_files), which frees the UI art the picture's texture belongs to. A draw list given the old
     // texture before then would be rendered with it freed (a crash in the Vulkan driver).
     redraw_screen_picture_ = false;
-    if (!picture_behind_ || !ui_textures_) return;
+    if (!ui_textures_) return;
+    float alpha = 1.0f;
+    if (!picture_behind_) {
+        // After the cover's wait ended at its timeout or was skipped, the picture fades out over the scene.
+        const bool complete =
+            screen_ == Screen::Login && login_scene_complete(login_scene_in_ui_, login_scene_shown_);
+        alpha = login_cover_.picture_alpha(complete, login_cover_now());
+        if (alpha <= 0.0f) return;
+    }
     if (const ui::UiTextures::Texture* t = ui_textures_->picture(picture_))
-        ui::draw_screen_picture(ImGui::GetBackgroundDrawList(), {t->id, t->width, t->height});
+        ui::draw_screen_picture(ImGui::GetBackgroundDrawList(), {t->id, t->width, t->height}, alpha);
 }
 
 bool ClientApp::update_in_game_ui(AbilityView& ability) {
@@ -76,7 +84,10 @@ bool ClientApp::update_in_game_ui(AbilityView& ability) {
     if (actions_ui_ && player_ready_) {
         const auto* character = stats_ui_ ? stats_ui_->character() : nullptr;
         ability = ability_view();
+        // A queued social can click the Camp button through /notify as well as running /camp.
+        automated_input_ = true;
         actions_ui_->update(*conn_, character, ability);
+        automated_input_ = false;
         append_action_messages(*actions_ui_, game_view_.chat);
     }
 
@@ -479,8 +490,9 @@ void ClientApp::draw_ui(float fps, const AbilityView& ability) {
                 }
             }
         }
-        if (actions.chat_submit) conn_->send_command(*actions.chat_submit);
+        if (actions.chat_submit) conn_->send_command(*actions.chat_submit, net::CommandSource::Player);
         draw_character_import();
+        draw_settings_profiles();
         if (actions.target_spawn) conn_->set_target(*actions.target_spawn);
         if (actions.clear_target) conn_->set_target(0);
         if (actions.consider) conn_->consider();

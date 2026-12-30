@@ -16,6 +16,7 @@ local RANGES = { 40, 60, 80, 100, 150, 225, 300, 600, 1200, 2400 }
 local DEFAULT_RANGE = 600
 local OLD_RANGES = { 150, 300, 600, 1200, 2400 } -- minimap.zoom, a place in this list, before minimap.range
 local NO_ROWS = {}
+local MOVE_STEP = 0.01 -- map units: a position still settling is not a move
 
 -- The saved range (minimap.range) as a place in RANGES: the nearest. Without one, the old minimap.zoom's range.
 local function zoom()
@@ -55,6 +56,7 @@ end
 
 local WINDOW_OPTS = {
   shown = function() return ui.GetSetting("hud.minimap") ~= "0" end,
+  frameFade = dofile("lib/idle_fade.lua").frame("Minimap"),
   size = function() return 200, 248 end,
   panel = false,
   menu = function()
@@ -65,12 +67,16 @@ local WINDOW_OPTS = {
     if ui.MenuItem("Hide") then ui.SetSetting("hud.minimap", "0") end
   end,
 }
+local lastZone, lastEntry, lastRange, lastRotate, lastMarks, lastSelection, lastToken
+local lastX, lastY
 local function drawWindow(x, y, w, h, s)
   local cx = x + w / 2
   local r = 86 * s
   local cy = y + 30 * s + r
   -- the zone's name, on the world (no panel or drop shadow): light text with a dark shadow on every palette
-  local zone = API.map.ZoneName() or ""
+  local watch = WINDOW_OPTS.idleFade and WINDOW_OPTS.idleFade.fadeChange
+  local zone, _, entry = API.map.ZoneName(watch)
+  zone = zone or ""
   if zone ~= "" then
     local name = T.Fit(zone, w - 24 * s, T.font.small)
     T.Text(cx, y + 4 * s, name, C.barText, T.font.small, "center", nil, C.barShadow)
@@ -90,10 +96,24 @@ local function drawWindow(x, y, w, h, s)
   local mx, my
   if overRing then mx, my = ui.GetMousePos() end
   local hovered = overRing and (mx - cx) ^ 2 + (my - cy) ^ 2 <= r * r
-  local nx, ny, pmx, pmy, k = API.map.DrawMinimap(cx, cy, r, RANGES[zoom()], rotating())
+  local range, rotate = RANGES[zoom()], rotating()
+  local nx, ny, pmx, pmy, k = API.map.DrawMinimap(cx, cy, r, range, rotate)
   local F, all = FL.state, FL.marks()
   -- Retire retained actor state promptly, without asking the host for NPCs when this minimap uses none.
   local rows = (all or F.sel or F.hover or F.menu or F.why) and FL.rows() or NO_ROWS
+  -- The player's own movement, a new zone or a changed map choice matters. Turning, moving marks and the clock do not.
+  if watch then
+    local moved = pmx and lastX and (math.abs(pmx - lastX) > MOVE_STEP or math.abs(pmy - lastY) > MOVE_STEP)
+    if moved or not (pmx and lastX) then lastX, lastY = pmx, pmy end
+    if lastRange and (moved or lastZone ~= zone or lastEntry ~= entry or lastRange ~= range or lastRotate ~= rotate
+        or lastMarks ~= all or lastSelection ~= F.sel or lastToken ~= F.selToken) then
+      hud.FadeChanged("Minimap")
+    end
+    lastZone, lastEntry, lastRange, lastRotate = zone, entry, range, rotate
+    lastMarks, lastSelection, lastToken = all, F.sel, F.selToken
+  else
+    lastRange, lastX = nil, nil
+  end
   -- the Find window's NPCs (lib/find.lua): as the map marks them, inside the ring; not on vanilla maps
   local vanillaQuery = API.map.Vanilla -- (API 1.11)
   if FL.policy() and pmx and k and not (type(vanillaQuery) == "function" and vanillaQuery() == true) then
@@ -124,8 +144,8 @@ local function drawWindow(x, y, w, h, s)
     local clickTarget = npc and API.settings.Option("qol_map_click_target") == 1
     local shiftWalk = API.settings.Option("qol_map_shift_nav") == 1
     ui.SetTooltip(string.format("%s\n%s   Wheel: zoom (range %d)\n%sRight-click: %s", zone,
-      clickTarget and "Click: target" or "Click: the map", RANGES[zoom()],
-      shiftWalk and "Shift-click: walk there\n" or "", rotating() and "north up" or "turn with the player"))
+      clickTarget and "Click: target" or "Click: the map", range,
+      shiftWalk and "Shift-click: walk there\n" or "", rotate and "north up" or "turn with the player"))
     local wheel = ui.GetIO().wheel or 0
     if wheel ~= 0 then setZoom(wheel > 0 and -1 or 1) end
     if ui.IsMouseReleased(ui.Mouse.Left) and not dragged then
@@ -136,7 +156,7 @@ local function drawWindow(x, y, w, h, s)
       end
     end
     if ui.IsMouseClicked(ui.Mouse.Right) and not ui.GetIO().alt then
-      ui.SetSetting("minimap.rotate", rotating() and "0" or "1")
+      ui.SetSetting("minimap.rotate", rotate and "0" or "1")
       T.TakeRightClick()
     end
   end

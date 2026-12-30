@@ -95,6 +95,7 @@ public:
     render::ActorModelQueue::Choice choose_model(const game::Spawn&) const override { return {}; }
     Model ready_model(const game::Spawn&) const override { return nullptr; }
     const assets::CharacterModel* drawn_model(std::uint32_t) const override { return nullptr; }
+    bool drawn_transform(std::uint32_t, glm::mat4&) const override { return false; }
     bool drawn_bone(std::uint32_t, int, glm::mat4&) const override { return false; }
     struct Place { glm::vec3 origin{0.0f}, name{0.0f}; float radius = 0.0f; };
     std::unordered_map<std::uint32_t, Place> places_; // the ones with bounds and a name's place
@@ -243,6 +244,13 @@ TEST_CASE("an item's glow is drawn by the renderer module, on the bone it hangs 
         CHECK(trace.vertices[0].z == doctest::Approx(-4.0f).epsilon(0.2));
         CHECK(renderer.present(16, 16, draws, kClear));
 
+        // Camera fading changes what the glow draws, leaving it attached and running.
+        glows[0].fade.primary = 0.15f;
+        effects.update(0.1f, glows, bones);
+        REQUIRE(effects.simulation().emitters().size() == 1);
+        REQUIRE(effects.simulation().emitters()[0].particles.size() == 1);
+        CHECK(effects.simulation().emitters()[0].particles[0].color.a == doctest::Approx(0.15f));
+
         // Gone: nothing is drawn.
         effects.update(0.1f, std::span<const app::ActorEmitters::Actor>{}, bones);
         draws.clear();
@@ -272,6 +280,8 @@ TEST_CASE("a held item's particle cloud is drawn by the renderer module, its tex
         assets::MeshEmitter cloud;
         cloud.bone = 2;
         cloud.model_code = "IT42";
+        cloud.held_item = 42;
+        cloud.secondary = true;
         cloud.cloud = definition;
         mesh.emitters.push_back(cloud);
         game::WorldState world;
@@ -281,6 +291,7 @@ TEST_CASE("a held item's particle cloud is drawn by the renderer module, its tex
         std::vector<app::ActorEmitters::Actor> emitters, glows;
         app::collect_effect_actors(world, actors, {}, emitters, glows);
         REQUIRE(emitters.size() == 1);
+        emitters[0].fade.secondary = 0.2f;
         app::ActorEmitters::BoneWorld bones = [&](std::uint32_t id, int bone, glm::mat4& w) {
             return actors.bone(id, bone, w);
         };
@@ -299,6 +310,7 @@ TEST_CASE("a held item's particle cloud is drawn by the renderer module, its tex
             effects.prepare();
         }
         REQUIRE(effects.cloud_simulation().emitters().size() == 1);
+        CHECK(effects.cloud_simulation().emitters()[0].held_alpha == doctest::Approx(0.2f));
         effects.update(0.1f, emitters, bones, glm::vec3(0.0f)); // asks the made renderer for the cloud's texture
         effects.wait_idle();
         effects.prepare();

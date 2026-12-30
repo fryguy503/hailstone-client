@@ -50,6 +50,14 @@ struct FlagCloth {
 // hangs from a bar along its top.
 std::optional<FlagCloth> flag_cloth(const assets::Mesh& mesh);
 
+// The banners built into a terrain mesh (its cloth: assets/cloth_sheet.h built_in_cloth) that hang from something along
+// their top, each a mesh of its own.
+struct BuiltInCloths {
+    std::vector<FlagCloth> cloths;
+    std::vector<std::uint8_t> triangles; // the terrain's, by first index / 3: 1 for those the cloths stand in for
+};
+BuiltInCloths built_in_cloths(const assets::Mesh& terrain);
+
 struct ZoneGpuVertex {
     glm::vec3 position;
     glm::i16vec2 normal; // octahedral, R16G16_SNORM

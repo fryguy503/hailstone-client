@@ -187,6 +187,19 @@ local function mapPack(packs, selected)
   return open, focused
 end
 
+-- Allow the toolbar to wrap when the window is narrower than its design size.
+local function nextMapControl(x0, y0, x1, label, checkbox)
+  local _, _, right = ui.GetItemRect()
+  -- Include the item spacing and either the check box or the button's horizontal padding.
+  if right + T.px(checkbox and 60 or 34) + ui.CalcTextSize(label) <= x1 then
+    ui.SameLine()
+  else
+    y0 = y0 + T.px(44)
+    ui.SetCursorScreenPos(x0, y0)
+  end
+  return y0
+end
+
 -- The row under the map: the markers, the exits and the route (see the top). ux, uy: the map's centre now.
 local function markerMenu(i)
   local list = markers()
@@ -615,7 +628,7 @@ ui.window("Map", function()
   if not W.shown(MAP) then
     endEdit()
     MC.Reset()
-    M.packOpen, M.packFocused = false, false
+    M.packOpen, M.packFocused, M.toggleFocused = false, false, false
     st.kb.open, st.pick, st.edit = false, nil, nil
     if M.open then
       -- The minimap draws the same map, so your zone goes back until the window opens again (as Modern's).
@@ -670,7 +683,7 @@ ui.window("Map", function()
     autoZ = API.map.AutoZ()
     hints = { { "lb", "Zoom out" }, { "rb", "Zoom in" }, { "y", own and "Centre" or "Your zone" },
       { "x", M.labels and "Hide labels" or "Labels" }, { "rt", autoZ and "Auto Z off" or "Auto Z" },
-      { "a", packWasOpen and "Select" or M.packFocused and "Map pack" or M.hideFocused and "Toggle" or not own and "Select"
+      { "a", packWasOpen and "Select" or M.packFocused and "Map pack" or M.toggleFocused and "Toggle" or not own and "Select"
         or API.map.FindPathShown() and "End find" or "Find path to centre" }, { "b", packWasOpen and "Back" or "Close" } }
     if hasControls then table.insert(hints,1,{ "lt", "Map controls" }) end
   end
@@ -694,31 +707,41 @@ ui.window("Map", function()
       y1 = rowY - T.px(12)
       local context = E.MapContext("zone")
       local controlsWasOpen = MC.Open()
+      local vanilla = API.map.Vanilla and API.map.Vanilla() == true
+      local hasTrail = own and not M.editing and not vanilla and API.map.BreadcrumbTrail
       local packOpen, packFocused = false, false
-      M.hideFocused = false
+      M.toggleFocused = false
+      if hasPack or hasTrail or hasControls then ui.SetCursorScreenPos(x0, y0) end
       if hasPack then
-        ui.SetCursorScreenPos(x0, y0)
         packOpen, packFocused = mapPack(packs, selected)
         if own then
-          ui.SameLine()
+          y0 = nextMapControl(x0, y0, x1, "Hide outside Auto Z range", true)
           ui.BeginDisabled(not autoZ or pad.yActivated(true))
           local hide, changed = ui.Checkbox("Hide outside Auto Z range", API.map.AutoZHide())
-          M.hideFocused = ui.IsItemFocused()
+          M.toggleFocused = ui.IsItemFocused()
           if changed then API.map.AutoZHide(hide) end
           ui.EndDisabled()
         end
+      end
+      if hasTrail then
+        if hasPack then y0 = nextMapControl(x0, y0, x1, "Breadcrumb trail", true) end
+        ui.BeginDisabled(pad.yActivated(true))
+        local trail, changed = ui.Checkbox("Breadcrumb trail", API.map.BreadcrumbTrail())
+        M.toggleFocused = M.toggleFocused or ui.IsItemFocused()
+        if changed then API.map.BreadcrumbTrail(trail) end
+        ui.EndDisabled()
       end
       M.packFocused = packFocused -- (the next frame's A and B hints)
       -- Native ImGui navigation handles the combo. A dismiss frame still belongs to the dropdown.
       local packInput = packWasOpen or packOpen
       if hasControls then
-        if hasPack then ui.SameLine() end
+        if hasPack or hasTrail then y0 = nextMapControl(x0, y0, x1, "Map controls") end
         if E.Component(MAP, "toolbar.mapcontrols", context, function() return ui.Button("Map controls") end)
             or (not packInput and W.pressed("lt")) then
           MC.Toggle("zone")
         end
       end
-      if hasPack or hasControls then y0 = y0 + T.px(44) end
+      if hasPack or hasTrail or hasControls then y0 = y0 + T.px(44) end
       local mapInput = not (controlsWasOpen or MC.Open() or packInput)
       local wx, wy = ui.GetWindowPos()
       ui.SetCursorPos(x0 - wx, y0 - wy)
@@ -743,9 +766,8 @@ ui.window("Map", function()
       mapInput = mapInput and canvasDefault
       T.unfont()
       local ux, uy = cx or mx, cy or my
-      if own and k and canvasDefault and ux then
-        local vanilla = API.map.Vanilla and API.map.Vanilla() == true
-        if not vanilla then drawOverlay(x0, y0, x1, y1, (x0 + x1) / 2, (y0 + y1) / 2, k, ux, uy, nextHop) end
+      if own and k and canvasDefault and ux and not vanilla then
+        drawOverlay(x0, y0, x1, y1, (x0 + x1) / 2, (y0 + y1) / 2, k, ux, uy, nextHop)
       end
       if not own then viewingBanner(x0, y0, x1, shownName)
       elseif target then routeBanner(x0, y0, x1, target, r, nextHop) end
@@ -780,7 +802,7 @@ ui.window("Map", function()
         if own then M.follow = true else viewZone(nil) end
       end
       -- the find path (the stock map's right click) to the point in the middle, or ending the shown one
-      if own and not M.editing and mapInput and mapFocused and not packFocused and not M.hideFocused and W.pressed("a") then
+      if own and not M.editing and mapInput and mapFocused and not packFocused and not M.toggleFocused and W.pressed("a") then
         if API.map.FindPathShown() then API.find.End() elseif M.cx then API.find.MapLocation(M.cx, M.cy) end
       end
       if mapInput and W.pressed("rt") then API.map.AutoZ(not API.map.AutoZ()) end

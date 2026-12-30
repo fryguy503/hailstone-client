@@ -254,6 +254,7 @@ public:
     // The renderer adds where each spawn's head was drawn last (HeadLookTargets::head_at). Virtual, as the client
     // reaches the renderer module's code through the vtable alone.
     virtual void set_head_look(const HeadLookTargets& targets);
+    void set_camera_fade(CameraFadeView fade) { camera_fade_ = fade; }
     // The animation object's vf24 on a spawn drawn with a model (game::mechanics::is_jump_animation on its +0x10c0
     // as last chosen); nothing for a spawn not drawn yet.
     virtual std::optional<bool> jump_animation_playing(std::uint32_t id) const;
@@ -580,6 +581,7 @@ private:
         float inside_radius = 0.0f; // inside_radius: whether a spell's light lies within it
         float body_radius = 0.0f; // the body's draw radius including any stretch from the mount
         float alpha = 1.0f;
+        CameraFade fade{};
     };
     std::vector<Prepared> prepared_;
     PointCasterLists point_casters_;
@@ -662,6 +664,7 @@ private:
     std::unordered_map<std::uint32_t, std::pair<glm::vec3, float>> last_spawn_poses_; // their spawns' place, heading
     PlayerMotion player_motion_;
     HeadLookTargets head_look_;
+    CameraFadeView camera_fade_{};
     std::uint32_t now_ms_ = 0; // the display clock
     std::uint64_t texture_time_ms_ = 0;
     std::optional<glm::mat4> camera_view_; // set_camera_view's
@@ -730,7 +733,7 @@ private:
     ActorLampSum lamp_sum_;
     ActorLampRecord lamp_record_{}; // built here, then copied into the mapped buffer (write-only memory)
     // The opaque pass's solid parts without a discard or a sample mask (actor_solid.frag), plain and with kLampSum;
-    // made on a GPU with tile memory (DeviceCaps::tile_memory), without the scene's motion.
+    // made by the scene's renderer.
     VkPipeline solid_pipelines_[2]{};
     VkPipeline mirror_pipeline_ = VK_NULL_HANDLE;
     VkPipeline shadow_pipeline_ = VK_NULL_HANDLE;

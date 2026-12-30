@@ -60,6 +60,11 @@ bool ClientApp::client_command(std::string_view h, const std::string& args) {
                                  char_view_.server_name, actions_ui_.get()};
         if (run_window_command(ctx, h, args)) return true;
     }
+    if (h == "Hailstone_settingsprofiles") {
+        if (args.empty()) open_settings_profiles();
+        else c.show_chat("Usage: /settingsprofiles", 15);
+        return true;
+    }
     if (h == "Hailstone_import") {
         if (args.empty()) open_character_import();
         else c.show_chat("Usage: /import", 15);

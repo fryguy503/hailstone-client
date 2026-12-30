@@ -21,10 +21,11 @@ end
 
 ui.window("Cast", function()
   if not API.session.InGame() then return end
-  cfg = UF.Get("Cast")
+  cfg = UF.HudConfig(OPTS)
   if not cfg or cfg.dockMode ~= "Detached" then return end
   local cast = Cast.State()
   shown = Cast.Shown(cfg, cast, hud.Unlocked())
+  if OPTS.fadeValues then UF.Watch(OPTS, cast.casting, cast.name, cfg.showPulsingSongs and cast.pulsing) end
   if shown then layout = Cast.Layout(cfg, cast, nil, layout) end
   OPTS.inputs = not cfg.clickThrough
   -- Keep the real replacement claimed via Cast.State(), but allow a detached bar to remain visible when idle.

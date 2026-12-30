@@ -75,6 +75,10 @@ bool ClientApp::character_import_target_active() const {
 
 void ClientApp::open_character_import() {
     if (character_import_ui_.visible()) return;
+    if (profiles_ui_.visible() || profile_apply_.valid()) {
+        conn_->show_chat("Finish using Settings Profiles before importing.", 15);
+        return;
+    }
     if (!actions_ui_ || !player_ready_ || conn_->state() != net::ConnectionState::InZone ||
         actions_ui_->char_ini_path().empty()) {
         conn_->show_chat("Enter a character before using /import.", 15);
@@ -310,7 +314,7 @@ void ClientApp::refresh_imported_settings(std::span<const std::string> ids) {
     }
     if (includes("hailstone.ini")) {
         flush_config();
-        config_.attach_character(CharacterFiles{character_import_target_.parent_path()}.settings());
+        config_.attach_character(CharacterFiles{actions_ui_->char_ini_path().parent_path()}.settings());
         apply_settings();
     }
     conn_->reload_imported_options(chat, includes("options.ini"), includes("BZR.ini"), includes("BART.ini"));

@@ -35,7 +35,6 @@
 
 #include "core/addon_ucs.h"
 #include "core/ascii_case.h"
-#include "core/atomic_file.h"
 #include "core/binary_measurement.h"
 #include "core/build_info.h"
 #include "core/frame_sections.h"
@@ -67,6 +66,7 @@
 #include "plugin/imgui_compatibility.h"
 #include "plugin/native_nameplates.h"
 #include "plugin/lua_value.h"
+#include "plugin/plugin_cache.h"
 #include "plugin/plugin_tcp.h"
 #include "plugin/ui_bridge.h"
 #include "plugin/web_access.h"
@@ -379,6 +379,36 @@ struct NativePlugins::Impl {
         const fs::path rel = file.lexically_relative(server_dir);
         return !rel.empty() && *rel.begin() != "..";
     }
+    std::function<void(std::string_view)> beacon_command;
+    bool beacon_bound = false, beacon_autoload = false, beacon_deferred = false;
+    bool beacon_enabled() const {
+        const auto* c = env.connection ? env.connection() : nullptr;
+        return !c || c->client_option(game::ClientOption::PingEnabled);
+    }
+    void bind_beacon(bool bind) {
+        if (!beacon_command || bind == beacon_bound) return;
+        for (const auto* name : {"/beacon", "/ping", "/pings"}) {
+            if (bind) env.hooks->add_command(owner, name, beacon_command, kCapChat | kCapCommands);
+            else env.hooks->remove_command(owner, name);
+        }
+        beacon_bound = bind;
+    }
+    // Only enabled built-in pings replace the player add-on. A server-supplied or required
+    // library still follows the normal policy and consent path, even with the same name.
+    enum class BeaconLoad { Other, Builtin, Player, Server };
+    BeaconLoad beacon_load(std::string_view name, const fs::path& file, const Sha256Digest& hash) const {
+        if (!iequal(name, "beacon") || !env.policy) return BeaconLoad::Other;
+        constexpr std::string_view source = "fryguy503/hailstone-beacon";
+        // Prefer the exact managed entry. Older registries only associate a source with the bytes.
+        const auto identity = env.policy->verified_tlo_identity(FileKind::Plugin, hash, file, true);
+        const auto recorded = identity.empty() ? env.policy->required_label(FileKind::Plugin, hash, {})
+                                               : std::string(identity);
+        if (!recorded.empty() && recorded != source) return BeaconLoad::Other;
+        // A manually installed copy has only its library name.
+        if (asks(file, hash) || env.policy->server_file(FileKind::Plugin, hash)) return BeaconLoad::Server;
+        if (!beacon_command) return BeaconLoad::Other;
+        return beacon_enabled() ? BeaconLoad::Builtin : BeaconLoad::Player;
+    }
     fs::path profile_dir() const {
         if (!server_dir.empty()) return server_dir.parent_path();
         return env.policy && env.policy->current() ? env.policy->current()->dir : fs::path();
@@ -421,6 +451,7 @@ struct Loaded {
     std::string name;
     fs::path file, copy;
     Sha256Digest hash{};
+    NativePlugins::Impl::BeaconLoad beacon = NativePlugins::Impl::BeaconLoad::Other;
     std::uint32_t caps = 0;
     TloCaller tlo_caller;
     void* lib = nullptr; // platform::load_library's
@@ -4336,6 +4367,35 @@ void NativePlugins::world_unavailable() {
 
 bool NativePlugins::loaded(std::string_view name) const { return impl_->find(name) != nullptr; }
 
+void NativePlugins::set_beacon_command(std::function<void(std::string_view)> command) {
+    Impl& m = *impl_;
+    m.bind_beacon(false);
+    m.beacon_command = std::move(command);
+    m.bind_beacon(!legacy_beacon_active());
+}
+
+void NativePlugins::sync_beacon() {
+    Impl& m = *impl_;
+    // The character's options can arrive after autoload and change without a new policy.
+    // Retry only the copy skipped for built-in pings, through the normal checks, once.
+    if (m.beacon_deferred && !m.beacon_enabled()) {
+        m.beacon_deferred = false;
+        load_file("beacon", nullptr, Asker::Rules);
+    } else if (m.beacon_command && !m.beacon_bound && m.beacon_enabled()) {
+        const auto* l = m.find("beacon");
+        if (l && l->beacon == Impl::BeaconLoad::Player) {
+            m.beacon_deferred = m.beacon_autoload;
+            unload_file("beacon");
+        }
+    }
+}
+
+bool NativePlugins::legacy_beacon_active() const {
+    const auto* l = impl_->find("beacon");
+    return l && (l->beacon == Impl::BeaconLoad::Server || l->beacon == Impl::BeaconLoad::Player) &&
+           l->active && !l->unload_pending;
+}
+
 bool NativePlugins::has_plugin(std::string_view name) const {
     if (impl_->find(name)) return true;
     const auto files = plugin_files(impl_->dirs());
@@ -4398,6 +4458,7 @@ void discard(NativePlugins::Impl& m, std::unique_ptr<Loaded> l, bool shutdown) {
     if (m.env.unloaded) m.env.unloaded(l->name);
     if (l->tlo_caller) l->tlo_caller->revoke();
     m.env.hooks->remove(l->owner);
+    if (iequal(l->name, "beacon")) m.bind_beacon(true);
     if (m.env.web) m.env.web->close_owner(web_owner(*l));
     if (m.env.ui) m.env.ui->remove(l->name);
     if (l->extension) {
@@ -4439,6 +4500,14 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     if (!m.env.policy) return refuse("plugins are off");
     std::uint32_t caps = m.env.policy->caps(FileKind::Plugin, hash, name);
     if (caps == 0) return refuse(std::format("{} may not load: {}", name, m.env.policy->refusal(FileKind::Plugin)));
+    const auto beacon = m.beacon_load(name, *file, hash);
+    if (beacon == Impl::BeaconLoad::Builtin) {
+        if (asker == Asker::Rules) m.beacon_deferred = true;
+        const std::string reason = "Beacon pings are built into Hailstone. Use /beacon to open the wheel.";
+        if (why) *why = reason;
+        if (asker == Asker::Player) m.say("[Plugin] " + reason);
+        return false;
+    }
     // Check the canonical name on every path, including manual loads and policy retries.
     if (!m.kept(hash) && !m.env.policy->required_file(FileKind::Plugin, hash)) {
         for (const auto& owner : m.loaded) {
@@ -4474,15 +4543,12 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
 
     // Load a copy of the bytes that were hashed. Never rewritten in place: another Hailstone (a box set's other
     // windows) may have this very file loaded, and changing its bytes under it crashes it. One with the right bytes
-    // is used as it is; else a new file replaces it in one rename (the loaded one keeps its old inode).
+    // is used as it is; else a new file replaces it in one rename (the loaded one keeps its old inode), written by one
+    // client at a time (plugin/plugin_cache.h).
     std::error_code ec;
     fs::create_directories(m.env.cache_dir, ec);
     fs::path copy = m.env.cache_dir / (to_hex(hash).substr(0, 16) + "_" + file->filename().string());
-    auto cached = read_file(copy);
-    if (!cached || sha256(*cached) != hash) {
-        if (!write_file_atomic(copy, std::string_view(bytes->data(), bytes->size())))
-            return refuse("cannot write " + copy.string());
-    }
+    if (!ensure_plugin_copy(copy, *bytes, hash)) return refuse("cannot write " + copy.string());
     auto l = std::make_unique<Loaded>();
     Loaded& p = *l;
     p.host = &m;
@@ -4490,6 +4556,7 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
     p.file = *file;
     p.copy = copy;
     p.hash = hash;
+    p.beacon = beacon;
     p.caps = caps;
     p.tlo_caller = m.env.policy->verified_tlo_caller(FileKind::Plugin, hash, p.file);
     if (!may_inherit_tlo_proof(p.tlo_caller)) p.tlo_caller.reset();
@@ -4849,6 +4916,12 @@ bool NativePlugins::load_file(std::string_view name_in, std::string* why, Asker 
                          .populate(p.table, main_only<h_legacy_placement_capabilities>);
     }
 #endif
+    // Beacon checks command_exists before registering its aliases in InitializePlugin.
+    // discard restores the client's commands on a failed start as well as a normal unload.
+    if (beacon == Impl::BeaconLoad::Player || beacon == Impl::BeaconLoad::Server) {
+        m.beacon_deferred = false;
+        m.bind_beacon(false);
+    }
     if (!guarded(p, "hailstone_plugin_set_host", [&] {
             set_host(host_table);
             return true;
@@ -4957,7 +5030,11 @@ void NativePlugins::set_addon_switches(AddonOffTest off) {
 
 void NativePlugins::policy_changed(const std::vector<std::string>& autoload, bool zone_policy) {
     Impl& m = *impl_;
+    m.beacon_deferred = false;
+    m.beacon_autoload = std::any_of(autoload.begin(), autoload.end(),
+                                    [](const auto& a) { return a == "*" || iequal(a, "beacon"); });
     std::vector<std::string> drop, revoked, switched;
+    std::string retired_beacon;
     for (auto& l : m.loaded) {
         if (m.switched_off(l->file, l->name)) {
             if (l->tlo_caller) l->tlo_caller->revoke();
@@ -4968,6 +5045,14 @@ void NativePlugins::policy_changed(const std::vector<std::string>& autoload, boo
         if (caps == 0) {
             if (l->tlo_caller) l->tlo_caller->revoke();
             drop.push_back(l->name);
+            continue;
+        }
+        // A previously required copy can become optional on the next server.
+        const auto beacon = m.beacon_load(l->name, l->file, l->hash);
+        l->beacon = beacon;
+        if (beacon == Impl::BeaconLoad::Builtin) {
+            if (l->tlo_caller) l->tlo_caller->revoke();
+            retired_beacon = l->name;
             continue;
         }
         // The player took back the permission for the server's plugin.
@@ -5019,6 +5104,7 @@ void NativePlugins::policy_changed(const std::vector<std::string>& autoload, boo
             l->ws.clear();
         }
     }
+    if (!retired_beacon.empty()) unload_file(retired_beacon, zone_policy);
     for (const auto& n : drop) {
         m.say("[Plugin] " + n + ": it may not run here", zone_policy, notice_subject(n), true);
         unload_file(n, zone_policy);

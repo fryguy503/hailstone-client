@@ -43,6 +43,19 @@ def folder(tmp, name, files):
 
 
 class HostedTests(unittest.TestCase):
+    def test_ingame_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            any_dir = folder(tmp, "any", {"E3.dll": managed_assembly()})
+            base = ["--name", "e3", "--kind", "hosted", "--host", "hsmono", "--slot", "apps", "--dir", str(any_dir)]
+            result, output = run(tmp, *base, "--ingame", " /mono e3 ")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("\ningame /mono e3\n", (output / "hailstone-addon.txt").read_text())
+            for bad in (["mono e3"], ["/"], ["/say a\tb"], ["/say \u00e9"], ["/say " + "x" * 200],
+                        ["/mono e3", "/MONO e3"], ["/a", "/b", "/c", "/d", "/e"]):
+                result, _ = run(tmp, *base, *(w for line in bad for w in ("--ingame", line)))
+                self.assertNotEqual(result.returncode, 0, bad)
+                self.assertIn("--ingame", result.stderr)
+
     def test_a_hosted_addon_names_its_host_and_slot(self):
         with tempfile.TemporaryDirectory() as tmp:
             any_dir = folder(tmp, "any", {"E3.dll": managed_assembly(), "E3.dll.config": b"<configuration/>"})

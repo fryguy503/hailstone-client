@@ -250,7 +250,8 @@ void usage() {
         "  --bloom N          bloom strength 0..1 (--lighting modern; default 0.5)\n"
         "  --render-scale P   draw the 3D view at P percent of its size (33..100) and upscale it (--upscaler)\n"
         "  --sharpness N      FSR 1's sharpening below a render scale of 100, 0..1 (default 0.5)\n"
-        "  --upscaler NAME    fsr1 (spatial, below a render scale of 100), taa (temporal, MSAA off), fsr3 (AMD FSR 3.1)\n"
+        "  --upscaler NAME    fsr1 (spatial, below a render scale of 100), fast (Vulkan: fsr1 with a bilinear upscale),\n"
+        "                     taa (temporal, MSAA off), fsr3 (AMD FSR 3.1)\n"
         "                     or an upscaler provider's name (an add-on in upscalers/<name>/, or with\n"
         "                     --renderer metal: metalfx)\n"
         "  --frame-gen        generate a frame between each two (needs a temporal --upscaler; vsync on)\n"
@@ -269,7 +270,7 @@ void usage() {
         "  --round-trunks     viewer: curve classic bark surfaces with smoothed ground (experimental)\n"
         "  --wall-bevels      viewer: bevel exposed classic wall corners with smoothed ground (experimental)\n"
         "  --no-smooth-ground viewer: draw the zone's ground as the file's flat triangles (display.smooth_ground off)\n"
-        "  --flora-distance U viewer: draw the flora U units round the camera (400 .. 1200; default 400)\n"
+        "  --flora-distance U viewer: draw the flora U units round the camera (400 .. 2400; default 400)\n"
         "  --grass-density P  viewer: the lawn's thickness in percent (25 .. 300; default 100)\n"
         "  --flora-push X Y Z viewer: the flora bends away from a foot standing there, as from a spawn (testing)\n"
         "  --moon P           the moon's phase, 0 new .. 0.5 full .. 1 (--lighting modern; client: instead of the calendar)\n"
@@ -288,6 +289,7 @@ void usage() {
         "                     screenshots compared exactly)\n"
         "  --no-horizon       viewer: no land round the zone (--lighting modern; display.horizon_hills)\n"
         "  --no-land-trees    viewer: the land round the zone without its trees\n"
+        "  --fov DEG          viewer: field of view across, in degrees (45 .. 120; default 63.3, the client's 90 units)\n"
         "  --stand            viewer: the camera at eye height on the highest floor under --pos's x y\n"
         "                     (no higher than its z)\n"
         "  --no-clouds        viewer: the painted clouds, not the volumetric ones (--lighting modern;\n"
@@ -434,6 +436,14 @@ Options parse_args(int argc, char** argv) {
             o.yaw_deg = std::strtof(argv[i + 1], nullptr);
             o.pitch_deg = std::strtof(argv[i + 2], nullptr);
             i += 2;
+        } else if (arg("--fov")) {
+            need(1);
+            const char* const text = argv[++i];
+            char* end = nullptr;
+            const float degrees = std::strtof(text, &end);
+            if (end == text || *end != '\0' || !std::isfinite(degrees))
+                throw std::runtime_error(std::string("--fov needs a number of degrees: ") + text);
+            o.fov_deg = degrees;
         } else if (arg("--screenshot")) {
             need(1);
             o.screenshot = hailstone::platform::screenshot_path(argv[++i]).string();
@@ -626,6 +636,7 @@ Options parse_args(int argc, char** argv) {
             need(1);
             o.upscaler_name = argv[++i];
             o.scene.upscaler = hailstone::render::upscaler_from_setting(o.upscaler_name);
+            o.scene.fast_upscale = o.upscaler_name == hailstone::render::kUpscalerFast; // (Vulkan reads it)
         } else if (arg("--sharpness")) {
             need(1);
             o.scene.sharpness = std::clamp(std::strtof(argv[++i], nullptr), 0.0f, 1.0f);

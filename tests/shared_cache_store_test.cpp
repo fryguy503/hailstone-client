@@ -10,7 +10,9 @@
 #include <thread>
 #include <vector>
 
+#include "core/sha256.h"
 #include "core/shared_file_cache.h"
+#include "platform/shared_file.h"
 #include "scratch_dir.h"
 
 using namespace hailstone;
@@ -248,4 +250,65 @@ TEST_CASE("shared cache store: several threads load bytes stored once while trim
         });
     for (auto& thread : threads) thread.join();
     CHECK(wrong == 0);
+}
+
+TEST_CASE("shared cache store: item_locks serialize concurrent writers and recover on lock release") {
+    test::ScratchDir dir("shared_store_item_locks");
+    const auto cache_path = std::filesystem::canonical(dir.path()) / "cache";
+    const auto data = payload("shared box collision bytes");
+
+    std::atomic<int> mapped_count{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&] {
+            SharedFileCache::Options opts;
+            opts.directory = cache_path;
+            opts.budget_bytes = 4096;
+            opts.wait_timeout = std::chrono::seconds(5);
+            opts.item_locks = true;
+            SharedFileCache cache(opts);
+            auto stored = cache.store(data);
+            if (stored.mapped() && contents(stored) == "shared box collision bytes") ++mapped_count;
+        });
+    }
+    for (auto& th : threads) th.join();
+    CHECK(mapped_count == 4);
+    CHECK(std::filesystem::is_regular_file(only_blob(cache_path)));
+}
+
+TEST_CASE("shared cache store: item_locks wait for a held item lock and fall back on timeout") {
+    test::ScratchDir dir("shared_store_item_lock_wait");
+    const auto cache_path = std::filesystem::canonical(dir.path()) / "cache";
+    REQUIRE(platform::prepare_private_cache_directory(cache_path));
+    const auto data = payload("locked collision payload");
+    const std::string key = to_hex(sha256(data));
+    const auto lock_path = cache_path / (key + ".lock");
+
+    // Hold the item lock briefly on this thread while a cache instance waits with a short timeout.
+    auto held = platform::ScopedFileLock::try_acquire(lock_path, platform::FileLockMode::Exclusive);
+    REQUIRE(held.has_value());
+    {
+        SharedFileCache::Options opts;
+        opts.directory = cache_path;
+        opts.budget_bytes = 4096;
+        opts.wait_timeout = std::chrono::milliseconds(50);
+        opts.item_locks = true;
+        SharedFileCache cache(opts);
+        auto fallback = cache.store(data);
+        CHECK_FALSE(fallback.mapped());
+        CHECK(contents(fallback) == "locked collision payload");
+    }
+    // Releasing the OS lock (as when a crashed holder exits) lets the next store publish and map.
+    held.reset();
+    {
+        SharedFileCache::Options opts;
+        opts.directory = cache_path;
+        opts.budget_bytes = 4096;
+        opts.wait_timeout = std::chrono::seconds(2);
+        opts.item_locks = true;
+        SharedFileCache cache(opts);
+        auto stored = cache.store(data);
+        CHECK(stored.mapped());
+        CHECK(contents(stored) == "locked collision payload");
+    }
 }

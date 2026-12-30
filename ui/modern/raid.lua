@@ -16,6 +16,8 @@
 -- full group (six) is refused here rather than sent (EQEmu ignores it). Leadership and invitation controls follow
 -- the window's permissions and ability ranks. The Notes page has the members' notes and the message of the day.
 local API = hs.UI
+local clicks = dofile("lib/click_casting.lua")
+local preview = {}
 local hud = dofile("lib/hud.lua")
 local W = dofile("lib/widgets.lua")
 local S = dofile("lib/social.lua")
@@ -199,7 +201,7 @@ local function memberLine(m, x, y, w, s, raid, needle, drags)
   local bh = lh - 2 * s -- (the backing leaves a gap between lines)
   local selected = raid.selected and raid.selected.name == m.name
   local hit = T.Hit(m.id, x, y, x + w, y + bh)
-  local hovered = ui.IsItemHovered()
+  local hovered = clicks.MemberHovered()
   local dragged = drag and drag.name == m.name
   local waiting = pendingFor(m.name)
   local dim = (needle ~= "" and not matches(m, needle)) or dragged or waiting
@@ -231,18 +233,27 @@ local function memberLine(m, x, y, w, s, raid, needle, drags)
   local nameW = tx - (x + 12 * s) - 4 * s
   T.Text(x + 12 * s, ty, T.Fit(m.name, nameW, T.font.small), C.text, T.font.small, nil, a)
 
-  -- a click selects the row in the game's list; right-click is the list's own; a drag carries the member
-  if hit and not drag then API.windows.ListClick(WINDOW, m.list, m.row, "left") end
-  -- a double click on a member a box plays attaches to it (the first click selected them)
-  if hovered and not drag and ui.IsMouseDoubleClicked(ui.Mouse.Left) then BL.AttachTo(m.name) end
-  if not drag and ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
-    API.windows.ListClick(WINDOW, m.list, m.row, "right")
-    T.TakeRightClick()
+  local used, info
+  if not drag and (hovered or ui.IsItemActive()) and not hud.Unlocked() then
+    used, info = API.spells.ClickCastMember(true, hovered and m.name or "", preview)
   end
-  if drags and ui.IsItemActive() and ui.IsMouseDragging(ui.Mouse.Left) and not drag then
-    drag = { name = m.name, class = m.class, group = m.group, classColor = m.classColor }
+  if used then
+    if ui.IsMouseClicked(ui.Mouse.Right) then T.TakeRightClick() end
+  elseif not drag then
+    -- Only an unbound press can select a row, attach to a box or start a raid move.
+    if hit then API.windows.ListClick(WINDOW, m.list, m.row, "left") end
+    if hovered and ui.IsMouseDoubleClicked(ui.Mouse.Left) then BL.AttachTo(m.name) end
+    if ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt then
+      API.windows.ListClick(WINDOW, m.list, m.row, "right")
+      T.TakeRightClick()
+    end
+    if drags and ui.IsItemActive() and ui.IsMouseDragging(ui.Mouse.Left) then
+      drag = { name = m.name, class = m.class, group = m.group, classColor = m.classColor }
+    end
   end
-  if hovered and not drag then
+  if info and not drag then
+    clicks.Preview(info)
+  elseif hovered and not drag then
     local where = m.group and ("Group " .. m.group) or "Not in a group"
     local lines = { m.name, "Level " .. m.level .. " " .. m.class, where }
     if m.rank ~= "" then lines[#lines + 1] = m.rank end

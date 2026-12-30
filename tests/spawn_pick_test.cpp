@@ -7,8 +7,10 @@
 
 #include "app/nameplate_input.h"
 #include "app/spawn_pick.h"
+#include "game/cameras.h"
 #include "game/clicks.h"
 #include "game/swept_sphere.h"
+#include "game/world_state.h"
 #include "render/actor_renderer.h"
 #include "render/camera.h"
 #include "render/culling.h"
@@ -244,6 +246,41 @@ TEST_CASE("spawn pick: exclude_view still leaves out the player's own IVM") {
     std::vector<game::PickActor> alone(actors.begin() + 1, actors.end());
     CHECK(clicked(alone) == 0);
     CHECK(clicked(alone, 0) == -1);
+}
+
+TEST_CASE("spawn pick: first person and clickthrough bit 0 exclude the local rider and mount together") {
+    game::WorldState world;
+    world.player_id = 10;
+    world.spawns[10].mount_id = 20;
+    world.spawns[20].rider_id = 10;
+    game::PickCallInput input;
+    input.camera_type = game::kCameraWheelFollow;
+    input.click_through = 6; // pets and mercenaries only
+    auto call = app::world_pick_call(world, input);
+    CHECK_FALSE(call.exclude_view);
+    CHECK_FALSE(call.exclude_mount);
+
+    input.click_through = 1;
+    call = app::world_pick_call(world, input);
+    CHECK(call.exclude_view);
+    CHECK(call.exclude_mount);
+    input.camera_type = game::kCameraFirstPerson;
+    input.click_through = 0;
+    call = app::world_pick_call(world, input);
+    CHECK(call.exclude_view);
+    CHECK(call.exclude_mount);
+
+    // Looking through another actor still excludes it, but leaves the player's mount pickable.
+    world.view_id = 30;
+    world.spawns[30].id = 30;
+    call = app::world_pick_call(world, input);
+    CHECK(call.exclude_view);
+    CHECK_FALSE(call.exclude_mount);
+    world.view_id = 0;
+    world.spawns.erase(20);
+    call = app::world_pick_call(world, input);
+    CHECK(call.exclude_view);
+    CHECK_FALSE(call.exclude_mount);
 }
 
 TEST_CASE("spawn pick: a bare or clipped IVM never hides a nameplate behind it") {

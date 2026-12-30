@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "app/camera_fade_options.h"
+#include "app/group_indicator_options.h"
 #include "app/ui_refresh_option.h"
 #include "core/atomic_file.h"
 #include "core/config.h"
@@ -104,6 +106,56 @@ TEST_CASE("Settings files: the UI refresh rate defaults to 30 and is shared acro
     }
     reloaded.set("ui.refresh_fps", "invalid");
     CHECK(refresh_rate(reloaded) == 30);
+}
+
+TEST_CASE("Settings files: camera fading defaults, bounds and per-character options") {
+    test::ScratchDir tmp("camera_fading");
+    const auto shared = tmp.path() / "hailstone.ini";
+    const auto first = tmp.path() / "first" / "hailstone.ini";
+    Config config;
+    config.set_int("display.max_camera_distance", 60);
+    REQUIRE(config.save(shared));
+    REQUIRE(config.attach_character(first));
+    auto fade = app::load_camera_fade_settings(config);
+    CHECK(fade.enabled);
+    CHECK_FALSE(fade.equipment);
+    CHECK(fade.self);
+    CHECK_FALSE(fade.allies);
+    CHECK_FALSE(fade.pets);
+    CHECK(fade.minimum == 15);
+    CHECK_FALSE(app::camera_fade_option(fade, "camera_fade_unknown"));
+    CHECK_FALSE(app::set_camera_fade_option(fade, config, "camera_fade_unknown", 1));
+    for (const auto& item : app::kCameraFadeSwitches) {
+        CAPTURE(item.option);
+        const int value = fade.*item.field ? 0 : 1;
+        CHECK(app::set_camera_fade_option(fade, config, item.option, value));
+        CHECK(app::camera_fade_option(fade, item.option) == value);
+        CHECK(config.get_int(item.key, -1) == value);
+    }
+    CHECK(app::set_camera_fade_option(fade, config, "camera_fade_minimum", 0));
+    CHECK(app::camera_fade_option(fade, "camera_fade_minimum") == 5);
+    CHECK(app::set_camera_fade_option(fade, config, "camera_fade_minimum", 99));
+    CHECK(config.get_int("camera.fade_minimum", -1) == 80);
+    REQUIRE(config.save(shared));
+
+    Config reloaded;
+    REQUIRE(reloaded.load(shared));
+    REQUIRE(reloaded.attach_character(tmp.path() / "second" / "hailstone.ini"));
+    CHECK(app::load_camera_fade_settings(reloaded).enabled);
+    CHECK_FALSE(app::load_camera_fade_settings(reloaded).equipment);
+    CHECK(app::load_camera_fade_settings(reloaded).minimum == 15);
+    REQUIRE(reloaded.attach_character(first));
+    const auto saved = app::load_camera_fade_settings(reloaded);
+    CHECK_FALSE(saved.enabled);
+    CHECK(saved.equipment);
+    CHECK_FALSE(saved.self);
+    CHECK(saved.allies);
+    CHECK(saved.pets);
+    CHECK(saved.minimum == 80);
+    reloaded.set_int("camera.fade_minimum", -4);
+    CHECK(app::load_camera_fade_settings(reloaded).minimum == 5);
+    reloaded.set("camera.fade_minimum", "invalid");
+    CHECK(app::load_camera_fade_settings(reloaded).minimum == 15);
 }
 
 TEST_CASE("Settings files: written whole, through a temporary file") {
@@ -579,7 +631,7 @@ TEST_CASE("Settings files: the keys a character's settings leave in hailstone.in
                             "ui.scale", "audio.pregame_music", "plugins.autoload", "scripts.autoload", "news.last_read"})
         CHECK_MESSAGE(Config::is_shared_key(key), key);
     for (const char* key : {"display.render_scale", "display.shadows", "display.max_fps", "display.clip_plane",
-                            "display.find_trail_style",
+                            "display.find_trail_style", "display.shoulder_offset",
                             "audio.master", "mouse.sensitivity", "KEYMAPPING_JUMP_1", "gamepad.deadzone",
                             "combat.auto_target_xtarget", "ui.font_face", "game.fast_camp"})
         CHECK_MESSAGE(!Config::is_shared_key(key), key);
@@ -644,6 +696,88 @@ TEST_CASE("Settings files: Find trail choice is restored independently for each 
     CHECK(config.get_int("display.find_trail_style", 0) == 1);
     config.detach_character();
     CHECK(config.get_int("display.find_trail_style", 0) == 0);
+}
+
+TEST_CASE("Settings files: offscreen group indicators start disabled and follow each character") {
+    using app::GroupIndicatorOptions;
+    test::ScratchDir tmp("group_indicator_settings");
+    const auto shared = tmp.path() / "hailstone.ini";
+    const auto one = tmp.path() / "One" / "hailstone.ini";
+    const auto two = tmp.path() / "Two" / "hailstone.ini";
+    Config config;
+    REQUIRE(config.save_now(shared));
+    REQUIRE(config.attach_character(one));
+    auto options = GroupIndicatorOptions::load(config);
+    CHECK_FALSE(options.enabled);
+    CHECK(options.numbers);
+    CHECK_FALSE(options.compact);
+    CHECK(options.height == 4);
+    CHECK(options.inset == 10);
+    CHECK_FALSE(options.option("unrelated"));
+    CHECK_FALSE(options.set(config, "unrelated", 1));
+    REQUIRE(options.set(config, "group_indicators", 1));
+    REQUIRE(options.set(config, "group_indicator_numbers", 0));
+    REQUIRE(options.set(config, "group_indicator_compact", 1));
+    REQUIRE(options.set(config, "group_indicator_height", 31));
+    REQUIRE(options.set(config, "group_indicator_inset", -1));
+    const std::pair<std::string_view, int> custom[] = {
+        {"group_indicator_all", 1}, {"group_indicator_name", 0}, {"group_indicator_elevation", 0},
+        {"group_indicator_rear", 0}, {"group_indicator_distance", 1}, {"group_indicator_health", 1},
+        {"group_indicator_background", 0}, {"group_indicator_placement", GroupIndicatorOptions::Top},
+        {"group_indicator_shape", GroupIndicatorOptions::Chevron}, {"group_indicator_size", 125},
+        {"group_indicator_opacity", 90}, {"group_indicator_fade", 50}, {"group_indicator_fade_span", 300},
+        {"group_indicator_fade_min", 0}, {"group_indicator_color_text", 0}, {"group_indicator_color_panel", 0xaabbee},
+        {"group_indicator_color_above", 0x123456}, {"group_indicator_color_level", 0xabcdef},
+        {"group_indicator_color_below", 0xffffff},
+    };
+    for (const auto& [key, value] : custom) {
+        CHECK(options.option(key) != value);
+        REQUIRE(options.set(config, key, value));
+        CHECK(options.option(key) == value);
+    }
+    CHECK(options.enabled);
+    CHECK(options.height == 30);
+    CHECK(options.inset == 4);
+    REQUIRE(config.save_now(shared));
+    REQUIRE(config.attach_character(two));
+    options = GroupIndicatorOptions::load(config);
+    for (const auto& setting : custom)
+        CHECK(options.option(setting.first) == GroupIndicatorOptions{}.option(setting.first));
+    CHECK_FALSE(options.enabled);
+    CHECK(options.numbers);
+    CHECK_FALSE(options.compact);
+    CHECK(options.height == 4);
+    CHECK(options.inset == 10);
+
+    Config restarted;
+    REQUIRE(restarted.load(shared));
+    REQUIRE(restarted.attach_character(one));
+    options = GroupIndicatorOptions::load(restarted);
+    CHECK(options.option("group_indicators") == 1);
+    CHECK(options.option("group_indicator_numbers") == 0);
+    CHECK(options.option("group_indicator_compact") == 1);
+    CHECK(options.option("group_indicator_height") == 30);
+    CHECK(options.option("group_indicator_inset") == 4);
+    for (const auto& [key, value] : custom) CHECK(options.option(key) == value);
+    REQUIRE(options.set(restarted, "group_indicator_color_below", -1));
+    CHECK(options.color_below == GroupIndicatorOptions{}.color_below);
+    CHECK(options.color_text == 0);
+    // Hand-edited values go through the same limits as live edits.
+    restarted.set_int("display.group_indicator_height", -5);
+    restarted.set_int("display.group_indicator_inset", 100);
+    restarted.set_int("display.group_indicator_fade_span", 0);
+    restarted.set_int("display.group_indicator_placement", 7);
+    restarted.set_int("display.group_indicator_opacity", -30);
+    restarted.set_int("display.group_indicator_color_panel", 0x1000000);
+    options = GroupIndicatorOptions::load(restarted);
+    CHECK(options.height == 0);
+    CHECK(options.inset == 80);
+    CHECK(options.fade_span == 10);
+    CHECK(options.placement == GroupIndicatorOptions::Bottom);
+    CHECK(options.opacity == 20);
+    CHECK(options.color_panel == GroupIndicatorOptions{}.color_panel);
+    restarted.detach_character();
+    CHECK_FALSE(GroupIndicatorOptions::load(restarted).enabled);
 }
 
 TEST_CASE("Settings files: each line of the log file starts with its time") {

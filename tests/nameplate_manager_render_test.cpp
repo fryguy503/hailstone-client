@@ -1,13 +1,17 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 #include "app/nameplate_canvas_context.h"
+#include "app/nameplate_layer.h"
 #include "app/nameplate_manager_observation.h"
 #include "app/nameplate_manager_render.h"
 #include "app/nameplate_manager_settings.h"
+#include "game/nameplate_overlap.h"
 #include "game/server_ext.h"
 #include "mq_test_world.h"
 
@@ -164,6 +168,173 @@ TEST_CASE("managed nameplates fill unclaimed plates after an add-on registered l
     CHECK(text_in(submissions[1].model, "Scout"));
 }
 
+TEST_CASE("standard nameplates fade without a custom layout and wake on visible changes") {
+    Nameplates fixture;
+    auto& settings = fixture.settings;
+    REQUIRE_FALSE(settings.boolean("enabled"));
+    REQUIRE(settings.set("idle_fade", true));
+    REQUIRE(settings.set_text("fade_opacity", "0"));
+    REQUIRE(settings.set_text("fade_duration", "0"));
+    REQUIRE(settings.set_text("fade_delay", "150"));
+    REQUIRE(settings.set("fade_target", true));
+    app::nameplates::FadeInput input;
+    input.settings = &settings;
+    app::NameplateText plate;
+    plate.name = "Sentry";
+    plate.lines = {"(Guard)"};
+    game::PlateBox box{100, 120, 170, 152};
+    const auto draw = [&](double now, std::uint64_t incarnation = 1) {
+        fixture.renderer.begin_fades(now, input, false);
+        plate.alpha = 0.5f; // overlap has already been applied
+        fixture.renderer.apply_fade(plate, box, 7, incarnation);
+        return plate.alpha;
+    };
+    CHECK(draw(0) == 0.5f);
+    CHECK_FALSE(fixture.renderer.faded_out(7, 1));
+    CHECK(draw(150) == 0);
+    CHECK(fixture.renderer.faded_out(7, 1)); // so it dims no name behind it
+    CHECK_FALSE(fixture.renderer.faded_out(7, 2)); // another spawn with its id
+    CHECK_FALSE(fixture.renderer.faded_out(8, 1));
+    box.x0 += 10;
+    plate.scale = 0.6f;
+    fixture.renderer.begin_fades(200, input, false); // off screen
+    CHECK(draw(400) == 0);
+    input.mouse_x = 140;
+    input.mouse_y = 150; // inside the guild/owner line, even at zero opacity
+    CHECK(draw(410) == 0.5f);
+    input.mouse_x = 200;
+    CHECK(draw(600) == 0.5f);
+    CHECK(draw(750) == 0);
+    plate.name = "1 - Sentry";
+    CHECK(draw(760) == 0.5f);
+    CHECK(draw(910) == 0);
+    plate.lines.clear();
+    CHECK(draw(920) == 0.5f);
+    CHECK(draw(1070) == 0);
+    plate.target = true;
+    CHECK(draw(1080) == 0.5f);
+    CHECK(draw(1230) == 0);
+    input.target = true;
+    CHECK(draw(1250) == 0.5f);
+    CHECK(draw(1800) == 0.5f);
+    input.target = false;
+    CHECK(draw(1810) == 0.5f);
+    CHECK(draw(1960) == 0);
+    plate.canvas.emplace(); // an add-on's replacement owns its opacity
+    CHECK(draw(1970) == 0.5f);
+    plate.canvas.reset();
+    CHECK(draw(1980) == 0);
+    CHECK(draw(1990, 2) == 0.5f);
+    REQUIRE(settings.set_text("fade_opacity", "20"));
+    CHECK(draw(2200, 2) == doctest::Approx(0.1));
+    input.settings = nullptr;
+    CHECK(draw(2300, 2) == 0.5f);
+}
+
+TEST_CASE("managed nameplates fade per spawn, ignoring movement and the cast clock") {
+    Nameplates fixture;
+    fixture.add(1, "Sentry");
+    fixture.add(2, "Guard");
+    fixture.frame.candidates[0].token = "sentry";
+    fixture.frame.candidates[1].token = "guard";
+    auto& settings = fixture.settings;
+    REQUIRE_FALSE(settings.boolean("idle_fade"));
+    REQUIRE(settings.set("enabled", true));
+    REQUIRE(settings.set("idle_fade", true));
+    REQUIRE(settings.set("fade_combat", true));
+    REQUIRE(settings.set_text("fade_opacity", "0"));
+    REQUIRE(settings.set_text("fade_duration", "100"));
+    REQUIRE(settings.set_text("fade_delay", "300"));
+    auto saved = app::nameplates::Settings::import(settings.export_text());
+    REQUIRE(saved);
+    REQUIRE(saved->boolean("fade_hover"));
+    REQUIRE(saved->number("fade_delay") == 300);
+    auto& actor = fixture.frame.candidates.front();
+    actor.context.casting = game::CanvasCast{142, "Guard", 10, 5000};
+    app::nameplates::FadeInput input;
+    input.settings = &*saved;
+    bool combat = false;
+    auto draw = [&](double at) {
+        fixture.frame.now_ms = at;
+        auto models = fixture.renderer.draw_frame(fixture.registry, fixture.frame, *saved, combat, 1);
+        REQUIRE(models);
+        REQUIRE(models->size() == 2);
+        fixture.renderer.begin_fades(at, input, combat);
+        std::array<app::NameplateText, 2> plates;
+        for (std::size_t i = 0; i < plates.size(); ++i) {
+            auto& plate = plates[i];
+            const auto& candidate = fixture.frame.candidates[i];
+            plate.canvas = std::move((*models)[i]);
+            if (plate.canvas->hide) continue;
+            const auto b = app::nameplate_canvas_bounds(*plate.canvas, {candidate.x, candidate.y});
+            fixture.renderer.apply_fade(plate, {b.x, b.y, b.z, b.w}, candidate.spawn.id, candidate.spawn.incarnation, &candidate);
+        }
+        return plates;
+    };
+    const auto alpha = [](const auto& plate) {
+        float result = 0;
+        for (const auto& command : plate.canvas->drawing_commands()) result = std::max(result, command.alpha);
+        return result * plate.alpha;
+    };
+    const auto full = alpha(draw(100).front());
+    REQUIRE(full > 0);
+    draw(400);
+    CHECK(alpha(draw(450).front()) == doctest::Approx(full / 2));
+    actor.context.casting->elapsed_ms = 410;
+    actor.x += 5;
+    const auto idle = draw(500);
+    CHECK(alpha(idle.front()) == 0);
+    actor.context.hp_percent = 50;
+    draw(600);
+    const auto awake = draw(700);
+    CHECK(alpha(awake.front()) > 0);
+    CHECK(alpha(awake.back()) == 0);
+    draw(1000);
+    const auto bounds = draw(1100).front().canvas->bounds;
+    input.mouse_x = actor.x + bounds.x + bounds.w / 2;
+    input.mouse_y = actor.y + bounds.y + bounds.h / 2;
+    draw(1200);
+    CHECK(alpha(draw(1300).front()) > 0);
+    combat = true;
+    input.mouse_x = input.mouse_y = -1;
+    draw(1400);
+    CHECK(alpha(draw(2000).back()) > 0);
+    combat = false;
+    draw(2100);
+    CHECK(alpha(draw(2399).front()) > 0);
+    draw(2400);
+    CHECK(alpha(draw(2500).front()) == 0);
+
+    // Look away first from the guard, then from both. Neither should wake on return.
+    auto& candidates = fixture.frame.candidates;
+    auto guard = candidates.back();
+    candidates.pop_back();
+    fixture.frame.now_ms = 2510;
+    REQUIRE(fixture.renderer.draw_frame(fixture.registry, fixture.frame, *saved, combat, 1));
+    fixture.renderer.begin_fades(fixture.frame.now_ms, input, combat);
+    candidates.push_back(guard);
+    CHECK(alpha(draw(2520).back()) == 0);
+    std::vector<game::NameplateCanvasCandidate> away;
+    candidates.swap(away);
+    fixture.frame.now_ms = 2530;
+    CHECK_FALSE(fixture.renderer.draw_frame(fixture.registry, fixture.frame, *saved, combat, 1));
+    fixture.renderer.begin_fades(fixture.frame.now_ms, input, combat);
+    candidates.swap(away);
+    CHECK(alpha(draw(2590).front()) == 0);
+    ++actor.spawn.incarnation;
+    CHECK(alpha(draw(2600).front()) > 0);
+    CHECK(alpha(draw(2600).back()) == 0);
+    CHECK(alpha(draw(63000).back()) > 0); // A long absence expires the retained state.
+    draw(63300);
+    CHECK(alpha(draw(63400).back()) == 0);
+
+    input.auto_attack = true;
+    draw(63500);
+    CHECK(alpha(draw(63600).back()) > 0);
+    REQUIRE(saved->set("combat_only", true));
+    CHECK(draw(63700).back().canvas->hide); // Auto attack applies to fading alone.
+}
+
 TEST_CASE("managed nameplate renderer leaves stock names alone until enabled") {
     Nameplates fixture;
     fixture.add(1, "Living sentry", true);
@@ -223,6 +394,38 @@ TEST_CASE("applied through-walls settings reach targeted and untargeted managed 
     REQUIRE(store.apply("NAMEPLATES1\nenabled=true\nthrough_walls=false\n"));
     check(false, false, false);
     check(true, true, false);
+}
+
+TEST_CASE("managed nameplates ignore maximum distance only for the current target") {
+    Nameplates fixture;
+    fixture.add(1, "Scout");
+    fixture.add(2, "Sentry", true);
+    auto& scout = fixture.frame.candidates[0].context;
+    auto& sentry = fixture.frame.candidates[1].context;
+    scout.distance = 60;
+    sentry.distance = 600;
+    REQUIRE(fixture.settings.set("enabled", true));
+    REQUIRE(fixture.settings.set_text("max_distance", "20"));
+    REQUIRE(fixture.settings.set("show_distance", true));
+
+    const auto first = fixture.registry.frame(fixture.frame);
+    REQUIRE(first.size() == 2);
+    CHECK(text_in(first[0].model, "Sentry"));
+    CHECK(text_in(first[0].model, "600u"));
+    CHECK(first[1].model.hide);
+
+    sentry.target = false;
+    scout.target = true;
+    const auto switched = fixture.registry.frame(fixture.frame);
+    REQUIRE(switched.size() == 2);
+    CHECK(text_in(switched[0].model, "Scout"));
+    CHECK(switched[1].model.hide);
+
+    scout.target = false;
+    const auto cleared = fixture.registry.frame(fixture.frame);
+    REQUIRE(cleared.size() == 2);
+    CHECK(cleared[0].model.hide);
+    CHECK(cleared[1].model.hide);
 }
 
 TEST_CASE("managed nameplate renderer respects target exception and independent plate-type visibility") {

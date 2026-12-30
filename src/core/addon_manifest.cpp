@@ -279,6 +279,13 @@ bool addon_title_ok(std::string_view s) {
            well_formed_utf8(s);
 }
 
+bool addon_cfg_line_ok(std::string_view line) {
+    if (line.size() < 2 || line.size() > kMaxAddonCfgLine || line[0] != '/') return false;
+    const char first = ascii_lower(line[1]);
+    if (first < 'a' || first > 'z') return false;
+    return std::all_of(line.begin(), line.end(), [](char c) { return c >= ' ' && c <= '~'; });
+}
+
 std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::string* error) {
     if (text.size() > kMaxManifest) return fail(error, "the add-on's manifest is too large");
     // The signature, as the update manifest's: everything before its line, which ends the file.
@@ -427,6 +434,14 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
         } else if (f[0] == "notes") {
             if (f.size() != 2 || !web_address(f[1])) return fail(error, where + " has a bad notes address");
             m.notes = std::string(f[1]);
+        } else if (f[0] == "ingame") {
+            const std::string_view r = rest_of(line, f[0]);
+            if (!addon_cfg_line_ok(r)) return fail(error, where + " has a bad ingame line (ingame /command ...)");
+            for (const auto& had : m.ingame)
+                if (iequals(had, r)) return fail(error, where + " repeats an ingame line");
+            if (m.ingame.size() >= kMaxAddonCfgLines)
+                return fail(error, "the add-on's manifest asks for too many InGame.cfg lines");
+            m.ingame.emplace_back(r);
         } else if (f[0] == "package") {
             if (f.size() != 5) return fail(error, where + " is not a package");
             AddonPackage p;
@@ -513,6 +528,9 @@ std::optional<AddonManifest> parse_addon_manifest(std::string_view text, std::st
     for (const auto& d : m.dependencies)
         if (have_name && iequals(d.name, m.name)) return fail(error, "the add-on's manifest names itself in " +
                                                                          std::string(d.required ? "requires" : "wants"));
+    if (!m.ingame.empty() && m.kind != AddonKind::Script && m.kind != AddonKind::Plugin &&
+        m.kind != AddonKind::Hosted)
+        return fail(error, "only a script, a plugin or a hosted add-on asks for InGame.cfg lines (ingame)");
     if (key && !signature) return fail(error, "the add-on's manifest has a key but no signature");
     if (signature && !key) return fail(error, "the add-on's manifest is signed but does not give its key");
     if (key) {

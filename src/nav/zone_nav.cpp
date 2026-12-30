@@ -47,6 +47,7 @@ ZoneNav::ZoneNav(std::shared_ptr<const InputGeometry> geo, Config cfg, std::func
                 if (added == tiles->size()) {
                     from_cache_ = true;
                     jobs_.clear();
+                    geo_.reset(); // not needed once the cached tiles are loaded
                     done_ = total_;
                     log::info("nav: {} tiles read from {}", added, cfg_.cache_file.string());
                     return;
@@ -159,6 +160,7 @@ void ZoneNav::finish() {
     start_builders();
     for (std::thread& t : workers_) t.join();
     workers_.clear();
+    geo_.reset(); // all tiles are built; release input geometry
     std::vector<CachedTile> ready;
     {
         std::lock_guard lock(mutex_);

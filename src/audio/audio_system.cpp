@@ -13,6 +13,7 @@
 #include "core/ascii_case.h"
 #include "core/config.h"
 #include "core/game_dir.h"
+#include "core/native_world.h"
 #include "core/log.h"
 #include "core/profile.h"
 #include "platform/audio_device.h"
@@ -318,7 +319,14 @@ void AudioSystem::set_zone(const std::string& short_name) {
         auto exists = [&library](const std::string& f) { return library.exists(f); };
         // SetCurrentZone: "<zone>.emt" when it opens, else the old files.
         const auto emt = short_name + ".emt";
-        if (auto text = game.read(emt)) {
+        if (uses_native_world(game, short_name)) {
+            // An absent native soundscape means silence, even if an old zone shared this name.
+            const auto path = short_name + ".hsaudio";
+            if (auto data = game.read(path); data && data->size() <= 1024 * 1024)
+                result.sounds = emitters_from_native(text_of(data), [&game](const std::string& wave) {
+                    return game.exists(wave);
+                }, path);
+        } else if (auto text = game.read(emt)) {
             result.sounds = emitters_from_emt(assets::parse_emt(text_of(text)), exists, emt);
         } else {
             result.waves.zone = assets::parse_sound_bank(text_of(game.read(short_name + "_sndbnk.eff")));

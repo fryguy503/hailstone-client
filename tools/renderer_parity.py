@@ -98,10 +98,10 @@ NOTES = {"dx12": {
     "smaa": {"detail": "SMAA Ultra is available. The depth prepass and separate zone-light pass are omitted."},
     "plates": {"fallback": "The nameplate depth probe is unavailable. The scene omits the test plates."},
 }, "opengl": {
-    "taa": {"fallback": "There is no TAA. The scene has one sample, with an edge filter."},
-    "fsr1": {"fallback": "The scene is drawn at full size: there is no upscaling."},
-    "fsr3": {"fallback": "The scene is drawn at full size: there is no upscaling."},
-    "smaa": {"fallback": "An edge filter stands in for SMAA. The depth prepass and separate zone-light pass are omitted."},
+    "taa": {"fallback": "SMAA High stands in for TAA."},
+    "fsr1": {"detail": "FSR 1 scales the 67% scene to output size with EASU and RCAS."},
+    "fsr3": {"fallback": "SMAA and spatial upscaling stand in for FSR 3."},
+    "smaa": {"fallback": "SMAA Ultra and the depth pre-pass are supported. The separate zone light pass is omitted."},
     "plates": {"fallback": "The nameplate depth probe is unavailable. The scene omits the test plates."},
 }}
 
@@ -123,8 +123,8 @@ def renderer_note(renderer):
         return ("Metal on macOS. Each run checks the selected renderer, Metal presentation "
                 "and the scene settings reported by both clients.")
     if renderer == "opengl":
-        return ("OpenGL is experimental. It has no hardware MSAA, TAA or upscaling: one sample and an edge filter. "
-                "Sky, clouds and water are simpler.")
+        return ("OpenGL is experimental. It supports MSAA, SMAA and FSR 1. SMAA High stands in for "
+                "TAA or unavailable MSAA. There is no temporal upscaling.")
     if renderer != "dx12":
         return ""
     return ("Direct3D 12 is experimental. Hardware MSAA depends on GPU support. "

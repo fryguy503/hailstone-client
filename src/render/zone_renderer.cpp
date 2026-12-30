@@ -601,6 +601,7 @@ ZoneRenderer::~ZoneRenderer() {
         sampler_,
         {},
         std::move(textures_)};
+    plain_variants_.take(o.pipelines);
     if (streaming_) {
         o.mip_samplers.assign(streaming_->samplers.begin(), streaming_->samplers.end());
         for (auto& entry : streaming_->entries)
@@ -1111,11 +1112,34 @@ void ZoneRenderer::follow_far_steady() {
                           &ground_equal_pipeline_, &ground_light_pipeline_}) {
         if (*p) old.push_back(std::exchange(*p, VK_NULL_HANDLE));
     }
+    plain_variants_.take(old);
     vk_.retire([d = vk_.device(), old = std::move(old)] {
         for (VkPipeline p : old) vkDestroyPipeline(d, p, nullptr);
     });
     create_pipelines(shader_dir_);
 }
+
+namespace {
+
+// The zone shader's plain-surface build for one base pipeline: the same info and specialization values, only the
+// fragment module replaced, and only where the module was built. A missing module leaves the kind on its base.
+void make_zone_plain(VkDevice d, VkPipelineCache cache, const std::filesystem::path& shader_dir, bool steady,
+                     zone_plain::Kind kind, const VkGraphicsPipelineCreateInfo& info,
+                     VkPipelineShaderStageCreateInfo* stages, zone_plain::Table& table) {
+    const std::string name = zone_plain::module_name(kind, steady);
+    std::error_code missing;
+    if (!std::filesystem::exists(shader_dir / name, missing)) return;
+    const VkShaderModule base = stages[1].module;
+    PipelineShader fs(d, shader_dir / name);
+    stages[1].module = fs;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    check_created(make_pipeline(d, cache, info, &pipeline, "zone plain surface"), pipeline,
+                  "vkCreateGraphicsPipelines (zone plain surface)");
+    table.at[static_cast<unsigned>(kind)] = pipeline;
+    stages[1].module = base;
+}
+
+} // namespace
 
 void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
     VkDevice d = vk_.device();
@@ -1238,17 +1262,21 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
 
     // With both light specializations off, the existing light pass build of zone.frag shades the full colour.
     // Its tile build also has a motion variant. Neither can change coverage.
+    const bool want_plain = !vk_.scene_motion() && !vk_.caps().tile_memory;
     std::optional<PipelineShader> solid;
     if (!vk_.scene_motion() || vk_.caps().tile_memory) {
         const auto path = scene_shader(vk_, shader_dir, "zone_light.frag.spv");
         std::error_code error;
         if (std::filesystem::exists(path, error)) solid.emplace(d, path);
     }
-    const auto solid_colour = [&](VkPipeline& pipeline) {
+    const auto solid_colour = [&](VkPipeline& pipeline, zone_plain::Kind kind) {
         if (!solid) return;
         stages[1].module = *solid;
         check_created(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "zone opaque (solid)"),
                       pipeline, "vkCreateGraphicsPipelines (solid colour)");
+        if (want_plain)
+            make_zone_plain(d, vk_.pipeline_cache(), shader_dir, pipelines_steady_, kind, info, stages,
+                            plain_variants_);
         stages[1].module = fs;
     };
     // `info`'s pipeline and its solid build once more for the plain surfaces.
@@ -1258,7 +1286,7 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         spec_value.plain_surface = VK_TRUE;
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipeline, "zone plain"),
                  "vkCreateGraphicsPipelines (plain)");
-        solid_colour(without_discard);
+        solid_colour(without_discard, zone_plain::Kind::Solid);
         spec_value.plain_surface = VK_FALSE;
     };
 
@@ -1304,8 +1332,14 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &pipelines_[pass], "zone"),
                  "vkCreateGraphicsPipelines");
         if (pass == 0) {
+            if (want_plain) {
+                make_zone_plain(d, vk_.pipeline_cache(), shader_dir, pipelines_steady_, zone_plain::Kind::Opaque, info,
+                                stages, plain_variants_);
+                make_zone_plain(d, vk_.pipeline_cache(), shader_dir, pipelines_steady_,
+                                zone_plain::Kind::ClassicOpaque, info, stages, plain_variants_);
+            }
             make_ground_pipeline(ground_pipeline_, "zone ground");
-            solid_colour(opaque_solid_pipeline_);
+            solid_colour(opaque_solid_pipeline_, zone_plain::Kind::Solid);
             plain_colour(plain_.opaque, plain_.solid);
             continue;
         }
@@ -1370,8 +1404,11 @@ void ZoneRenderer::create_pipelines(const std::filesystem::path& shader_dir) {
         dss.depthCompareOp = VK_COMPARE_OP_EQUAL;
         vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &opaque_equal_pipeline_, "zone opaque"),
                  "vkCreateGraphicsPipelines (equal)");
+        if (want_plain)
+            make_zone_plain(d, vk_.pipeline_cache(), shader_dir, pipelines_steady_, zone_plain::Kind::Equal, info,
+                            stages, plain_variants_);
         make_ground_pipeline(ground_equal_pipeline_, "zone ground (equal)");
-        solid_colour(opaque_solid_equal_pipeline_);
+        solid_colour(opaque_solid_equal_pipeline_, zone_plain::Kind::SolidEqual);
         plain_colour(plain_.equal, plain_.solid_equal);
         if (light_pass_built())
             create_light_pipelines(shader_dir, info, spec_value.light_only, spec_value.light_fetched,
@@ -1423,9 +1460,15 @@ void ZoneRenderer::create_light_pipelines(const std::filesystem::path& shader_di
         return;
     }
     // The colour pass over the light pass: the equal pipeline `info` holds, reading the light.
+    VkPipelineShaderStageCreateInfo stages[2] = {info.pStages[0], info.pStages[1]};
+    info.pStages = stages;
+    const bool want_plain = !vk_.scene_motion() && !vk_.caps().tile_memory;
     light_fetched = VK_TRUE;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &opaque_light_pipeline_, "zone opaque (light read)"),
              "vkCreateGraphicsPipelines (light read)");
+    if (want_plain)
+        make_zone_plain(d, vk_.pipeline_cache(), shader_dir, pipelines_steady_, zone_plain::Kind::LightRead, info,
+                        stages, plain_variants_);
     light_read_made();
     light_fetched = VK_FALSE;
     // The light pass: the same depth test into the light target alone, unblended, at the rate draw_light sets.
@@ -1441,15 +1484,16 @@ void ZoneRenderer::create_light_pipelines(const std::filesystem::path& shader_di
     ds.dynamicStateCount = static_cast<std::uint32_t>(std::size(dyn));
     ds.pDynamicStates = dyn;
     PipelineShader fs(d, light_shader);
-    VkPipelineShaderStageCreateInfo stages[2] = {info.pStages[0], info.pStages[1]};
     stages[1].module = fs;
-    info.pStages = stages;
     info.pNext = &ri;
     info.pColorBlendState = &cb;
     info.pDynamicState = &ds;
     light_only = VK_TRUE;
     vk_check(make_pipeline(d, vk_.pipeline_cache(), info, &light_pipeline_, "zone light"),
              "vkCreateGraphicsPipelines (light)");
+    if (want_plain)
+        make_zone_plain(d, vk_.pipeline_cache(), shader_dir, pipelines_steady_, zone_plain::Kind::LightOnly, info,
+                        stages, plain_variants_);
     light_only = VK_FALSE;
 }
 
@@ -1655,6 +1699,25 @@ void ZoneRenderer::draw(const FrameInfo& frame, const glm::mat4& view_proj, cons
         // Never the opaque pass. Modern water is no part of the ground: it takes the see-through pipeline above, and so
         // `pass` here is the draw's own, which its overlay pipeline was made for.
         if (blended_ground(d) && !zone_modern_water(d, modern)) pipeline = ground_blend_pipelines_[pass - 1];
+        if (opaque && pipeline) {
+            zone_plain::Kind kind = zone_plain::Kind::Opaque;
+            bool known = true;
+            if (pipeline == opaque_light_pipeline_) kind = zone_plain::Kind::LightRead;
+            else if (pipeline == opaque_equal_pipeline_) kind = zone_plain::Kind::Equal;
+            else if (pipeline == pipelines_[0]) kind = zone_plain::Kind::Opaque;
+            else if (pipeline == opaque_solid_equal_pipeline_) kind = zone_plain::Kind::SolidEqual;
+            else if (pipeline == opaque_solid_pipeline_) kind = zone_plain::Kind::Solid;
+            else known = false;
+            if (known)
+                pipeline = plain_variants_.pick(
+                    kind, zone_plain::zone_plain_wanted(vk_.scene_motion(), vk_.caps().tile_memory, weather, pc),
+                    pipeline);
+        }
+        // Classic's short build: the plain opaque surfaces.
+        if (!modern && pipeline == pipelines_[0] && in_depth_prepass(d) && zone_ground_layers(d) == 0u)
+            pipeline = plain_variants_.pick(
+                zone_plain::Kind::ClassicOpaque,
+                zone_plain::zone_classic_wanted(vk_.scene_motion(), vk_.caps().tile_memory, pc), pipeline);
         if (pipeline != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound = pipeline;
@@ -1776,6 +1839,7 @@ bool ZoneRenderer::draw_light(const FrameInfo& frame, const glm::mat4& view_proj
         pass.cmd = cmd;
         const std::uint64_t time_ms = begin_draw(pass, view_proj, camera_pos, view, time_seconds);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, light_pipeline_);
+        VkPipeline bound = light_pipeline_;
         const VkExtent2D fragment{size.width, size.height};
         const VkFragmentShadingRateCombinerOpKHR keep[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
                                                             VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
@@ -1786,7 +1850,15 @@ bool ZoneRenderer::draw_light(const FrameInfo& frame, const glm::mat4& view_proj
         const bool gpu_visible = visibility_ && visibility_frame_ == vk_.frames_begun();
         for (const Draw& d : draws_) {
             if (!in_light_pass(d)) continue;
-            const auto bind = [&] { bind_draw(cmd, d, draw_flags(d, 0u), time_ms); };
+            const PushConstants pc = zone_push(d, draw_flags(d, 0u), time_ms, lod_scale_, relief_);
+            const bool plain = zone_plain::zone_plain_wanted(vk_.scene_motion(), vk_.caps().tile_memory,
+                                                             scene_.lighting.weather, pc);
+            const VkPipeline pipeline = plain_variants_.pick(zone_plain::Kind::LightOnly, plain, light_pipeline_);
+            if (pipeline != bound) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                bound = pipeline;
+            }
+            const auto bind = [&] { bind_draw(cmd, d, pc); };
             if (gpu_visible) {
                 bind();
                 visibility_->draw(pass, d.first_chunk, d.chunk_count);

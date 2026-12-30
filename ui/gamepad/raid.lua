@@ -7,6 +7,8 @@
 -- and enabled as the game
 -- has it (hs.ChildShown, hs.ChildState); a note goes through the window's note list, note input and Update.
 local API = hs.UI
+local clicks = dofile("lib/click_casting.lua")
+local preview = {}
 local T = dofile("lib/theme.lua")
 local pad = dofile("lib/pad.lua")
 local W = dofile("lib/window.lua")
@@ -302,9 +304,16 @@ ui.window("Raid", function()
         listState.selected = selected
         local visible = math.max(1, math.floor((y1 - ly + T.px(10)) / (T.px(56) + T.px(10))))
         listState.shown = visible
+        local castRow
         local focusedRow = W.list("raid", listState, #list, visible, 56, listW, function(i, rx0, ry0, rx1, ry1, focused)
           local m = list[i]
-          if contextMenus and ((ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt) or (focused and W.pressed("y"))) then
+          local used, info
+          if ui.IsItemHovered() and ui.IsMouseHoveringRect(rx0, ry0, rx1, ry1) then
+            used, info = API.spells.ClickCastMember(true, m.name, preview)
+            if used then castRow = i end
+          end
+          if contextMenus and ((not used and ui.IsItemClicked(ui.Mouse.Right) and not ui.GetIO().alt)
+            or (focused and W.pressed("y"))) then
             selectMember(m.name, "right")
           end
           local w = rx1 - rx0
@@ -324,7 +333,10 @@ ui.window("Raid", function()
           if m.note ~= "" then rank = (rank ~= "" and (rank .. "  ") or "") .. "\"" .. m.note .. "\"" end
           T.textIn(rx0 + w * 0.72, ry0, rx1 - T.px(12), ry1, T.fit(rank, rx1 - T.px(12) - rx0 - w * 0.72), C.dim, 0)
           T.unfont()
-        end, function(i) selectMember(list[i].name) end)
+          if info then clicks.Preview(info) end
+        end, function(i)
+          if i ~= castRow then selectMember(list[i].name) end
+        end)
         W.toSide(side, focusedRow)
         -- The picked member's menu and the shortcuts that use the pack's picker or keyboard.
         local rx0 = x0 + listW + T.px(30)

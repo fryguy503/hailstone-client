@@ -20,10 +20,16 @@
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "app/actions_ui.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_caps.h"
 #include "app/lua_ui_plugins.h"
+#include "core/config.h"
 #include "core/file_writer.h"
+#include "mock_server/harness.h"
+#include "mq_test_world.h"
+#include "net/item_packets.h"
+#include "net/spell_packets.h"
 #include "plugin/policy.h"
 #include "plugin/ui_bridge.h"
 #include "scratch_dir.h"
@@ -90,6 +96,170 @@ struct SandboxUi {
 };
 
 } // namespace
+
+TEST_CASE("Click casting: tagged raid frames check permissions and retain the pressed player, owner and item") {
+    using Access = net::GameConnectionTestAccess;
+    auto config = test::MockConfig::standard();
+    config.characters[0].class_ = 2;
+    test::Rig rig(config);
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    auto table = std::make_shared<game::SpellTable>();
+    REQUIRE(table->parse(mq_test::spell_line({{0, "6101"}, {1, "Test Heal"}, {9, "100"}, {13, "1000"},
+                                               {83, "1"}, {98, "5"}, {105, "1"}, {122, "3"},
+                                               {213, "1"}, {214, "1"}}) + "\n" +
+                         mq_test::spell_line({{0, "6102"}, {1, "Range Focus"}, {20, "5"}, {83, "1"}, {86, "129"}})) == 2);
+    conn.set_spell_table_for_test(table);
+    auto& spells = Access::spells(conn);
+    spells.gems[0].spell = 6101;
+    spells.gems[0].ready = spells.recovery_ready = 0;
+    auto& world = Access::world(conn);
+    auto& raid = Access::raid(conn);
+    raid.active = true;
+    world.target_id = 101;
+    const auto add = [&](std::uint32_t id, const char* name) {
+        auto& player = world.spawns[id];
+        player.id = id;
+        player.name = name;
+        player.incarnation = id + 100;
+        player.position = Access::position(conn) + glm::vec3(10, 0, 0);
+        game::RaidMember member;
+        member.name = name;
+        REQUIRE(raid.add(member));
+    };
+    add(501, "Ash");
+    add(502, "Willow");
+    add(503, "Elm");
+
+    SandboxUi s;
+    Config settings;
+    app::ActionsUi actions(settings, s.scratch.path() / "hailstone.ini");
+    auto& model = actions.click_casting;
+    model.enabled = true;
+    model.bindings = {{ImGuiMouseButton_Left, 1, 6101}};
+    s.host.in_game = s.host.ui_ready = true;
+    s.host.actions = &actions;
+    s.host.conn = &conn;
+    s.host.game = &rig.game;
+    const std::string owner = "script:1", other = "plugin:1";
+    constexpr auto required = plugin::kCapRead | plugin::kCapUi | plugin::kCapActions | plugin::kCapTarget;
+    s.caps[owner] = s.caps[other] = required;
+    s.host.plugin_caps = [&](std::string_view tag) { return s.caps[std::string(tag)]; };
+    // One shared ImGui window and identical item IDs. Only the tagged caller changes on an owner switch.
+    const char* draw = R"lua(
+        local cast, preview = hs.UI.spells.ClickCastFrame, {}
+        key, spawn, incarnation = "##2", 502, "602"
+        ui.window(layer, function()
+            if not visible then return end
+            ui.SetNextWindowPos(10, 10, ui.Cond.Always)
+            ui.SetNextWindowSize(250, 180, ui.Cond.Always)
+            if ui.Begin("##rows", nil, ui.WindowFlags.NoDecoration) then
+                ui.SetCursorScreenPos(40, 40)
+                ui.InvisibleButton("##1", 160, 28)
+                local before = cast(true, "Ash", 501, 601)
+                ui.SetCursorScreenPos(40, 80)
+                local clicked = ui.InvisibleButton(key, 160, 28)
+                local taken, hint = hs.UI.spells.ClickCastMember(true, "Willow")
+                bypass = taken or hint
+                used, info = cast(true, "Willow", spawn, incarnation, preview)
+                fallback = clicked and not used
+                ready = info == preview and info.member == "Willow" and info.id == 6101 and info.reason == ""
+                ui.SetCursorScreenPos(40, 120)
+                ui.InvisibleButton("##3", 160, 28)
+                local after = cast(true, "Elm", 503, 603)
+                outside = before or after
+            end
+            ui.End()
+        end)
+    )lua";
+    s.add_folder(owner, std::string("layer, visible = '1', true\n") + draw);
+    s.add_folder(other, std::string("layer, visible = '2', false\n") + draw);
+    auto& io = ImGui::GetIO();
+    const auto button = [&](bool down) { io.AddMouseButtonEvent(ImGuiMouseButton_Left, down); s.frame(); };
+    io.AddMousePosEvent(100, 90);
+    s.frame();
+    s.frame();
+    button(true);
+    button(false);
+    REQUIRE(s.run(owner, "return fallback and not used and not info") == "true");
+    io.AddKeyEvent(ImGuiMod_Shift, true);
+    s.frame();
+    REQUIRE(s.run(owner, "return ready and not used and not outside and not bypass") == "true");
+    for (auto missing : {plugin::kCapRead, plugin::kCapUi, plugin::kCapActions, plugin::kCapTarget}) {
+        CAPTURE(missing);
+        s.caps[owner] = required & ~missing;
+        button(true);
+        CHECK_FALSE(model.press);
+        CHECK(s.run(owner, "return not used and not info") == "true");
+        button(false);
+    }
+    s.caps[owner] = required;
+    const auto count = [&](net::Op op) { return test::MockEqServer::count(rig.server.zone_log, op); };
+    rig.server.zone_log.clear();
+    REQUIRE(s.run(owner, "incarnation = '601'; return true") == "true");
+    button(true);
+    REQUIRE(model.press);
+    CHECK(model.press->spawn == 0);
+    CHECK(s.run(owner, "return used and info.reason ~= ''") == "true");
+    button(false);
+    CHECK(s.run(owner, "return used and not fallback") == "true");
+    REQUIRE(s.run(owner, "incarnation = '602'; return true") == "true");
+    button(true);
+    REQUIRE(model.press);
+    CHECK(model.press->spawn == 502);
+    CHECK(s.run(owner, "return used and ready and not outside") == "true");
+    s.frame();
+    CHECK(s.run(owner, "return used and not outside") == "true");
+    CHECK(world.target_id == 101);
+
+    bool success = false;
+    SUBCASE("the hovered row alone casts once, on release") { success = true; }
+    SUBCASE("a reused preview clears the focused range when the member goes offline") {
+        auto ear = test::make_item(2001, "Range Earring", 1);
+        ear.effects[net::kEffectFocus].effect = 6102;
+        REQUIRE(Access::inventory(conn).put(net::ItemSlot::possessions(1), ear));
+        s.frame();
+        REQUIRE(s.run(owner, "previous = info; return ready and info.range == 105") == "true");
+        world.spawns.at(502).linkdead = true;
+        s.frame();
+        CHECK(s.run(owner, "return info == previous and info.reason ~= '' and info.range == 0") == "true");
+    }
+    SUBCASE("the add-on supplies a different spawn") {
+        REQUIRE(s.run(owner, "spawn = 503; return true") == "true");
+    }
+    SUBCASE("the member respawns with the same name and ID") {
+        ++world.spawns.at(502).incarnation;
+    }
+    SUBCASE("another item draws the same member") {
+        REQUIRE(s.run(owner, "key = '##4'; return true") == "true");
+    }
+    SUBCASE("another owner draws the same item") {
+        REQUIRE(s.run(owner, "visible = false; return true") == "true");
+        REQUIRE(s.run(other, "visible = true; return true") == "true");
+    }
+    button(false);
+    CHECK(s.lua->load_status().errors.empty());
+    if (success) {
+        CHECK(s.run(owner, "return used and not fallback and not outside") == "true");
+        REQUIRE(world.target_id == 502);
+        REQUIRE(spells.casting.target == 502);
+        s.frame();
+        REQUIRE(rig.until([&] { return count(net::Op::CastSpell) > 0; }));
+        CHECK(count(net::Op::CastSpell) == 1);
+        for (const auto& packet : rig.server.zone_log) {
+            if (net::from_wire(packet.opcode) != net::Op::CastSpell) continue;
+            const auto cast = net::decode_cast_spell(packet);
+            REQUIRE(cast);
+            CHECK(cast->target_id == 502);
+            CHECK(cast->spell_id == 6101);
+        }
+    } else {
+        CHECK(world.target_id == 101);
+        conn.set_target(0); // Wait for a reliable packet sent after the cancelled gesture.
+        REQUIRE(rig.until([&] { return count(net::Op::TargetMouse) > 0; }));
+        CHECK(count(net::Op::CastSpell) == 0);
+    }
+}
 
 TEST_CASE("Plugin UI: host-managed settings use the pack controls and save by kind, name and server profile") {
     using Bridge = plugin::UiBridge;

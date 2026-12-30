@@ -35,7 +35,7 @@ std::vector<std::filesystem::path> screen_pictures(const std::filesystem::path& 
     return {};
 }
 
-void draw_screen_picture(ImDrawList* list, const ScreenPicture& picture) {
+void draw_screen_picture(ImDrawList* list, const ScreenPicture& picture, float alpha) {
     if (!list || !picture.id || picture.width <= 0 || picture.height <= 0) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float scale = std::max(vp->Size.x / static_cast<float>(picture.width),
@@ -43,8 +43,11 @@ void draw_screen_picture(ImDrawList* list, const ScreenPicture& picture) {
     const ImVec2 size(static_cast<float>(picture.width) * scale, static_cast<float>(picture.height) * scale);
     // Centred across; held to the top (a title there stays whole on a wide screen), the overhang cut at the bottom.
     const ImVec2 p0(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y);
-    list->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(0, 0, 0, 255));
-    list->AddImage(reinterpret_cast<ImTextureID>(picture.id), p0, ImVec2(p0.x + size.x, p0.y + size.y));
+    if (alpha >= 1.0f)
+        list->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(0, 0, 0, 255));
+    list->AddImage(reinterpret_cast<ImTextureID>(picture.id), p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                   ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                   IM_COL32(255, 255, 255, static_cast<int>(alpha * 255.0f)));
 }
 
 } // namespace hailstone::ui

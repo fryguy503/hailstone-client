@@ -28,10 +28,10 @@ public:
     // Starts the frame: no layer deferred.
     void clear();
     // PortableParticles::append's: `layer` draws `particles` at draw index `at` (the draws so far); `air` the zone's
-    // layer, which adds the air's motes in the modern lighting. The system and the layer outlive build.
+    // layer, which adds the air's motes in the modern lighting. The system, the layer and `glows` outlive build.
     void defer(PortableParticles& layer, const game::ParticleSystem& particles, const glm::mat4& view_proj,
                const glm::mat4& view, std::size_t at, std::span<const std::uint8_t> hidden, bool air,
-               const SpellFill& spell_fill = {});
+               const SpellFill& spell_fill = {}, std::span<const NightGlow> glows = {});
     bool empty() const { return requests_.empty(); }
 
     // What build needs from the renderer, on its thread: each deferred layer's texture table (its white stand-in made
@@ -55,6 +55,7 @@ private:
         bool air = false;
         std::span<const rhi::Texture> table; // prepare's
         SpellFill spell_fill;
+        std::span<const NightGlow> glows;
     };
     std::vector<Request> requests_;
     std::vector<std::uint8_t> hidden_;

@@ -891,6 +891,8 @@ end
 -- The installed row's bar: the action its state calls for (Update, Try again, Approve and update, Update anyway), Start,
 -- the notes, GitHub, the folder, the removal request's Keep, the consent buttons, and Remove on the right. It acts on
 -- the row it is drawn for. It wraps (barSlot).
+local CFG_LABEL = "Add to InGame.cfg..."
+
 local function rowBar(view, a, r, s)
   barFirst = true
   local locked = view.busy == true or a.moving == true or a.inspecting == true
@@ -918,6 +920,13 @@ local function rowBar(view, a, r, s)
     barSlot("Open folder", s)
     if ui.Button("Open folder") then LoginDo("addonFolder", r.name) end
   end
+  if #(r.cfgLines or {}) > 0 then
+    barSlot(CFG_LABEL, s)
+    ui.BeginDisabled(locked)
+    if ui.Button(CFG_LABEL) then LoginDo("addonCfgAsk", r.name) end
+    ui.EndDisabled()
+    P.Tip("Asks where to add: " .. table.concat(r.cfgLines, ", "))
+  end
   if pendingRemoval(r) then
     barSlot("Keep add-on", s)
     ui.BeginDisabled(locked or not r.canRemove)
@@ -942,6 +951,8 @@ local function rowBar(view, a, r, s)
       st.removeKey = switchKey(r)
       st.removeManual = r.group == "manual"
       st.removeWarning = str(r.removeWarning)
+      st.removeFiles = #(r.cfgFiles or {}) > 0 and table.concat(r.cfgFiles, ", ") or nil
+      st.removeLines = st.removeFiles ~= nil
       st.removeAsk = true
     end
     ui.EndDisabled()
@@ -976,6 +987,7 @@ local function rowLabels(r)
   if str(r.notes) ~= "" then addLabel("Release notes") end
   if str(r.page) ~= "" then addLabel("GitHub") end
   if str(r.folder) ~= "" then addLabel("Open folder") end
+  if #(r.cfgLines or {}) > 0 then addLabel(CFG_LABEL) end
   if pendingRemoval(r) then addLabel("Keep add-on") end
   if r.consent == "allowed" then
     addLabel("Don't allow it any more")
@@ -1076,6 +1088,11 @@ local function drawDetails(view, a, m, s, paneH, lh)
 end
 
 -- ---------------------------------------------------------------- the card
+-- The removal question's choice: the InGame.cfg lines Hailstone added for the add-on go with it, or stay.
+local function removeLinesBox()
+  st.removeLines = ui.Checkbox("Also take its line out of " .. st.removeFiles, st.removeLines == true)
+end
+
 -- The questions: a switch that needs a confirmation, and a removal.
 local function questions(s)
   if st.askOpen then
@@ -1094,8 +1111,9 @@ local function questions(s)
   local manual = st.removeManual
   if P.Confirm("##removeaddon", string.format("Remove %s?", st.removeName or ""),
       manual and st.removeWarning or "Its own files go; files of yours in its folder (its settings) stay.",
-      manual and "Delete" or "Remove", s) and st.removeName then
-    LoginDo("addonRemove", st.removeKey or st.removeName)
+      manual and "Delete" or "Remove", s, nil, st.removeFiles and removeLinesBox or nil) and st.removeName then
+    if st.removeFiles then LoginDo("addonRemove", st.removeKey or st.removeName, st.removeLines == true)
+    else LoginDo("addonRemove", st.removeKey or st.removeName) end
   end
 end
 

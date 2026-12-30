@@ -153,6 +153,15 @@ public:
     }
 
     void child(UiHost& host, std::string_view id, Child& out) override {
+        if (id.starts_with(kCommandPrefix)) {
+            const int i = named_command(host, id);
+            out.enabled = i >= 0;
+            out.checked = i >= 0 && game::pet_toggle(host.conn->pet_toggles(), i);
+            // The UI can check that a dismissal question still refers to the same pet, even after a rename.
+            if (i >= 0 && game::pet_command_of_index(i) == net::kPetGetLost)
+                out.slider_value = integer_as<int>(host.conn->pets().focused);
+            return;
+        }
         if (!host.conn) return;
         const auto& c = *host.conn;
         if (int b = pet_button_index(id); b >= 0) {
@@ -194,6 +203,7 @@ public:
             std::string name = s.name;
             while (!name.empty() && name.back() >= '0' && name.back() <= '9') name.pop_back(); // CleanPetName
             out.shown = true;
+            out.checked = c.target() == extra[which];
             out.text = name;
             out.has_gauge = true;
             out.gauge = std::clamp(static_cast<int>(s.hp_percent), 0, 100) * 10;
@@ -243,6 +253,12 @@ public:
             return true;
         }
         if (button != "left") return false;
+        if (id.starts_with(kCommandPrefix)) {
+            const int i = named_command(host, id);
+            if (i < 0) return false;
+            host.conn->pet_command_words(std::string(game::pet_command_words(i)));
+            return true;
+        }
         if (id == "PetHPGauge") {
             host.conn->set_target(host.conn->pets().focused);
             return true;
@@ -262,12 +278,22 @@ public:
     // WndNotification message 0x17 (a drag from a command button): the hot button "Pet <its text>" of the button's
     // index (game/pet_buttons.h); a button holding no command is disabled and gives nothing.
     std::optional<game::HotButton> pick_up(UiHost& host, std::string_view id, int) override {
-        int b = pet_button_index(id);
+        // A type 8 hot button stores a slot, so only a command already assigned to one can be dragged.
+        const int b = id.starts_with(kCommandPrefix) ? host.pet_buttons.button_of(named_command(host, id))
+                                                     : pet_button_index(id);
         if (!host.conn || b < 0 || !host.pet_buttons.enabled(b)) return std::nullopt;
         return game::pet_command_hot_button(b, host.conn->strings().format(game::kStrPet, {}), host.pet_buttons.text(b));
     }
 
 private:
+    // Dashboard controls address a command by name, independently of the 14 saved button assignments.
+    // Use the command menu's availability, which can outlive the pet that last refreshed it.
+    static constexpr std::string_view kCommandPrefix = "PetCommand_";
+    static int named_command(UiHost& host, std::string_view id) {
+        const int i = game::pet_command_index(id.substr(kCommandPrefix.size()));
+        return i < game::kPetCommandCount && host.conn && pet(host) && host.pet_buttons.usable(i) ? i : -1;
+    }
+
     ui::UiIni* ini_ = nullptr;
     std::filesystem::path ini_dir_; // the character folder whose UI ini the window was made from
     bool popup_ = true;    // +0x765

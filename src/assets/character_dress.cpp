@@ -932,6 +932,11 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         to_model = to_model * sized;
         auto vbase = static_cast<std::uint32_t>(mesh.vertices.size());
         auto mbase = static_cast<std::uint32_t>(mesh.materials.size());
+        const auto attachment_slot = slot == game::kSlotPrimary ? AttachmentSlot::Primary
+                                   : slot == game::kSlotSecondary ? AttachmentSlot::Secondary : AttachmentSlot::Head;
+        auto& attachment = mesh.attachments[static_cast<std::size_t>(attachment_slot) - 1];
+        attachment.slot = attachment_slot;
+        attachment.first_index = static_cast<std::uint32_t>(mesh.indices.size());
         // An extension's item whose parts move: a binding for each of its bones, from this bone through to_model
         // (CharacterMesh::PosedBones), its vertices left in the item's space and hung from those. Past the palette's
         // 65,536 entries it is held still, as any other.
@@ -947,6 +952,10 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         }
         for (std::size_t i = 0; i < item->vertices.size(); ++i) {
             SkinnedVertex v = item->vertices[i];
+            // drawn_bone gives the bone before its inverse bind, as for the item's emitters.
+            const glm::vec3 local = v.position * held_scale;
+            attachment.lo = i ? glm::min(attachment.lo, local) : local;
+            attachment.hi = i ? glm::max(attachment.hi, local) : local;
             bool bound = false;
             if (own) {
                 const auto& b = own->bones[i];
@@ -998,6 +1007,8 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
                     std::swap(mesh.indices[k + 1], mesh.indices[k + 2]);
             mesh.parts.push_back(q);
         }
+        attachment.index_count = static_cast<std::uint32_t>(mesh.indices.size()) - attachment.first_index;
+        if (attachment.index_count && !item->vertices.empty()) attachment.bone = bone;
         // Its always-on actor emitters: on its points, whose bone is the item's own origin (ATTACH_TO_ORIGIN),
         // i.e. the frame of the bone it is held by.
         const std::uint32_t hand = slot == game::kSlotHead ? 0u : number;
@@ -1006,11 +1017,13 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
                 mesh.emitters.push_back({bone, sized * point_matrix(*p), e, "IT" + std::to_string(number)});
                 mesh.emitters.back().held_item = hand;
                 mesh.emitters.back().secondary = slot == game::kSlotSecondary;
+                mesh.emitters.back().head = slot == game::kSlotHead;
             }
         for (auto e : item->emitters) {
             e.bone = bone;
             e.held_item = hand;
             e.secondary = slot == game::kSlotSecondary;
+            e.head = slot == game::kSlotHead;
             e.local = sized * e.local;
             mesh.emitters.push_back(std::move(e));
         }
@@ -1018,7 +1031,8 @@ void CharacterLibrary::attach_items(const CharacterModel& model, const game::App
         // emitters above.
         for (const ItemGlow& g : held->glows)
             mesh.glows.push_back({bone, glm::translate(glm::mat4(1.0f), g.position * held_scale) * glm::mat4(g.turn),
-                                  hand, g.model, g.scale * held_scale, g.own, false, slot == game::kSlotSecondary});
+                                  hand, g.model, g.scale * held_scale, g.own, false, slot == game::kSlotSecondary,
+                                  slot == game::kSlotHead});
     }
 }
 

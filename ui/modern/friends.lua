@@ -1,13 +1,10 @@
--- Friends: replaces the game's FriendsWindow. The friends and ignore lists on two tabs (the game's tab box: the
--- Muted page is voice chat, which this server does not have), each with an add field at the top (Enter adds), a
--- search over the names once the list is long, and the actions under it. Adding and removing are the window's
--- own buttons (/friends and /ignore toggle a name), so the lists are the game's.
+-- Friends and ignored use the game's lists and buttons. Hailstone adds the Recent teammates page in place
+-- of the unused voice-chat page. The game menu and /recent can select it while this window is open.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local W = dofile("lib/widgets.lua")
 local S = dofile("lib/social.lua")
-local T = hud.T
-local C = T.color
+local recent = dofile("lib/recent_teammates.lua")
 local WINDOW = "FriendsWindow"
 
 local search = { [0] = "", [1] = "" }
@@ -69,24 +66,38 @@ local function page(p, s)
   ui.EndDisabled()
 end
 
+-- Keep the compact size for the original lists. A saved narrow Friends window also needs room for notes.
+local minimum = { 220, 240 }
 local WINDOW_OPTS = {
-  size = function() return 280, 400 end,
-  resizable = { 220, 240 },
+  size = function()
+    if API.windows.TabPage(WINDOW, "Subwindows") == 2 then
+      minimum[1], minimum[2] = 570, 310
+      return 728, 644
+    end
+    minimum[1], minimum[2] = 220, 240
+    return 280, 400
+  end,
+  resizable = minimum,
+  fitContent = true,
   keepTitle = true,
 }
+local tabs = { { "", 0 }, { "", 1 }, { "", 2 } }
+local TEST_CLICKS = "test.click." .. WINDOW
+local showingRecent
 local function drawWindow(x, y, w, h, s)
-  S.TestClicks(WINDOW)
-  -- the game's tab box (its Muted page left out); the counts in the labels ("###": the tab keeps its id while
-  -- the count changes)
-  local shown = W.Tabs(WINDOW, "Subwindows", {
-    { "Friends (" .. count("FriendsList") .. ")###friends", 0 },
-    { "Ignored (" .. count("IgnoreList") .. ")###ignored", 1 },
-  })
-  if shown ~= 0 and shown ~= 1 then shown = 0 end
-  page(shown, s)
+  -- TestClicks polls the clock for two seconds. An ordinary Friends window can be kept immediately.
+  local clicks = hud.T.Setting(TEST_CLICKS)
+  if clicks and clicks ~= "" then S.TestClicks(WINDOW) end
+  tabs[1][1] = "Friends (" .. count("FriendsList") .. ")###friends"
+  tabs[2][1] = "Ignored (" .. count("IgnoreList") .. ")###ignored"
+  tabs[3][1] = w < 350 * s and "Recent###recent" or "Recent teammates###recent"
+  local shown = W.Tabs(WINDOW, "Subwindows", tabs)
+  showingRecent = shown == 2
+  if showingRecent then recent.draw(s) else page(shown == 1 and 1 or 0, s) end
 end
 
 ui.window("Friends", function()
-  if not API.session.InGame() then return end
-  hud.Dialog(WINDOW, "Friends", WINDOW_OPTS, drawWindow)
+  showingRecent = false
+  if API.session.InGame() then hud.Dialog(WINDOW, "Friends", WINDOW_OPTS, drawWindow) end
+  if not showingRecent then recent.reset() end
 end)

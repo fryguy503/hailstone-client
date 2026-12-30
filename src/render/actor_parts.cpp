@@ -41,6 +41,7 @@ std::vector<ActorPartPlan> plan_actor_parts(const assets::CharacterMesh& model) 
         ActorPart& part = pp.part;
         part.first_index = p.first_index;
         part.index_count = p.index_count;
+        part.slot = model.attachment_slot(p.first_index);
         part.tint = p.material < model.tints.size() ? model.tints[p.material] : 0;
         part.armor = m.armor;
         part.two_sided = m.two_sided;
@@ -175,14 +176,18 @@ std::vector<ActorShadowDraw> actor_shadow_draws(std::span<const ActorPart> parts
 }
 
 ActorPush actor_part_push(const ActorPart& part, std::uint32_t bone_offset, std::uint32_t surface, float alpha,
-                          std::uint64_t time_ms, int dye_boost) {
+                          std::uint64_t time_ms, int dye_boost, float camera_opacity) {
     ActorPush pc{};
     pc.texture = animated_texture_slot(part.frames, part.texture, time_ms, part.frame_delay_ms) | part.rough_map << 16;
     pc.tint = part.armor ? boosted_dye(part.tint, dye_boost) : part.tint;
     pc.texture2 = (part.texture2 == 0xffffffffu ? 0xffffu : part.texture2) | part.normal_map << 16;
     pc.bone_offset = bone_offset;
-    pc.material = glm::vec4(part.alpha_ref, part.opacity * alpha, actor_surface_token(surface, part.lit, part.fog),
+    pc.material = glm::vec4(part.alpha_ref, part.opacity * alpha * camera_opacity, actor_surface_token(surface, part.lit, part.fog),
                             actor_part_flags(part.fog, part.armor));
+    // Plain additive layers add RGB regardless of material or owner alpha. Pass their camera fade
+    // separately in bits 2..9 above the fog and armour flags. An unfaded draw keeps its old flags.
+    if (part.pass == ActorPass::Additive && camera_opacity < 1.0f)
+        pc.material.w += static_cast<float>(static_cast<unsigned>((1.0f - camera_opacity) * 255.0f + 0.5f) << 2);
     return pc;
 }
 

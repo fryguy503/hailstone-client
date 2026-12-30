@@ -4,6 +4,7 @@
 // picked server's own) go into the login view; what is downloaded is installed while the login screen is up and
 // nothing else of this folder runs (no login under way, no box set window).
 
+#include "app/addon_cfg.h"
 #include "app/addon_install.h"
 #include "assets/animation_packs.h"
 #include "app/addon_manager.h"
@@ -612,6 +613,14 @@ void ClientApp::update_addons() {
         return note;
     };
 
+    update_addon_cfg_ask(installed_for_notes, profile);
+    auto cfg_of = [](ui::AddonRowView& row, const InstalledAddon& a) {
+        row.cfg_lines = a.ingame;
+        for (const AddonCfgLine& l : a.ingame_added)
+            if (std::find(row.cfg_files.begin(), row.cfg_files.end(), l.file) == row.cfg_files.end())
+                row.cfg_files.push_back(l.file);
+    };
+
     v.rows.clear();
     for (const AddonStatus& s : st.addons) {
         const InstalledAddon& a = s.addon;
@@ -653,6 +662,7 @@ void ClientApp::update_addons() {
                         s.state == AddonState::Modified || s.state == AddonState::Failed);
         r.can_remove = s.installed && s.state != AddonState::Downloading && s.state != AddonState::Checking;
         r.folder = path_text(addon_folder(data, a));
+        if (s.installed) cfg_of(r, a);
         r.can_start = s.installed && addon_enabled(a) && tool_program_there(data, a);
         v.rows.push_back(std::move(r));
     }
@@ -715,6 +725,7 @@ void ClientApp::update_addons() {
             r.signed_ = a.key.has_value();
             r.can_remove = true;
             r.folder = path_text(addon_folder(data, a));
+            cfg_of(r, a);
             r.can_start = addon_enabled(a) && tool_program_there(data, a);
             v.rows.push_back(std::move(r));
         }
@@ -850,6 +861,108 @@ void ClientApp::remove_manual_row(const ui::AddonRowView& row) {
         v.status = {row.name + " is deleted." + stays, false};
 }
 
+// The InGame.cfg question (docs/addons.md "InGame.cfg lines"): the add-on whose row asked for it, else the first one
+// installed with a line the player has not answered.
+void ClientApp::update_addon_cfg_ask(const std::vector<InstalledAddon>& installed, const std::string& profile) {
+    ui::AddonsView& v = login_view_.addons;
+    const std::filesystem::path data = platform::data_dir();
+    const InstalledAddon* ask = addon_cfg_wanted_.empty() ? nullptr : find_addon(installed, addon_cfg_wanted_);
+    if (ask && ask->ingame.empty()) ask = nullptr;
+    if (!ask) addon_cfg_wanted_.clear();
+    // An install card, or files still moving, go first (a hosted add-on comes after its host).
+    if (!ask && addons_ && !v.offer && !v.moving && !v.inspecting)
+        for (const InstalledAddon& a : installed)
+            if (addon_cfg_pending(data, a)) {
+                ask = &a;
+                break;
+            }
+    if (!ask) {
+        v.cfg_ask.reset();
+        addon_cfg_key_.clear();
+        return;
+    }
+    std::string asked = ask->name;
+    for (const std::string& l : ask->ingame) asked += '\n' + l;
+    std::string key = asked + '\n' + profile + '\n' + v.server;
+    if (v.cfg_ask && key == addon_cfg_key_) return;
+    addon_cfg_key_ = std::move(key);
+    addon_cfg_profile_ = profile;
+    ui::AddonCfgAskView q;
+    if (asked != addon_cfg_asked_) ++addon_cfg_serial_;
+    addon_cfg_asked_ = std::move(asked);
+    q.serial = addon_cfg_serial_;
+    q.name = ask->name;
+    q.title = ask->title;
+    q.lines = ask->ingame;
+    q.replaces = addon_cfg_replaced(*ask);
+    const std::string server = v.server.empty() ? std::string("this server") : v.server;
+    for (const AddonCfgPlace& p : addon_cfg_places(data, profile)) {
+        const AddonCfgState s = addon_cfg_state(data, p, ask->ingame);
+        ui::AddonCfgPlaceView pv;
+        pv.key = p.key();
+        pv.label = !p.character.empty() ? p.character + " (" + p.world + ")"
+                   : p.profile.empty()  ? std::string("Every character")
+                                        : "Every character on " + server;
+        pv.file = s.file;
+        pv.has = s.has;
+        if (s.has) pv.note = "Already there: " + s.has_in + " runs it.";
+        if (!s.loads.empty())
+            pv.note = "Makes this file, which runs instead of " + s.loads + " and loads it first.";
+        if (!s.not_in.empty()) {
+            constexpr std::size_t kNamed = 3;
+            pv.note += pv.note.empty() ? "" : " ";
+            pv.note += "It does not run where a more specific file does: ";
+            for (std::size_t i = 0; i < std::min(kNamed, s.not_in.size()); ++i)
+                pv.note += (i ? ", " : "") + s.not_in[i];
+            if (s.not_in.size() > kNamed) pv.note += " and " + std::to_string(s.not_in.size() - kNamed) + " more";
+            pv.note += ".";
+        }
+        q.places.push_back(std::move(pv));
+    }
+    v.cfg_ask = std::move(q);
+}
+
+void ClientApp::answer_addon_cfg(const std::string* place) {
+    ui::AddonsView& v = login_view_.addons;
+    const std::filesystem::path data = platform::data_dir();
+    if (addons_ && addons_->moving()) {
+        v.status = {"Add-ons are being installed or removed: try again in a moment.", true};
+        return;
+    }
+    const auto all = read_installed_addons(data);
+    const InstalledAddon* found = find_addon(all, v.cfg_ask->name);
+    // (the lines the player saw, and no others: an update may have come in since)
+    if (!found || found->ingame != v.cfg_ask->lines) {
+        addons_view_built_ = false;
+        return;
+    }
+    InstalledAddon addon = *found;
+    std::string why;
+    bool ok = true;
+    if (place) {
+        const auto places = addon_cfg_places(data, addon_cfg_profile_);
+        const auto at = std::find_if(places.begin(), places.end(),
+                                     [&](const AddonCfgPlace& p) { return p.key() == *place; });
+        if (at == places.end()) return;
+        const std::string file = addon_cfg_state(data, *at, addon.ingame).file;
+        ok = add_addon_cfg_lines(data, *at, addon, &why);
+        if (ok) v.status = {addon.name + ": added to " + file + ".", false};
+        else v.status = {addon.name + "'s line was not added: " + why + ".", true};
+    } else {
+        addon.ingame_asked = addon.ingame;
+        v.status = {addon.name + ": InGame.cfg was left as it is.", false};
+    }
+    // Recorded after a failure too: what was written until then can be taken out again.
+    const bool saved = addons_ ? addons_->set_cfg_lines(addon.name, addon.ingame_asked, addon.ingame_added)
+                               : set_addon_cfg(data, addon.name, addon.ingame_asked, addon.ingame_added);
+    if (!saved && ok) v.status = {"The answer for " + addon.name + " could not be saved in addons/installed.txt.", true};
+    addon_cfg_key_.clear();
+    addons_view_built_ = false;
+    if (!ok) return; // (still asked: another place may do)
+    addon_cfg_wanted_.clear();
+    v.cfg_ask.reset();
+}
+
 void ClientApp::addons_login_action(ui::LoginAction action) {
     using A = ui::LoginAction;
     ui::AddonsView& v = login_view_.addons;
@@ -887,6 +1000,19 @@ void ClientApp::addons_login_action(ui::LoginAction action) {
             !row->removal_reason.empty() && !row->removal_kept)
             addons_->keep_removal(row->name, row->removal_reason);
         break;
+    case A::AddonCfgAsk:
+        if (!row || row->group != "installed" || row->cfg_lines.empty()) break;
+        addon_cfg_wanted_ = row->name;
+        addon_cfg_key_.clear(); // asked anew: the places are read again, and shown even when put away before
+        addon_cfg_asked_.clear();
+        addons_view_built_ = false;
+        break;
+    case A::AddonCfgAdd:
+        if (v.cfg_ask) answer_addon_cfg(&v.choice);
+        break;
+    case A::AddonCfgNo:
+        if (v.cfg_ask) answer_addon_cfg(nullptr);
+        break;
     case A::AddonRemove: {
         // The manager's own, and the player's own by hand (can_remove says it may be); never the server's.
         if (!row || (row->group != "installed" && row->group != "manual") || !row->can_remove) break;
@@ -901,9 +1027,11 @@ void ClientApp::addons_login_action(ui::LoginAction action) {
         std::string why;
         if (addons_) {
             // On the mover thread; the manager's message says how it went (and the list follows its serial).
-            if (!addons_->start_remove(row->name, &why)) v.status = {why, true};
-        } else if (remove_addon(data, row->name, &why)) {
-            v.status = {row->name + " is removed.", false};
+            if (!addons_->start_remove(row->name, &why, v.choice_on)) v.status = {why, true};
+        } else if (std::string still; remove_addon_with_lines(data, row->name, v.choice_on, &still, &why)) {
+            v.status = {row->name + " is removed" +
+                            (still.empty() ? "." : ", but its line could not be taken out of " + still + "."),
+                        !still.empty()};
             addons_dirty_ = true;
         } else {
             v.status = {why, true};

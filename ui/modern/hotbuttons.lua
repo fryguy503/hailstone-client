@@ -2,12 +2,15 @@
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
 local layout = dofile("lib/hotbar_layout.lua")
+local Fade = dofile("lib/idle_fade.lua")
 local tiles = dofile("lib/hotbar_tiles.lua")
+local diagnostics = dofile("lib/key_diagnostic_target.lua")
 local state = dofile("lib/hotbar_manager_state.lua")
 local binds = dofile("lib/hotbar_manager_bindings.lua")
 local actions = dofile("lib/hotbar_manager_actions.lua")
 local snap = dofile("lib/snap.lua")
 local T, C = hud.T, hud.T.color
+local linkedFade = hud.NewFadeGroup()
 local SLOT_COUNT = 12
 local PANEL = { radius = 6 }
 local labelFrame, labelCount = -1, 0
@@ -84,6 +87,7 @@ local function bar(index)
   local label = "Hotbar " .. index
   local perRowKey = "hud.perRow." .. window
   local lockKey = "hud.lockLayout." .. window
+  local frameFadeKey = "hud.fades." .. window
 
   local slotTiles = tiles.new()
   for i = 1, SLOT_COUNT do
@@ -102,6 +106,7 @@ local function bar(index)
   local appearance = {}
   local handleName = "###hotbar_placement_" .. index
   local handleDrag, resizeScale
+  local watchedPage
 
   local function setShape(columns)
     if config.legacyColumns and not state.mode then
@@ -339,6 +344,8 @@ local function bar(index)
     local tooltips = config.tooltip and settings.tooltipPolicy ~= "Never" and
          (settings.tooltipPolicy ~= "Out of combat" or not context.combat)
     local sz = g.size * s
+    local watch = opts.idleFade and opts.idleFade.fadeChange
+    local changed = watchedPage ~= page
     -- outOfRange is worked out only while a cue shows it (each draw asks again: the host turns it off every frame)
     if API.hotbars.CheckRange then API.hotbars.CheckRange(settings.rangeCue ~= "None") end
 
@@ -357,6 +364,17 @@ local function bar(index)
         end
       end
       if not info then info = API.hotbars.Info(window, id, into) end
+      if watch then
+        -- Compare the visible assignment. A cooldown can also toggle checked,
+        -- and a scripted social can put a live counter in its label.
+        local name = not info.lua and info.label
+        if t.kind ~= info.kind or t.name ~= name or t.social ~= info.socialSlot or
+            t.tex ~= info.tex or t.u0 ~= info.u0 or t.v0 ~= info.v0 then
+          t.kind, t.name, t.social = info.kind, name, info.socialSlot
+          t.tex, t.u0, t.v0 = info.tex, info.u0, info.v0
+          changed = true
+        end
+      end
       local key
       if binding or config.keys then
         if binds.key then
@@ -422,11 +440,19 @@ local function bar(index)
         end
       end
     end
+    if watch and watchedPage and changed then hud.FadeChanged(window) end
+    watchedPage = watch and page
+    local target = diagnostics.get()
+    if target and target.bar == index and target.page == page and target.slot <= g.count
+        and not (state.mode and actions.source(index, page, target.slot)) then
+      local dx, dy = layout.cell(g, target.slot, config.flipSlots, config.flipRows)
+      diagnostics.outline(C, x + dx * s, y + dy * s, sz, math.min(sz / 2, 6 * s), s)
+    end
   end
 
   ui.window(name, function()
     if not API.session.InGame() then return end
-    if not state.mode and not API.windows.Shown(window) then return end
+    if not state.mode and not API.windows.Shown(window) then hud.ForgetFade(window); return end
     actions.tick()
     config, settings, context = state.bar(index), state.settings(), layout.context()
     placing = state.mode == "place"
@@ -447,10 +473,14 @@ local function bar(index)
     opts.behindEditor = state.mode == "manager" or placing or bindingMode
     opts.excludeFromLayout = (placing or binding) and not shown
     appearance.editing = placing or (binding and not shown)
+    opts.fadeActive = identified or binding
     appearance.opacity = state.hasOverride(index, "opacity") and config.opacity / 100 or nil
     appearance.fadeOpacity = state.hasOverride(index, "fadeOpacity") and config.fadeOpacity / 100 or nil
     appearance.fadeDelay = state.hasOverride(index, "fadeDelay") and config.fadeDelay / 1000 or nil
-    if state.hasOverride(index, "fade") then appearance.fade = config.fade else appearance.fade = nil end
+    local inherited = config.fadeMode == "Use global" and Fade.resolve(settings)
+    opts.idleFade = Fade.resolve(config, inherited or false, inherited and T.Setting(frameFadeKey) == "1")
+    opts.fadeGroup = settings.fadeTogether and inherited and linkedFade or nil
+    opts.fadeOff = config.fadeMode == "Off"
     opts.appearance = appearance
     hud.Window(window, name, opts, body)
   end)

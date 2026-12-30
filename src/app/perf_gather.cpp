@@ -95,6 +95,7 @@ GatherCheck check_gather_step(const PerfGatherStep& step, const GatherGraphics& 
     GatherCheck check;
     const auto mode = current.active_upscaler == 0 ? std::string_view("native")
                     : current.metal && current.active_upscaler == render::kFirstProviderChoice ? std::string_view("metalfx")
+                    : current.active_upscaler == render::kFastUpscaleChoice ? render::kUpscalerFast
                     : render::upscaler_name(scene.upscaler);
     check.effective = std::format("{} {}% {}x{}, {}x MSAA, SMAA {}", mode, scale(current), current.width,
                                   current.height, current.samples, aa(current) == kSmaaChoice ? "on" : "off");

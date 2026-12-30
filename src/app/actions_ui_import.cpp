@@ -125,6 +125,7 @@ void ActionsUi::reload_imported_actions() {
         }
     }
     store_ = std::move(*updated);
+    ++hotbutton_revision_;
     sets_.load(char_ini_);
     loadouts_fresh_ = true;
 }
@@ -180,6 +181,7 @@ bool ActionsUi::restore_legacy_import(std::string& error) {
     }
     char_ini_ = std::move(ini);
     store_ = std::move(*restored);
+    ++hotbutton_revision_;
     return true;
 }
 } // namespace hailstone::app

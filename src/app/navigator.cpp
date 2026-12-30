@@ -194,13 +194,16 @@ void Navigator::take_routes(const game::CollisionMesh& collision, const assets::
     regions_ = regions;
     cache_file_ = std::move(routes.cache_file);
     geo_ = std::move(routes.geometry);
+    ladder_links_ = geo_ ? geo_->ladder_links() : std::vector<nav::LadderLink>{};
     zone_ = std::move(routes.mesh);
+    if (zone_ && zone_->from_cache()) geo_.reset(); // keep only ladder_links_ once cached tiles are loaded
     if (zone_) zone_->start_builders();
 }
 
 void Navigator::ensure_zone() {
     if (zone_ || !collision_) return;
     geo_ = route_geometry(*collision_, regions_);
+    ladder_links_ = geo_ ? geo_->ladder_links() : std::vector<nav::LadderLink>{};
     start_zone(true);
 }
 
@@ -212,6 +215,7 @@ void Navigator::start_zone(bool use_cache) {
         std::filesystem::remove(cache_file_, ec);
     }
     zone_ = route_mesh(geo_, regions_, cache_file_, env_.threads, false);
+    if (zone_ && zone_->from_cache()) geo_.reset(); // keep only ladder_links_ once cached tiles are loaded
 }
 
 void Navigator::zone_unloaded() {
@@ -219,6 +223,7 @@ void Navigator::zone_unloaded() {
     end_follow();
     zone_.reset();
     geo_.reset();
+    ladder_links_.clear();
     collision_ = nullptr;
     regions_ = nullptr;
 }
@@ -226,8 +231,10 @@ void Navigator::zone_unloaded() {
 void Navigator::rebuild() {
     if (goal_.kind != GoalKind::None) stop("");
     if (!geo_) {
-        ensure_zone();
-        if (zone_ && zone_->from_cache()) start_zone(false);
+        if (!collision_) return;
+        geo_ = route_geometry(*collision_, regions_);
+        ladder_links_ = geo_ ? geo_->ladder_links() : std::vector<nav::LadderLink>{};
+        start_zone(false);
         return;
     }
     start_zone(false);
@@ -1703,7 +1710,7 @@ bool Navigator::shore_ahead(const nav::PathFollower& path, const glm::vec3& feet
 }
 
 int Navigator::ladder_leg(const glm::vec3& feet, nav::LadderLink* which) const {
-    if (!geo_ || geo_->ladder_links().empty()) return 0;
+    if (ladder_links_.empty()) return 0;
     const auto& pts = follower_.points();
     const std::size_t next = follower_.next();
     if (next == 0 || next >= pts.size()) return 0;
@@ -1714,7 +1721,7 @@ int Navigator::ladder_leg(const glm::vec3& feet, nav::LadderLink* which) const {
         return glm::length(glm::vec2(a - b)) <= nav::kLadderSnap + 0.1f && std::abs(a.z - b.z) <= 4.5f;
     };
     auto flat = [](const glm::vec3& a, const glm::vec3& b) { return glm::length(glm::vec2(a - b)); };
-    for (const nav::LadderLink& l : geo_->ladder_links()) {
+    for (const nav::LadderLink& l : ladder_links_) {
         // The leg from one end to the other; or, with a path found on the way (from where the walk stood), the
         // other end next and the walk still near the ladder.
         int leg = 0;

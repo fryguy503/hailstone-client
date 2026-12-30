@@ -56,12 +56,14 @@
 #include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "net/zone_packets.h"
+#include "platform/window.h"
 #include "plugin/hooks.h"
 #include "plugin/policy.h"
 #include "manual_clock.h"
 #include "scratch_dir.h"
 #include "ui/lua/lua_host.h"
 #include "ui/lua/paint_tracking.h"
+#include "ui/ui_textures.h"
 
 using namespace hailstone;
 namespace fs = std::filesystem;
@@ -328,6 +330,72 @@ TEST_CASE("Group gauges, row clicks and F2 resolve the same player and current p
         c.target_group_member(1);
         CHECK(world.target_id == 0);
     }
+}
+
+TEST_CASE("Group indicator pins: local toggles follow the member across roster changes and ignore stale menus") {
+    test::ScratchDir scratch("group_pin");
+    GameDir game(scratch.path());
+    Harness t(game);
+    net::PlayerProfile profile;
+    profile.name = "Viewer";
+    t.conn.set_profile_for_test(profile);
+    net::GroupUpdateB group;
+    group.leader = "Leader";
+    group.members.resize(3);
+    group.members[0].name = profile.name;
+    group.members[1].slot = 1;
+    group.members[1].name = "Leader";
+    group.members[2].slot = 2;
+    group.members[2].name = "Other";
+    t.conn.receive_zone_packet_for_test(net::encode(group));
+    auto& pins = t.host.group_indicator_pins;
+    bool enabled = false;
+    t.host.get_option = [&](std::string_view key) { return key == "group_indicators" && enabled ? 1 : 0; };
+    CHECK_FALSE(t.api->child_shown("GroupWindow", "Hailstone_GroupPin1").value_or(true));
+    CHECK_FALSE(t.api->click_child("GroupWindow", "Hailstone_GroupPin1"));
+    CHECK(pins.empty());
+
+    enabled = true;
+    CHECK_FALSE(t.api->click_child("GroupWindow", "Hailstone_GroupPin3"));
+    REQUIRE(t.api->click_child("PlayerWindow", "PlayerHP", "right"));
+    REQUIRE(t.host.menus.size() == 1);
+    CHECK(t.host.menus[0].rows.size() == 5); // no pin for self
+    REQUIRE(t.api->click_child("GroupWindow", "Gauge1", "right"));
+    REQUIRE(t.host.menus[0].rows.size() == 6);
+    const auto& rows = t.host.menus[0].rows;
+    CHECK(rows[1].text == "Show offscreen arrow");
+    CHECK(rows[1].enabled);
+    CHECK_FALSE(rows[1].check);
+    CHECK_FALSE(rows[2].enabled); // not the leader
+    REQUIRE(t.api->menu_click(0, 1));
+    CHECK(pins.pinned("leader"));
+    CHECK(t.api->child_checked("GroupWindow", "Hailstone_GroupPin1").value_or(false));
+    REQUIRE(t.api->click_child("GroupWindow", "Gauge1", "right"));
+    CHECK(t.host.menus[0].rows[1].check);
+    std::swap(group.members[1].name, group.members[2].name);
+    t.conn.receive_zone_packet_for_test(net::encode(group));
+    pins.retain(t.conn.group());
+    CHECK_FALSE(t.api->child_checked("GroupWindow", "Hailstone_GroupPin1").value_or(true));
+    CHECK(t.api->child_checked("GroupWindow", "Hailstone_GroupPin2").value_or(false));
+    REQUIRE(t.api->click_child("GroupWindow", "Hailstone_GroupPin1"));
+    REQUIRE(t.api->menu_click(0, 1));
+    CHECK_FALSE(pins.pinned("Leader"));
+    CHECK(pins.pinned("OTHER"));
+    CHECK(t.conn.world().target_id == 0);
+
+    REQUIRE(t.api->click_child("GroupWindow", "Gauge2", "right"));
+    group.leader = "New";
+    group.members[2].name = "New";
+    group.members[1].name = "Replacement";
+    t.conn.receive_zone_packet_for_test(net::encode(group));
+    pins.retain(t.conn.group());
+    CHECK(pins.empty());
+    REQUIRE(t.api->menu_click(0, 1)); // the previous leader is no longer grouped
+    CHECK(pins.empty());
+    REQUIRE(t.api->click_child("GroupWindow", "Gauge1", "right"));
+    enabled = false;
+    REQUIRE(t.api->menu_click(0, 1));
+    CHECK(pins.empty());
 }
 
 TEST_CASE("Group role menus: self, member rows, permissions and confirmed role checks") {
@@ -1045,15 +1113,15 @@ struct RolePackRig {
         });
     }
     ~RolePackRig() { lua.reset(); }
-    // `before` runs between ImGui's NewFrame and the scripts (a pad focus put on an item, say).
+    // The player handles input after ImGui's NewFrame and before the UI host and scripts.
     void frames(int count, const std::function<void()>& before = {}) {
         for (int i = 0; i < count; ++i) {
             ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
-            t.api->begin_frame();
             // This fixture intentionally replaces legacy bindings after registration (including the whole pad table).
             hailstone::test::sync_ui_api_aliases(lua->state());
             ImGui::NewFrame();
             if (before) before();
+            t.api->begin_frame();
             lua->frame();
             ImGui::Render();
             const bool errors_visible = ImGui::FindWindowByName("UI errors") != nullptr;
@@ -1168,6 +1236,519 @@ constexpr const char* kTextRectHook = R"lua(
 
 } // namespace
 
+TEST_CASE("Minimap: idle fading follows movement, zone and map choices, ignoring heading and game time") {
+    RolePackRig r("modern", {"minimap.lua"});
+    auto& host = r.t.host;
+    host.zone_long_name = "Fixture";
+    host.feet_valid = true;
+    host.game_hour = 5.0f;
+    REQUIRE(r.lua->set_setting("hud.idleFade.fade", "1"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeDelay", "100"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeDuration", "0"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeOpacity", "25"));
+    REQUIRE(r.run(R"lua(
+        local draw = hs.DrawMinimap
+        hs.DrawMinimap = function(...)
+            minimapAlpha = ui.GetStyleAlpha()
+            return draw(...)
+        end
+        return true
+    )lua") == "true");
+    const auto check = [&](int frames, const char* expected) {
+        REQUIRE(r.run("minimapAlpha = nil; return true") == "true");
+        r.frames(frames);
+        CHECK(r.run(expected) == "true");
+    };
+    constexpr auto visible = "return minimapAlpha == 1";
+    constexpr auto idle = "return minimapAlpha == 0.25";
+    check(2, visible);
+    check(10, idle);
+    host.heading += 64.0f;
+    host.game_hour += 0.5f;
+    check(2, idle);
+    for (int axis : {0, 1}) { // Each step restarts the countdown, which runs once the player stops.
+        for (int step = 0; step < 10; ++step) {
+            host.feet[axis] += 1.0f;
+            check(2, visible);
+        }
+        check(10, idle);
+    }
+    ++host.zone_entry; // Re-entering even the same zone is a new view.
+    check(2, visible);
+    check(10, idle);
+    REQUIRE(r.lua->set_setting("minimap.range", "150"));
+    check(2, visible);
+    check(10, idle);
+    REQUIRE(r.lua->set_setting("minimap.rotate", "1"));
+    check(2, visible);
+    check(10, idle);
+    REQUIRE(r.lua->set_setting("hud.idleFade.Minimap", "Custom"));
+    REQUIRE(r.lua->set_setting("hud.fadeOpacity.Minimap", "50"));
+    REQUIRE(r.lua->set_setting("hud.fadeDuration.Minimap", "0"));
+    REQUIRE(r.lua->set_setting("hud.fadeDelay.Minimap", "0"));
+    REQUIRE(r.lua->set_setting("hud.fadeChange.Minimap", "0"));
+    ++host.zone_entry;
+    host.feet[0] += 10.0f;
+    check(2, "return minimapAlpha == 0.5");
+    REQUIRE(r.lua->set_setting("hud.idleFade.Minimap", "Off"));
+    check(2, visible);
+    REQUIRE(r.lua->set_setting("hud.minimap", "0"));
+    check(2, "return minimapAlpha == nil");
+}
+
+TEST_CASE("Click casting: both packs edit bindings and protect reserved shortcuts") {
+    constexpr auto window = "ClickCastingWindow";
+    for (const std::string pack : {"modern", "gamepad"}) {
+        CAPTURE(pack);
+        const bool modern = pack == "modern";
+        RolePackRig r(pack, {"click_casting.lua"});
+        Config config;
+        app::ActionsUi actions(config, r.scratch.path() / "hailstone.ini");
+        r.t.host.actions = &actions;
+        auto& model = actions.click_casting;
+        auto& conn = r.t.conn;
+        net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+        auto table = std::make_shared<game::SpellTable>();
+        REQUIRE(table->parse(mq_test::spell_line({{0, "6101"}, {1, "Fixture Ward"}, {83, "1"}, {98, "5"}})) == 1);
+        conn.set_spell_table_for_test(table);
+        net::GameConnectionTestAccess::spells(conn).gems[1].spell = 6101;
+        r.frames(2);
+        REQUIRE(r.t.api->replaces(window)); // Required for the EQ menu even when the editor is closed.
+        CHECK_FALSE(r.t.api->shown(window));
+        r.t.api->show(window, true);
+        r.frames(3);
+        REQUIRE(r.t.api->shown(window));
+
+        // Observe widget bounds, then send real mouse events through ImGui and the pack's editor.
+        REQUIRE(r.run(R"lua(
+          for _, field in ipairs({"Button", "InvisibleButton", "Checkbox"}) do
+            local original = ui[field]
+            ui[field] = function(id, ...)
+              local value, changed = original(id, ...)
+              if id == wanted then roleTextRect = {ui.GetItemRect()} end
+              return value, changed
+            end
+          end
+          return true
+        )lua") == "true");
+        const auto click = [&](const char* id, int button = ImGuiMouseButton_Left) {
+            CAPTURE(std::string(id));
+            REQUIRE(r.run(std::format("wanted = '{}'; roleTextRect = nil; return true", id)) == "true");
+            r.frames(2);
+            const auto rect = drawn_text_rect(r);
+            REQUIRE(rect.size() == 4);
+            auto& io = ImGui::GetIO();
+            io.AddMousePosEvent((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2);
+            r.frames(2);
+            io.AddMouseButtonEvent(button, true);
+            r.frames(1);
+            io.AddMouseButtonEvent(button, false);
+            r.frames(2);
+        };
+        CHECK_FALSE(model.enabled);
+        // Closing from outside the editor (for example /clickcast) discards only the unsaved draft.
+        click(modern ? "+ Add binding" : "##add");
+        // The first frame over the field can already contain Mouse 4. Deliver the key
+        // before the pack draws, just as the player update does on a fresh HUD frame.
+        constexpr int hot = static_cast<int>(game::KeyCommand::HOT1_1);
+        REQUIRE(r.run(std::format("wanted = '{}'; roleTextRect = nil; return true",
+                                  modern ? "Shift + Left" : "##capture")) == "true");
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(1, 1);
+        r.frames(2);
+        const auto field = drawn_text_rect(r);
+        REQUIRE(field.size() == 4);
+        platform::InputState input;
+        input.focused = true;
+        const auto keys = [&] {
+            CHECK(actions.process_keys(input, true, io.WantCaptureMouse).empty());
+            input.key_events.clear();
+        };
+        for (const bool shift : {false, true}) {
+            CAPTURE(shift);
+            REQUIRE(actions.keymap().bind(hot, 1, game::KeyCombo{0xf1, shift}));
+            io.AddMousePosEvent(1, 1);
+            r.frames(2);
+            r.t.api->begin_frame(false); // an idle update reusing the last paint
+            CHECK(actions.process_keys(input, true).empty());
+            if (shift) {
+                // ImGui splits this modifier and the following pointer move over two paints.
+                io.AddKeyEvent(ImGuiMod_Shift, true);
+                input.key_down[0x2a] = true;
+                input.key_events.push_back({0x2a, true, false});
+            }
+            io.AddMousePosEvent((field[0] + field[2]) / 2, (field[1] + field[3]) / 2);
+            io.AddMouseButtonEvent(3, true);
+            input.key_events.push_back({0xf1, true, false});
+            r.frames(2, keys);
+            CHECK(r.run(std::format("local d = {}_click_casting.draft; return d.button == 3 and d.mods == {} "
+                                    "and d.conflict ~= nil", pack, shift ? 1 : 0)) == "true");
+            io.AddMouseButtonEvent(3, false);
+            input.key_events.push_back({0xf1, false, false});
+            if (shift) {
+                io.AddKeyEvent(ImGuiMod_Shift, false);
+                input.key_down[0x2a] = false;
+                input.key_events.push_back({0x2a, false, false});
+            }
+            r.frames(2, keys);
+            CHECK_FALSE(actions.keymap().held(hot));
+        }
+        r.t.api->show(window, false);
+        CHECK_FALSE(model.recording);
+        REQUIRE(actions.keymap().bind(hot, 1, game::KeyCombo{0xf1}));
+        input.key_events = {{0xf1, true, false}, {0xf1, false, false}};
+        CHECK(actions.process_keys(input, true, true).size() == 2);
+        REQUIRE(actions.keymap().bind(hot, 1, {}));
+        r.frames(2);
+        CHECK_FALSE(r.t.api->shown(window));
+        r.t.api->show(window, true);
+        r.frames(2);
+        click(modern ? "Enable click casting" : "##enabled");
+        click(modern ? "Raid frames" : "##raid");
+        CHECK(model.enabled);
+        CHECK(model.group);
+        CHECK_FALSE(model.raid);
+        click(modern ? "+ Add binding" : "##add");
+        click("Shift"); // The suggested Shift + Left becomes the reserved plain left click.
+        click(modern ? "Save" : "##save");
+        CHECK(model.bindings.empty());
+        click("Ctrl");
+        click(modern ? "Save" : "##save");
+        REQUIRE(model.bindings.size() == 1);
+        REQUIRE(model.find(ImGuiMouseButton_Left, 2));
+        CHECK(model.find(ImGuiMouseButton_Left, 2)->spell == 6101);
+
+        // Warm the populated list, without the probe allocating a rectangle on each draw.
+        REQUIRE(r.run("wanted = nil; return true") == "true");
+        r.frames(30);
+        auto& bytes = core::frame_sections::current_bytes();
+        auto& times = core::frame_sections::current();
+        bytes.clear();
+        times.clear();
+        constexpr int frames = 120;
+        r.frames(frames);
+        const auto editor = [](const auto& row) { return row.first == std::string_view("Lua window Click Casting"); };
+        const auto allocation = std::find_if(bytes.begin(), bytes.end(), editor);
+        const auto time = std::find_if(times.begin(), times.end(), editor);
+        REQUIRE(allocation != bytes.end());
+        REQUIRE(time != times.end());
+        MESSAGE(pack, " Click Casting - ", static_cast<double>(allocation->second) / frames, " B/frame, ",
+                time->second / frames, " ms/frame");
+        CHECK(allocation->second < 512 * frames);
+        bytes.clear();
+        times.clear();
+
+        click(modern ? "+ Add binding" : "##add");
+        click("Shift");
+        click("Ctrl"); // Already assigned. Leave the saved shortcut and this draft intact.
+        click(modern ? "Save" : "##save");
+        CHECK(model.bindings.size() == 1);
+        click(modern ? "Cancel" : "##cancel");
+        click(modern ? "##edit" : "##row");
+        click(modern ? "Ctrl + Left" : "##capture", ImGuiMouseButton_Middle);
+        click(modern ? "Save" : "##save");
+        REQUIRE(model.bindings.size() == 1);
+        REQUIRE(model.find(ImGuiMouseButton_Middle, 0));
+        CHECK(model.find(ImGuiMouseButton_Middle, 0)->spell == 6101);
+        click(modern ? "##edit" : "##row");
+        click(modern ? "Remove" : "##remove");
+        CHECK(model.bindings.empty());
+        if (modern) {
+            r.t.host.close_top_window = true;
+            r.frames(2);
+            CHECK_FALSE(r.t.host.close_top_window);
+        } else {
+            click("##close");
+        }
+        r.frames(3);
+        CHECK_FALSE(r.t.api->shown(window));
+        CHECK(r.t.api->replaces(window));
+    }
+}
+
+TEST_CASE("Click casting: group and raid rows own a bound press through cancellation in both packs") {
+    using Access = net::GameConnectionTestAccess;
+    for (const std::string pack : {"modern", "gamepad"}) {
+        for (const std::string script : {"group.lua", "raid.lua", "hud.lua"}) {
+            const bool modern = pack == "modern";
+            if (modern && script == "hud.lua") continue;
+            CAPTURE(pack);
+            CAPTURE(script);
+            const bool raid = script == "raid.lua";
+            RolePackRig r(pack, {script});
+            Config config;
+            app::ActionsUi actions(config, r.scratch.path() / "hailstone.ini");
+            r.t.host.actions = &actions;
+            auto& model = actions.click_casting;
+            model.enabled = true;
+            model.bindings = {{ImGuiMouseButton_Left, 1, 6101}, {ImGuiMouseButton_Right, 1, 6101},
+                              {ImGuiMouseButton_Middle, 4, 6101}};
+            auto& conn = r.t.conn;
+            Access::state(conn) = net::ConnectionState::InZone;
+            r.group("Leader");
+            if (raid) {
+                game::RaidMember row;
+                row.name = "Willow";
+                row.group = 0;
+                REQUIRE(Access::raid(conn).add(row));
+                Access::raid(conn).active = true;
+            } else {
+                REQUIRE(Access::group(conn).add("Willow", 50, false, ""));
+            }
+            r.t.api->show(raid ? "RaidWindow" : "GroupWindow", true);
+            net::Spawn member;
+            member.name = "Willow";
+            member.spawn_id = 20;
+            member.race = 1;
+            member.hp_percent = 100;
+            member.targetable = member.targetable_with_hotkey = true;
+            conn.receive_zone_packet_for_test(net::encode(member));
+            auto table = std::make_shared<game::SpellTable>();
+            REQUIRE(table->parse(mq_test::spell_line({{0, "6101"}, {1, "Fixture Ward"}, {9, "100"},
+                                                      {83, "1"}, {98, "5"}})) == 1);
+            conn.set_spell_table_for_test(table);
+            auto& gem = Access::spells(conn).gems[0];
+            gem.spell = 6101;
+            REQUIRE(r.run(kTextRectHook) == "true");
+            r.frames(1);
+            if (!modern && script == "group.lua") REQUIRE(r.run("GPSTATE.groupOpen = true; return true") == "true");
+            REQUIRE(r.run("roleTextPrefix = 'Willow'; return true") == "true");
+            r.frames(3);
+            const auto rect = drawn_text_rect(r);
+            REQUIRE(rect.size() == 4);
+            auto& io = ImGui::GetIO();
+            io.AddMousePosEvent(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
+            io.AddKeyEvent(ImGuiMod_Shift, true);
+            r.frames(2);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+            r.frames(1);
+            REQUIRE(model.press);
+            CHECK(model.press->raid == raid);
+            CHECK(model.press->name == member.name);
+            CHECK(model.press->spawn == member.spawn_id);
+            if (!modern) {
+                // Leave the row without crossing the drag threshold. No row gets
+                // a chance to see Shift go up and back down during this excursion.
+                const auto threshold = io.MouseDragThreshold;
+                io.MouseDragThreshold = io.DisplaySize.x + io.DisplaySize.y;
+                io.AddMousePosEvent(1, 1);
+                r.frames(1);
+                io.AddKeyEvent(ImGuiMod_Shift, false);
+                r.frames(1);
+                io.AddKeyEvent(ImGuiMod_Shift, true);
+                io.AddMousePosEvent(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
+                r.frames(2);
+                REQUIRE(model.press);
+                CHECK(model.press->spawn == 0);
+                io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+                r.frames(2);
+                CHECK_FALSE(model.press);
+                CHECK(conn.world().target_id == 0);
+                io.MouseDragThreshold = threshold;
+                io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+                r.frames(1);
+                REQUIRE(model.press);
+                CHECK(model.press->spawn == member.spawn_id);
+            }
+            io.AddKeyEvent(ImGuiMod_Shift, false); // cancel before release, don't fall back to targeting
+            r.frames(1);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            r.frames(2);
+            CHECK_FALSE(model.press);
+            CHECK(conn.world().target_id == 0);
+
+            // Let the modern HUD's Alt-drag handle settle over the row before pressing Middle.
+            io.AddKeyEvent(ImGuiMod_Alt, true);
+            r.frames(3);
+            // A later assignment in the alternate hotbar bank suspends the saved shortcut.
+            constexpr int hot = static_cast<int>(game::KeyCommand::HOT1_1);
+            constexpr game::KeyCombo alt_middle{0xf0, false, false, true};
+            REQUIRE(actions.keymap().bind(hot, 1, alt_middle));
+            io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+            r.frames(1);
+            CHECK_FALSE(model.press);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+            r.frames(2);
+            CHECK(conn.world().target_id == 0);
+
+            REQUIRE(actions.keymap().bind(hot, 1, {}));
+            io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+            r.frames(1);
+            REQUIRE(model.press);
+            CHECK(model.press->binding.button == ImGuiMouseButton_Middle);
+            CHECK(model.press->binding.mods == 4);
+            CHECK(model.press->spawn == member.spawn_id);
+            io.AddKeyEvent(ImGuiMod_Alt, false);
+            r.frames(1);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+            r.frames(2);
+            CHECK_FALSE(model.press);
+            CHECK(conn.world().target_id == 0);
+
+            gem.spell = game::kNoSpell; // a failed bound right click still owns the menu gesture
+            io.AddKeyEvent(ImGuiMod_Shift, true);
+            r.frames(1);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+            r.frames(1);
+            REQUIRE(model.press);
+            CHECK(model.press->spawn == 0);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+            r.frames(2);
+            CHECK_FALSE(model.press);
+            CHECK(r.t.host.menus.empty());
+            CHECK(conn.world().target_id == 0);
+        }
+    }
+}
+
+TEST_CASE("Group indicator pins: Modern stock and custom card pin clicks do not target the member") {
+    RolePackRig r("modern", {"group.lua"});
+    r.group("Leader");
+    auto& conn = r.t.conn;
+    net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+    r.t.api->show("GroupWindow", true);
+    net::Spawn member;
+    member.spawn_id = 20;
+    member.name = "Member";
+    member.race = 1;
+    member.hp_percent = 95;
+    member.targetable = member.targetable_with_hotkey = true;
+    conn.receive_zone_packet_for_test(net::encode(member));
+    bool enabled = false;
+    r.t.host.get_option = [&](std::string_view key) { return key == "group_indicators" && enabled ? 1 : 0; };
+    // Record the real pin's centre, leaving hit testing, dragging and drawing in the pack.
+    REQUIRE(r.run(R"lua(
+      local load = dofile
+      dofile = function(path)
+        local module = load(path)
+        if path == "lib/role_icons.lua" then
+          local draw = module.Pin
+          module.Pin = function(x, y, size, on, ...)
+            roleTextRect = {x, y, size, size}
+            pinChecked = on
+            return draw(x, y, size, on, ...)
+          end
+        end
+        return module
+      end
+      return true
+    )lua") == "true");
+    r.frames(3);
+    CHECK(drawn_text_rect(r).empty());
+    enabled = true;
+    const auto click_pin = [&] {
+        REQUIRE(r.run("roleTextRect = nil; return true") == "true");
+        r.frames(3);
+        const auto rect = drawn_text_rect(r);
+        REQUIRE(rect.size() == 4);
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
+        r.frames(2);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        r.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        r.frames(2);
+        CHECK(conn.world().target_id == 0);
+    };
+    click_pin();
+    CHECK(r.t.host.group_indicator_pins.pinned("Member"));
+    CHECK(r.run("return pinChecked") == "true");
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Apply('Party', 'Class Blocks', false)") == "true");
+    click_pin();
+    CHECK(r.t.host.group_indicator_pins.empty());
+    CHECK(r.run("return pinChecked") == "false");
+}
+
+TEST_CASE("Group indicator pins: showing everyone hides pin controls and preserves selections in both packs") {
+    for (const bool pad : {false, true}) {
+        RolePackRig r(pad ? "gamepad" : "modern", {pad ? "hud.lua" : "group.lua"});
+        r.group("Leader");
+        r.t.api->show("GroupWindow", true);
+        bool all = false;
+        r.t.host.get_option = [&](std::string_view key) {
+            return key == "group_indicators" || (key == "group_indicator_all" && all) ? 1 : 0;
+        };
+        REQUIRE(r.t.api->click_child("GroupWindow", "Hailstone_GroupPin1"));
+        r.frames(3);
+        const auto check = [&] {
+            return r.run("local _, pin = hs.UI.windows.ChildState('GroupWindow', 'Hailstone_GroupPin1'); "
+                         "return tostring(pin)");
+        };
+        REQUIRE(check() == "true");
+        REQUIRE(r.t.api->click_child("GroupWindow", "Gauge1", "right"));
+        REQUIRE(r.t.host.menus.size() == 1);
+        REQUIRE(r.t.host.menus[0].rows.size() == 6);
+        REQUIRE(r.t.host.menus[0].rows[1].check);
+
+        all = true;
+        REQUIRE(r.t.api->menu_click(0, 1)); // an old menu must not clear the saved selection
+        CHECK_FALSE(r.t.api->click_child("GroupWindow", "Hailstone_GroupPin1"));
+        CHECK_FALSE(r.t.api->child_shown("GroupWindow", "Hailstone_GroupPin1").value_or(true));
+        r.frames(2);
+        CHECK(check() == "nil"); // false would draw an unselected pin
+        REQUIRE(r.t.api->click_child("GroupWindow", "Gauge1", "right"));
+        REQUIRE(r.t.host.menus.size() == 1);
+        REQUIRE(r.t.host.menus[0].rows.size() == 5);
+        CHECK(r.t.host.menus[0].rows[1].text == "Main Tank");
+        all = false;
+        r.frames(2);
+        CHECK(check() == "true");
+    }
+}
+
+TEST_CASE("Group indicator pins: warmed group HUDs reuse their Lua storage in both packs") {
+    for (const bool pad : {false, true}) {
+        const auto* pack = pad ? "gamepad" : "modern";
+        RolePackRig r(pack, {pad ? "hud.lua" : "group.lua"});
+        r.group("Leader");
+        auto& conn = r.t.conn;
+        net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+        r.t.api->show("GroupWindow", true);
+        net::Spawn member;
+        member.spawn_id = 20;
+        member.name = "Member";
+        member.race = 1;
+        member.hp_percent = 95;
+        conn.receive_zone_packet_for_test(net::encode(member));
+        bool enabled = false;
+        r.t.host.get_option = [&](std::string_view key) { return key == "group_indicators" && enabled ? 1 : 0; };
+        constexpr int frames = 120;
+        const std::string_view section = pad ? "Lua window HUD Group" : "Lua window Group";
+        auto& bytes = core::frame_sections::current_bytes();
+        auto& times = core::frame_sections::current();
+        const auto sample = [&](bool changing) {
+            auto& actor = conn.world_for_test().spawns.at(20);
+            int step = 0;
+            const auto update = [&] {
+                actor.hp_percent = static_cast<std::uint8_t>(changing ? 90 + (step++ % 10) : 95);
+            };
+            r.frames(30, update);
+            bytes.clear();
+            times.clear();
+            r.frames(frames, update);
+            const auto by_name = [&](const auto& entry) { return entry.first == section; };
+            const auto alloc = std::find_if(bytes.begin(), bytes.end(), by_name);
+            const auto time = std::find_if(times.begin(), times.end(), by_name);
+            REQUIRE(alloc != bytes.end());
+            REQUIRE(time != times.end());
+            MESSAGE(std::format("{} {} {} {} B/frame, {} ms/frame", pack, enabled ? "pinned" : "off",
+                                changing ? "HP changing" : "steady",
+                                static_cast<double>(alloc->second) / frames, time->second / frames));
+            return alloc->second;
+        };
+        const auto off = sample(false);
+        const auto off_changing = sample(true);
+        enabled = true;
+        REQUIRE(r.t.api->click_child("GroupWindow", "Hailstone_GroupPin1"));
+        const auto on = sample(false);
+        const auto on_changing = sample(true);
+        CHECK(on <= off + 32 * frames);
+        CHECK(on_changing <= off_changing + 32 * frames);
+        bytes.clear();
+        times.clear();
+    }
+}
+
 TEST_CASE("Modern Group: clicking the pet bar targets the pet and clicking the owner bar targets the member") {
     RolePackRig r("modern", {"group.lua"});
     r.group("Leader");
@@ -1241,6 +1822,119 @@ TEST_CASE("Modern Group: clicking the pet bar targets the pet and clicking the o
     CHECK(conn.world().target_id == member.spawn_id);
     click_bar("group.hp1");
     CHECK(conn.world().target_id == member.spawn_id);
+}
+
+TEST_CASE("Unit Frame Manager: per-frame fades keep the stock look and follow Apply and Discard") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    const auto settings = r.scratch.path() / "character.txt";
+    r.lua->set_character_settings(settings);
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.Open('Party', 'Frame', 'Visibility')
+      for _, id in ipairs(uf.frames) do
+        local c = uf.DraftPreview(id)
+        assert(c.fadeMode == 'Use global' and c.fadeHover and c.fadeChange and c.fadeOpacity == 20)
+        assert(c.fadeDelay == 3000 and c.fadeDuration == 500)
+        assert(not c.fadeCombat and not c.fadeTarget and not c.fadePet)
+        assert(uf.EditDraft(id, 'fadeMode', 'Custom') and uf.IsStock(id, true))
+        assert(uf.Value(id, 'fadeMode') == 'Use global')
+      end
+      uf.DiscardDraft()
+      assert(uf.DraftChanges() == 0 and uf.DraftValue('Party', 'fadeMode') == 'Use global')
+      assert(uf.EditDraft('Party', 'fadeMode', 'Custom'))
+      assert(uf.EditDraft('Party', 'fadeHover', false))
+      assert(uf.EditDraft('Party', 'fadeCombat', true))
+      assert(uf.EditDraft('Party', 'fadeDelay', 4200))
+      assert(not uf.EditDraft('Party', 'fadeDelay', -1))
+      assert(not uf.EditDraft('Party', 'fadeOpacity', 101))
+      assert(uf.ApplyDraft())
+      local opts = { managed = 'Party' }
+      assert(not uf.HudConfig(opts) and opts.idleFade and opts.idleFade.fadeCombat)
+      assert(opts.idleFade.fadeDelay == 4200 and not opts.idleFade.fadeHover)
+      assert(uf.Value('Player', 'fadeMode') == 'Use global' and uf.IsStock('Party'))
+      return true
+    )lua") == "true");
+    r.frames(2);
+    ui::lua::LuaUi saved({}, r.scratch.path() / "pack.txt");
+    saved.set_character_settings(settings);
+    const auto layout = saved.setting("hud.unitFrames.v2");
+    CHECK(layout.find("fadeDelay=4200;") != std::string::npos);
+    CHECK(layout == r.lua->setting("hud.unitFrames.v2"));
+}
+
+TEST_CASE("Unit Frame Manager: saved fades override the live UI default until reset") {
+    RolePackRig r("modern", {"player.lua"});
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      assert(uf.Restore("2:Player;Hailstone Default;fade=true;fadeOpacity=35;|Party;Hailstone Default;fade=false;"))
+      local player, party = { managed = 'Player' }, { managed = 'Party' }
+      assert(not uf.HudConfig(player) and player.idleFade.fadeOpacity == 35)
+      assert(not uf.HudConfig(party) and not party.idleFade and not party.fadeOff)
+      assert(ui.SetSetting('hud.idleFade.fade', '1') and ui.SetSetting('hud.idleFade.fadeOpacity', '45'))
+      uf.HudConfig(party)
+      assert(party.idleFade.fadeOpacity == 45 and party.fadeValues)
+      uf.HudConfig(player)
+      assert(player.idleFade.fadeOpacity == 35)
+      assert(uf.Edit('Player', 'fadeMode', 'Use global'))
+      assert(uf.Edit('Party', 'fadeMode', 'Off'))
+      assert(ui.SetSetting('hud.idleFade.fadeOpacity', '55'))
+      uf.HudConfig(player)
+      uf.HudConfig(party)
+      assert(player.idleFade.fadeOpacity == 55 and not party.idleFade and party.fadeOff)
+      assert(uf.Edit('Player', 'fadeMode', 'Custom'))
+      uf.HudConfig(player)
+      return player.idleFade.fadeOpacity == 35
+    )lua") == "true");
+}
+
+TEST_CASE("Unit Frame Manager: pet effects wake an idle frame without timer or hit-count noise") {
+    RolePackRig r("modern", {"pet.lua"});
+    seed_pet_window(r);
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.EditDraft('Pet', 'fadeMode', 'Custom'))
+      assert(uf.EditDraft('Pet', 'fadeHover', false))
+      assert(uf.EditDraft('Pet', 'fadeDelay', 100))
+      assert(uf.EditDraft('Pet', 'fadeDuration', 0))
+      assert(uf.EditDraft('Pet', 'fadeOpacity', 25))
+      assert(uf.ApplyDraft())
+      local text = ui.DrawText
+      ui.DrawText = function(x, y, r, g, b, a, value, ...)
+        if value == 'Fixture Pet' then petAlpha = ui.GetStyleAlpha() end
+        return text(x, y, r, g, b, a, value, ...)
+      end
+      return true
+    )lua") == "true");
+    const auto check_alpha = [&](int frames, const char* expected) {
+        REQUIRE(r.run("petAlpha = nil; return true") == "true");
+        r.frames(frames);
+        CHECK(r.run(expected) == "true");
+    };
+    const auto effect = [&](bool present) {
+        net::BuffIcons buffs;
+        buffs.entity_id = 21;
+        buffs.all_buffs = 1;
+        if (present) buffs.entries = {{7, 11, 7, 3, "Caster"}};
+        auto packet = net::encode(buffs, false);
+        packet.opcode = net::to_wire(net::Op::PetBuffWindow);
+        r.t.conn.receive_zone_packet_for_test(packet);
+    };
+    constexpr auto idle = "return petAlpha == 0.25";
+    constexpr auto visible = "return petAlpha == 1";
+    check_alpha(2, visible);
+    check_alpha(10, idle);
+    effect(true); // Same spell and slot, new timer and hit count.
+    check_alpha(2, idle);
+    effect(false);
+    check_alpha(2, visible);
+    check_alpha(10, idle);
+    effect(true);
+    check_alpha(2, visible);
+    check_alpha(10, idle);
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Pet', 'fadeChange', false)") == "true");
+    effect(false);
+    check_alpha(2, idle);
 }
 
 TEST_CASE("Unit Frame Manager: Party presets keep exact readouts and member and pet actions") {
@@ -1569,6 +2263,190 @@ TEST_CASE("Unit Frame Manager: Pet presets and edits change the native Pet HUD a
     r.frames(3);
     CHECK(panel->Active);
     CHECK(r.run("return petText['No pet'] == true") == "true");
+
+    // Hidden in the manager: Stock goes, a dashboard has its own design and stays.
+    REQUIRE(r.run(R"lua(
+      local uf = dofile('lib/unit_frames.lua')
+      uf.BeginDraft()
+      assert(uf.EditDraft('Pet', 'hidden', true))
+      return uf.ApplyDraft() ~= false
+    )lua") == "true");
+    r.frames(3);
+    CHECK_FALSE(panel->Active);
+    REQUIRE(r.lua->set_setting("pet.layout", "Compact"));
+    r.frames(3);
+    CHECK(panel->Active);
+}
+
+TEST_CASE("Modern Pet: dashboard layouts share the pet and keep the stock window intact") {
+    constexpr auto scene = "assets/e3bb14f8e43f3c542d9539767094d09c1b7be0228d8875ba81a9e61f5f802b17.png";
+    const auto decoded = ui::read_interface_content(scene, fs::path(__FILE__).parent_path().parent_path()
+                                                               / "ui" / "modern" / scene);
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->width == 1248);
+    CHECK(decoded->height == 208);
+    RolePackRig r("modern", {"pet.lua"});
+    seed_pet_window(r);
+    REQUIRE(r.run(R"lua(
+      local hit, draw = ui.InvisibleButton, ui.DrawText
+      hits, labels = {}, {}
+      ui.InvisibleButton = function(id, ...)
+        local pressed = hit(id, ...)
+        hits[id] = true
+        if id == wanted then wanted = nil; return true end
+        return pressed
+      end
+      ui.DrawText = function(x,y,r,g,b,a,value,...)
+        labels[value] = true
+        return draw(x,y,r,g,b,a,value,...)
+      end
+      return true
+    )lua") == "true");
+    const auto draw = [&](std::string_view key, std::string_view hit = "") {
+        if (!key.empty()) REQUIRE(r.lua->set_setting("pet.layout", std::string(key)));
+        REQUIRE(r.run(std::format("hits, labels, wanted = {{}}, {{}}, '{}'; return true", hit)) == "true");
+        r.frames(3);
+        CHECK(r.run("return wanted == '' or wanted == nil") == "true");
+        const auto* window = ImGui::FindWindowByName("###modern.PetInfoWindow");
+        REQUIRE(window);
+        return window->Size;
+    };
+    const auto stock = draw("");
+    CHECK(stock.x == doctest::Approx(240));
+    CHECK(r.run("return hits['##Pet0_Button'] and not hits['##PetCommand_attack']") == "true");
+    REQUIRE(r.run(R"lua(
+      local picker = dofile('lib/pet_layout.lua')
+      function toggleBanner()
+        local item = ui.MenuItem
+        ui.MenuItem = function(label) return label == 'Show banner' end
+        picker.BannerMenu()
+        ui.MenuItem = item
+        return ui.GetSetting('pet.dashboard.portrait')
+      end
+      return true
+    )lua") == "true");
+    for (std::string_view layout : {"Commands", "Compact", "Pack"}) {
+        INFO(layout);
+        const auto small = draw(layout);
+        CHECK(r.run(R"lua(
+          return hits['##pethp'] and hits['##petfold'] and hits['##petMoreButton']
+            and hits['##PetCommand_attack'] and hits['##PetCommand_back']
+            and labels['Fixture Pet'] and labels['80%'] and labels['Fixture Target'] and labels['36%']
+        )lua") == "true");
+        REQUIRE(r.run("return toggleBanner()") == "1");
+        const auto banner = draw("");
+        CHECK(banner.y >= small.y + 30);
+        CHECK(banner.x > small.x);
+        REQUIRE(r.run("return toggleBanner()") == "0");
+        const auto restored = draw("");
+        CHECK(restored.x == small.x);
+        CHECK(restored.y == small.y);
+    }
+    CHECK(draw("Stock").y == stock.y);
+    // Pick the new layout through the same combo that Options uses, without closing the HUD.
+    REQUIRE(r.run(R"lua(
+      local picker = dofile('lib/pet_layout.lua')
+      local begin, item, finish = ui.BeginCombo, ui.Selectable, ui.EndCombo
+      ui.BeginCombo = function(_, current) return current == 'Stock' end
+      ui.Selectable = function(label) return label == 'Commands' end
+      ui.EndCombo = function() end
+      picker.Combo()
+      ui.BeginCombo, ui.Selectable, ui.EndCombo = begin, item, finish
+      return picker.Current() == 'Commands'
+    )lua") == "true");
+    const auto full = draw("");
+    CHECK(r.run(R"lua(
+      return hits['##PetCommand_attack'] and hits['##PetCommand_back'] and hits['##PetCommand_sit']
+        and hits['##PetCommand_focus'] and hits['##PetBuff0'] and not hits['##Pet2HPGauge']
+        and labels['Fixture Pet'] and labels['80%'] and labels['Fixture Target'] and labels['36%']
+    )lua") == "true");
+    draw("", "##petList");
+    CHECK(r.run("return labels['Fixture Ward'] and labels['Icons']") == "true");
+    const auto folded = draw("", "##petfold");
+    CHECK(folded.y < full.y);
+    REQUIRE(r.run("hits = {}; return true") == "true");
+    r.frames(1);
+    CHECK(r.run("return hits['##PetCommand_attack'] and hits['##PetCommand_back'] and not hits['##PetCommand_sit']") == "true");
+    draw("", "##petfold");
+    const auto compact = draw("Compact");
+    CHECK(compact.x < full.x);
+    CHECK(compact.y < full.y);
+    CHECK(r.run("return hits['##PetCommand_taunt'] and hits['##PetCommand_hold'] and not hits['##PetCommand_sit']") == "true");
+    CHECK(draw("Pack", "##Pet2HPGauge").x > full.x);
+    CHECK(r.t.conn.target() == 22);
+    CHECK(r.run("return select(2, hs.UI.windows.ChildState('PetInfoWindow', 'Pet2HPGauge'))") == "true");
+    CHECK(r.run("return labels['Other Pet'] and labels['55%'] and hits['##PetCommand_focus']") == "true");
+    draw("", "##pethp");
+    CHECK(r.t.conn.target() == 21);
+    CHECK(r.run("return select(2, hs.UI.windows.ChildState('PetInfoWindow', 'Pet2HPGauge'))") == "false");
+    net::BuffIcons effects;
+    effects.entity_id = 21;
+    effects.all_buffs = 1;
+    for (std::uint32_t slot = 0; slot < net::kPetBuffWindowSlots; ++slot)
+        effects.entries.push_back({slot, 11, 10, 0, "Caster"});
+    auto update = net::encode(effects, false);
+    update.opcode = net::to_wire(net::Op::PetBuffWindow);
+    r.t.conn.receive_zone_packet_for_test(update);
+    draw("", "##petPrevious");
+    CHECK(r.run("return labels['Effects  97'] and hits['##PetBuff96'] and labels['7 / 7']") == "true");
+    REQUIRE(r.run(R"lua(
+      local picker = dofile('lib/pet_layout.lua')
+      local begin, item, finish = ui.BeginMenu, ui.MenuItem, ui.EndMenu
+      ui.BeginMenu = function(label) return label == 'Pet layout' end
+      ui.MenuItem = function(label) return label == 'Stock' end
+      ui.EndMenu = function() end
+      picker.Menu()
+      ui.BeginMenu, ui.MenuItem, ui.EndMenu = begin, item, finish
+      return picker.Current() == 'Stock'
+    )lua") == "true");
+    CHECK(draw("").x == stock.x);
+    CHECK(r.run("return hits['##Pet0_Button'] and not hits['##PetCommand_attack']") == "true");
+    CHECK(draw("unrecognized").x == stock.x);
+}
+
+TEST_CASE("Gamepad Pet: the live dialog opens each dashboard with the expected commands and targets") {
+    RolePackRig r("gamepad", {"pet.lua"});
+    seed_pet_window(r);
+    r.frames(1); // Load the controller pack and its main menu's Pet action.
+    REQUIRE(r.run(R"lua(
+      assert(GPSTATE.openPet())
+      local button = ui.InvisibleButton
+      ui.InvisibleButton = function(id, w, h, ...)
+        petButtons[id] = true
+        return button(id, w, h, ...)
+      end
+      return true
+    )lua") == "true");
+    for (const auto* layout : {"Stock", "Commands", "Compact", "Pack"}) {
+        INFO(layout);
+        REQUIRE(r.lua->set_setting("pet.layout", layout));
+        REQUIRE(r.run("petButtons = {}; return true") == "true");
+        r.frames(15);
+        REQUIRE(ImGui::FindWindowByName("Pet"));
+        CHECK(r.run(R"lua(
+          local style = ui.GetSetting('pet.layout')
+          local stock = style == 'Stock'
+          return petButtons['##pethp'] and (not not petButtons['##Pet2HPGauge']) == (stock or style == 'Pack')
+            and (not not petButtons['##Pet0_Button']) == stock
+            and (stock or (petButtons['##PetCommand_attack'] and petButtons['##PetCommand_back']
+              and petButtons['##PetCommand_more'] and (not not petButtons['##PetCommand_sit']) == (style ~= 'Compact')))
+        )lua") == "true");
+        auto& bytes = core::frame_sections::current_bytes();
+        auto& times = core::frame_sections::current();
+        bytes.clear();
+        times.clear();
+        constexpr int frames = 180;
+        r.frames(frames);
+        const auto pet = [](const auto& row) { return row.first == std::string_view("Lua window Pet"); };
+        const auto allocation = std::find_if(bytes.begin(), bytes.end(), pet);
+        const auto time = std::find_if(times.begin(), times.end(), pet);
+        REQUIRE(allocation != bytes.end());
+        REQUIRE(time != times.end());
+        MESSAGE("Gamepad ", layout, " - ", static_cast<double>(allocation->second) / frames, " B/frame, ",
+                time->second / frames, " ms/frame");
+        bytes.clear();
+        times.clear();
+    }
 }
 
 TEST_CASE("Unit Frame Manager: warmed Pet HUD and editor draws reuse their Lua allocations") {
@@ -1608,6 +2486,18 @@ TEST_CASE("Unit Frame Manager: warmed Pet HUD and editor draws reuse their Lua a
     REQUIRE(ImGui::FindWindowByName("###modern.PetInfoWindow"));
     sample("Stock Pet", pet_section);
     sample("Stock Pet with changing HP", pet_section, true);
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Pet', 'fadeMode', 'Custom')") == "true");
+    r.frames(240); // Reach idle opacity with the default hold and transition.
+    sample("Stock Pet with idle fade", pet_section);
+    sample("Stock Pet with idle fade and changing HP", pet_section, true);
+    REQUIRE(r.run("return dofile('lib/unit_frames.lua').Edit('Pet', 'fadeMode', 'Use global')") == "true");
+    for (const auto* layout : {"Commands", "Compact", "Pack"}) {
+        REQUIRE(r.lua->set_setting("pet.layout", layout));
+        r.frames(30);
+        sample(layout, pet_section);
+        sample(std::string(layout) + " with changing HP", pet_section, true);
+    }
+    REQUIRE(r.lua->set_setting("pet.layout", "Stock"));
     REQUIRE(r.run("dofile('lib/unit_frames.lua').Open('Player'); return true") == "true");
     r.frames(30);
     REQUIRE(ImGui::FindWindowByName("Unit Frame Manager##hailstone"));
@@ -2506,6 +3396,238 @@ TEST_CASE("Unit Frame Manager: cached clipping follows a font face change at the
     )lua") == "true");
 }
 
+TEST_CASE("Unit Frame Manager: assist source and visibility survive preset changes and apply only with the draft") {
+    RolePackRig r("modern", {"unit_frame_manager.lua"});
+    REQUIRE(r.run(R"lua(
+      local uf = dofile("lib/unit_frames.lua")
+      uf.Open("Target", "Frame", "Visibility")
+      local combo = ui.BeginCombo
+      ui.BeginCombo = function(id, caption, ...)
+        if id == "##uf-assistSource" then sourceCaption = caption end
+        return combo(id, caption, ...)
+      end
+      return true
+    )lua") == "true");
+    r.frames(3);
+    REQUIRE(r.run(R"lua(
+      local uf = dofile("lib/unit_frames.lua")
+      assert(sourceCaption == "Auto (raid then group)")
+      for _, preset in ipairs(uf.presets) do
+        assert(uf.StagePreset("Target", preset))
+        local c = uf.DraftPreview("Target")
+        assert(c.showAssistMismatch and c.assistSource == "auto", preset)
+      end
+      assert(uf.EditDraft("Target", "showAssistMismatch", false))
+      assert(uf.EditDraft("Target", "assistSource", "raid2"))
+      for _, preset in ipairs(uf.presets) do
+        assert(uf.StagePreset("Target", preset, true))
+        local c = uf.DraftPreview("Target")
+        assert(not c.showAssistMismatch and c.assistSource == "raid2", preset)
+      end
+      assert(uf.StagePreset("Target", "Hailstone Default", true))
+      assert(uf.IsStock("Target", true))
+      return uf.Preview("Target").assistSource == "auto" and uf.Preview("Target").showAssistMismatch
+    )lua") == "true");
+    r.frames(2);
+    CHECK(r.run(R"lua(
+      local uf = dofile("lib/unit_frames.lua")
+      assert(sourceCaption == "Raid MA 2" and uf.ApplyDraft())
+      assert(uf.Get("Target") == nil)
+      local c = uf.Preview("Target")
+      return c.assistSource == "raid2" and not c.showAssistMismatch
+    )lua") == "true");
+}
+
+TEST_CASE("Target HUD: assist mismatch names the confirmed target in both packs and every Modern preset") {
+    for (bool modern : {true, false}) {
+        CAPTURE(modern);
+        RolePackRig r(modern ? "modern" : "gamepad", {modern ? "target.lua" : "hud.lua"});
+        auto& conn = r.t.conn;
+        net::GameConnectionTestAccess::state(conn) = net::ConnectionState::InZone;
+        net::PlayerProfile profile;
+        profile.name = "Leader";
+        profile.expansions = 0x40;
+        conn.set_profile_for_test(profile);
+        net::GroupUpdateB group;
+        group.leader = "Leader";
+        group.members.resize(2);
+        group.members[0].name = "Leader";
+        group.members[1].slot = 1;
+        group.members[1].name = "Caller";
+        group.members[1].main_assist = 1;
+        conn.receive_zone_packet_for_test(net::encode(group));
+        auto& world = conn.world_for_test();
+        world.player_id = 10;
+        world.target_id = 11;
+        for (std::uint32_t id : {10u, 11u, 12u}) {
+            auto& actor = world.spawns[id];
+            actor.id = id;
+            actor.name = id == 10 ? "Leader" : id == 11 ? "a_guard01" : "a_shaman02";
+            actor.is_npc = id != 10;
+            actor.hp_percent = 78;
+        }
+        const auto confirm = [&](std::uint32_t id) {
+            conn.receive_zone_packet_for_test(net::encode_mark_npc(net::Op::SetGroupTarget, {id, 0, ""}));
+        };
+        r.t.api->show("TargetWindow", true);
+        const auto measure = [&](std::string_view scenario) {
+            const std::string_view section = modern ? "Lua window Target" : "Lua window HUD Target";
+            constexpr int frames = 120;
+            r.frames(20);
+            auto& bytes = core::frame_sections::current_bytes();
+            auto& times = core::frame_sections::current();
+            bytes.clear();
+            times.clear();
+            r.frames(frames);
+            const auto matches = [&](const auto& row) { return row.first == section; };
+            const auto allocation = std::find_if(bytes.begin(), bytes.end(), matches);
+            const auto time = std::find_if(times.begin(), times.end(), matches);
+            REQUIRE(allocation != bytes.end());
+            REQUIRE(time != times.end());
+            MESSAGE(section, " ", scenario, " - ", static_cast<double>(allocation->second) / frames,
+                    " B/frame, ", time->second / frames, " ms/frame");
+            if (modern) CHECK(allocation->second < 512 * frames);
+            bytes.clear();
+            times.clear();
+        };
+        measure("no assist");
+        confirm(12);
+        measure("off assist");
+        auto& tot = world.spawns[13];
+        tot.id = 13;
+        tot.name = "Corvan";
+        tot.hp_percent = 87;
+        ByteWriter target_of_target;
+        target_of_target.le<std::uint32_t>(13);
+        conn.receive_zone_packet_for_test(net::AppPacket(net::to_wire(net::Op::TargetHoTT), target_of_target.take()));
+        // A top-anchored frame exposes a jump that the default bottom-aligned layout can hide.
+        if (modern) REQUIRE(r.lua->set_setting("hud.pos.TargetWindow", "240,100"));
+        REQUIRE(r.run(R"lua(
+          local draw = ui.DrawText
+          ui.DrawText = function(x, y, red, green, blue, alpha, text, ...)
+            if text == "a shaman" then assistY = y end
+            if text == "Off assist" or text == "Off assist   |   MA" then warningY = y end
+            if text:find("a guard", 1, true) then guardY, guardAlpha = y, ui.GetStyleAlpha() end
+            return draw(x, y, red, green, blue, alpha, text, ...)
+          end
+          local button = ui.InvisibleButton
+          ui.InvisibleButton = function(id, ...)
+            local pressed = button(id, ...)
+            if id == "##tot" or id == "##unitframe.target.totHealth" then
+              totHit = {ui.GetItemRect()}
+            end
+            return pressed
+          end
+          return true
+        )lua") == "true");
+        const auto check = [&](bool shown) {
+            REQUIRE(r.run("assistY, warningY, guardY, totHit = nil, nil, nil, nil; return true") == "true");
+            r.frames(2);
+            if (shown)
+                CHECK(r.run("return warningY and assistY and guardY and assistY < guardY") == "true");
+            else
+                CHECK(r.run("return guardY and not warningY and not assistY") == "true");
+        };
+        const auto check_stable = [&] {
+            confirm(12);
+            check(true);
+            REQUIRE(r.run("offY, offHit = guardY, totHit; return offHit ~= nil") == "true");
+            confirm(11);
+            check(false);
+            CHECK(r.run(R"lua(
+              if not totHit or guardY ~= offY then return false end
+              for i = 1, 4 do if totHit[i] ~= offHit[i] then return false end end
+              return true
+            )lua") == "true");
+        };
+        check_stable();
+        confirm(0);
+        check(false);
+
+        // Lua doesn't intern long strings. Both packs must return the full previous name to the
+        // binding, even if the label is clipped, and release it when the comparison clears.
+        auto& named = world.spawns[14];
+        named.id = 14;
+        named.is_npc = true;
+        named.name = "a_wandering_guardian_of_the_frozen_mountain_pass01";
+        confirm(14);
+        measure("long assist name");
+        REQUIRE(r.run(R"lua(
+          local read = hs.AssistMismatch
+          hs.AssistMismatch = function(source, previous)
+            previousAssist = previous
+            return read(source, previous)
+          end
+          return true
+        )lua") == "true");
+        r.frames(1);
+        CHECK(r.run("return previousAssist") == "a wandering guardian of the frozen mountain pass");
+        if (!modern) {
+            REQUIRE(r.run(R"lua(
+              local theme = dofile("lib/theme.lua")
+              local fit = theme.fit
+              assistFits = 0
+              theme.fit = function(text, width)
+                if text == previousAssist then assistFits = assistFits + 1 end
+                return fit(text, width)
+              end
+              return true
+            )lua") == "true");
+            r.frames(2);
+            CHECK(r.run("return assistFits") == "0");
+            auto& display = ImGui::GetIO().DisplaySize;
+            const auto original = display;
+            display = ImVec2(1920, 1080);
+            r.frames(2);
+            display = original;
+            CHECK(r.run("return assistFits") == "1");
+            confirm(12);
+            check(true); // switching directly to another MA target also refits its name
+        }
+        confirm(0);
+        r.frames(2);
+        CHECK(r.run("return previousAssist == nil") == "true");
+        if (!modern) continue;
+        const int presets = std::stoi(r.run("uf = dofile('lib/unit_frames.lua'); return #uf.presets"));
+        // A change of assist alone wakes the stock frame when idle fading follows displayed values.
+        REQUIRE(r.run(R"lua(
+          uf.BeginDraft()
+          assert(uf.EditDraft('Target', 'assistSource', 'group'))
+          assert(uf.EditDraft('Target', 'fadeMode', 'Custom'))
+          assert(uf.EditDraft('Target', 'fadeHover', false))
+          assert(uf.EditDraft('Target', 'fadeDelay', 100))
+          assert(uf.EditDraft('Target', 'fadeDuration', 0))
+          assert(uf.EditDraft('Target', 'fadeOpacity', 25))
+          return uf.ApplyDraft() and uf.IsStock('Target')
+        )lua") == "true");
+        r.frames(10);
+        CHECK(r.run("return guardAlpha == 0.25") == "true");
+        confirm(12);
+        check(true);
+        CHECK(r.run("return guardAlpha == 1") == "true");
+        r.frames(10);
+        CHECK(r.run("return guardAlpha == 0.25") == "true");
+        confirm(11);
+        check(false);
+        CHECK(r.run("return guardAlpha == 1") == "true");
+        REQUIRE(r.run("return uf.Edit('Target', 'assistSource', 'auto')") == "true");
+        REQUIRE(presets > 1);
+        for (int i = 1; i <= presets; ++i) {
+            const auto name = r.run(std::format("return uf.presets[{}]", i));
+            CAPTURE(name);
+            REQUIRE(r.run(std::format("return uf.Apply('Target', uf.presets[{}])", i)) == "true");
+            check_stable();
+        }
+        confirm(12);
+        REQUIRE(r.run("return uf.Edit('Target', 'assistSource', 'raid')") == "true");
+        check(false);
+        REQUIRE(r.run("return uf.Edit('Target', 'assistSource', 'group')") == "true");
+        check(true);
+        REQUIRE(r.run("return uf.Edit('Target', 'showAssistMismatch', false)") == "true");
+        check(false);
+    }
+}
+
 TEST_CASE("Unit Frame Manager: the stock Target restores con, HP, Target of Target, aggro and effects") {
     RolePackRig r("modern", {"player.lua", "target.lua"});
     net::GameConnectionTestAccess::state(r.t.conn) = net::ConnectionState::InZone;
@@ -2667,8 +3789,11 @@ TEST_CASE("Unit Frame Manager: the stock Target restores con, HP, Target of Targ
     const auto* tw = ImGui::FindWindowByName("###modern.TargetWindow");
     REQUIRE(pw);
     REQUIRE(tw);
+    // Anchors include the reserved assist row. While empty it is outside the window that takes clicks.
+    const auto anchored_y = [&] { return std::stof(r.run("local _, y = ui.managed_frame_rect('Target'); return y")); };
     CHECK(tw->Pos.x == doctest::Approx(pw->Pos.x));
-    CHECK(tw->Pos.y == doctest::Approx(pw->Pos.y + pw->Size.y + 8));
+    CHECK(anchored_y() == doctest::Approx(pw->Pos.y + pw->Size.y + 8));
+    CHECK(tw->Pos.y == doctest::Approx(anchored_y() + 30));
 
     const auto addon = r.scratch.path() / "anchored-addon";
     fs::create_directory(addon);
@@ -2686,7 +3811,8 @@ TEST_CASE("Unit Frame Manager: the stock Target restores con, HP, Target of Targ
     )lua") == "true");
     r.frames(2);
     CHECK(tw->Pos.x == doctest::Approx(310));
-    CHECK(tw->Pos.y == doctest::Approx(228));
+    CHECK(anchored_y() == doctest::Approx(228));
+    CHECK(tw->Pos.y == doctest::Approx(anchored_y() + 30));
     r.lua->set_folders({});
     r.frames(2);
     CHECK(r.run("return ui.managed_frame_rect(fixtureKey) == nil") == "true");
@@ -3621,6 +4747,16 @@ TEST_CASE("Group role UI packs: Y on a gamepad Group window row opens that membe
     REQUIRE(ImGui::GetCurrentContext()->NavWindow);
     CHECK(ImGui::GetCurrentContext()->NavWindow->RootWindow == menu);
 
+    r.t.host.get_option = [](std::string_view key) { return key == "group_indicators" ? 1 : 0; };
+    press_y_on("##m1");
+    REQUIRE(r.t.host.menus.size() == 1);
+    REQUIRE(r.t.host.menus[0].rows.size() == 6);
+    CHECK(r.t.host.menus[0].rows[1].text == "Show offscreen arrow");
+    REQUIRE(r.t.api->menu_click(0, 1));
+    r.frames(2);
+    CHECK(r.t.host.group_indicator_pins.pinned("Member"));
+    CHECK(r.t.conn.world().target_id == 0);
+
     // The player's own row (first in a group) opens the player's role menu.
     press_y_on("##self");
     REQUIRE(r.t.host.menus.size() == 1);
@@ -4374,6 +5510,42 @@ TEST_CASE("Options window: the Colors page saves a user colour to the character'
         CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == eqclient);
     }
     fs::remove_all(root);
+}
+
+TEST_CASE("Options window: group indicator colours pick independent RGB values and reset just their palette") {
+    test::ScratchDir scratch("ui_windows_group_colors");
+    GameDir game(scratch.path());
+    Harness t(game);
+    static constexpr std::pair<const char*, const char*> colors[] = {
+        {"GroupIndicatorColorAbove", "group_indicator_color_above"},
+        {"GroupIndicatorColorLevel", "group_indicator_color_level"},
+        {"GroupIndicatorColorBelow", "group_indicator_color_below"},
+        {"GroupIndicatorColorText", "group_indicator_color_text"},
+        {"GroupIndicatorColorPanel", "group_indicator_color_panel"}};
+    std::map<std::string, int, std::less<>> options{{"qol_color_label", 0x445566}};
+    t.host.find_option = [&](std::string_view key) -> std::optional<int> {
+        const auto found = options.find(key);
+        return found == options.end() ? std::nullopt : std::optional<int>(found->second);
+    };
+    t.host.set_option = [&](std::string_view key, int value) { options[std::string(key)] = value; };
+    CHECK(t.api->click_child("OptionsWindow", "GroupIndicatorColorAbove")); // no such option yet
+    CHECK_FALSE(t.host.color_pick);
+    for (const auto& [id, key] : colors) {
+        options[key] = 0x112233;
+        REQUIRE(t.api->click_child("OptionsWindow", id));
+        REQUIRE(t.host.color_pick);
+        CHECK(t.host.color_pick->rgb == 0x112233u);
+        t.host.color_pick->done(0xff00aa55u);
+        CHECK(options[key] == 0x00aa55);
+        t.host.color_pick.reset();
+    }
+    CHECK_FALSE(t.api->click_child("OptionsWindow", "GroupIndicatorColorText", "right"));
+    CHECK(t.api->click_child("OptionsWindow", "GroupIndicatorColorUnknown"));
+    CHECK_FALSE(t.host.color_pick);
+    REQUIRE(t.api->click_child("OptionsWindow", "GroupIndicatorColorDefault"));
+    for (const auto& color : colors) CHECK(options[color.second] == -1);
+    CHECK(options["qol_color_label"] == 0x445566);
+    CHECK(options.size() == 6);
 }
 
 TEST_CASE("Options window: the target ring's colour buttons pick a con's colour and put them all back") {
@@ -5674,6 +6846,25 @@ TEST_CASE("Hotbar Manager HUD: server combat, target and pet state drive visibil
     click();
     CHECK(presses == 1);
 
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.fade", "1"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.fadeOpacity", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.fadeDelay", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.fadeDuration", "0"));
+    REQUIRE(r.run(R"lua(
+      local info = hs.HotButtonInfo
+      hs.HotButtonInfo = function(w, ...)
+        if w == "HotButtonWnd" then barAlpha = ui.GetStyleAlpha() end
+        return info(w, ...)
+      end
+      return true
+    )lua") == "true");
+    io.AddMousePosEvent(1, 1);
+    r.frames(6);
+    CHECK(r.run("return barAlpha < .002") == "true");
+    CHECK(hover().empty());
+    CHECK(r.run("return barAlpha == 1") == "true");
+    CHECK_FALSE(io.WantCaptureMouse);
+
     REQUIRE(r.lua->set_setting("hud.hotbar.1.showIn", "In combat"));
     r.frames(2);
     CHECK(shown());
@@ -5896,6 +7087,296 @@ return a[1] > b[1] and a[2] < c[2] and a[3] - a[1] > savedBox[3] - savedBox[1] a
     io.AddMousePosEvent(center.x, center.y);
     r.frames(40);
     CHECK(r.run("return math.abs(rendered.text.Sit[1].opacity - .8) < .01") == "true");
+}
+
+TEST_CASE("Hotbar Manager HUD: content changes wake only the affected bar and ignore live counts and timers") {
+    RolePackRig r("modern", {"hotbuttons.lua"});
+    Config config;
+    app::ActionsUi actions(config, r.scratch.path() / "hailstone.ini");
+    auto& store = actions.hot_buttons();
+    r.t.host.actions = &actions;
+    r.t.host.hot_buttons = &store;
+    for (int bar = 0; bar < 2; ++bar) {
+        store.current(bar, 0) = {game::HotButtonType::MenuButton, 4, -1, -1, "0000000000000000", 0, "Sit"};
+        r.t.api->show(bar == 0 ? "HotButtonWnd" : "HotButtonWnd2", true);
+    }
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeMode", "Custom"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeHover", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeChange", "1"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeOpacity", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeDelay", "350"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeDuration", "100"));
+    // Old, disabled settings must not prevent a bar from following the group.
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.fade", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.1.fadeChange", "0"));
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+        alpha = {}
+        local info = hs.HotButtonInfo
+        hs.HotButtonInfo = function(w, id, ...)
+            local v = info(w, id, ...)
+            if id == "HB_Button1" then
+                alpha[w] = ui.GetStyleAlpha()
+                if w == "HotButtonWnd" then
+                    local x, y = ui.GetWindowPos()
+                    local width, height = ui.GetWindowSize()
+                    bar1 = { x + width / 2, y + height / 2 }
+                end
+                v.stackCount = ui.GetFrameCount()
+                v.checked = v.stackCount < 32
+                if v.checked then
+                    v.left, v.cooldown = (32 - v.stackCount) * 16, 1 - v.stackCount / 32
+                end
+            end
+            return v
+        end
+        return true
+    )lua") == "true");
+    r.frames(36);
+    CHECK(r.run("return alpha.HotButtonWnd < .002 and alpha.HotButtonWnd2 < .002") == "true");
+    store.current(0, 1) = store.current(0, 0);
+    r.frames(10);
+    CHECK(r.run("return alpha.HotButtonWnd == 1 and alpha.HotButtonWnd2 < .002") == "true");
+    r.frames(10); // still within the hold after finishing the fade-in
+    CHECK(r.run("return alpha.HotButtonWnd == 1") == "true");
+    r.frames(20);
+    CHECK(r.run("return alpha.HotButtonWnd < .002") == "true");
+    // One Lua social in another's place: the same look, another script.
+    for (int social = 0; social < 2; ++social) store.social(social).lua = game::LuaSocial{"mq.cmd('/sit')", ""};
+    store.current(0, 1) = {game::HotButtonType::Social, 0, -1, -1, "0000000000000000", 0, "Lua"};
+    r.frames(60);
+    CHECK(r.run("return alpha.HotButtonWnd < .002") == "true");
+    store.current(0, 1).slot = 1;
+    r.frames(10);
+    CHECK(r.run("return alpha.HotButtonWnd == 1 and alpha.HotButtonWnd2 < .002") == "true");
+    // Out of sight and not woken by the mouse, it leaves the mouse to the world.
+    r.frames(40);
+    CHECK(r.run("return alpha.HotButtonWnd < .002") == "true");
+    const auto over_bar = [&] {
+        REQUIRE(r.run("return bar1 ~= nil") == "true");
+        lua_State* L = r.lua->state();
+        REQUIRE(luaL_dostring(L, "return bar1[1], bar1[2]") == LUA_OK);
+        ImGui::GetIO().AddMousePosEvent(static_cast<float>(lua_tonumber(L, -2)), static_cast<float>(lua_tonumber(L, -1)));
+        lua_pop(L, 2);
+        r.frames(3);
+        const bool over = ImGui::GetCurrentContext()->HoveredWindow != nullptr;
+        ImGui::GetIO().AddMousePosEvent(-100, -100);
+        r.frames(2);
+        return over;
+    };
+    CHECK_FALSE(over_bar());
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeHover", "1"));
+    r.frames(2);
+    CHECK(over_bar());
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeHover", "0"));
+    r.frames(60);
+    store.at(0, 1, 0) = store.current(0, 0);
+    store.at(0, 1, 1) = store.current(0, 1);
+    store.set_page(0, 1); // identical visible assignments, different page
+    r.frames(10);
+    CHECK(r.run("return alpha.HotButtonWnd == 1 and alpha.HotButtonWnd2 < .002") == "true");
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeChange", "0"));
+    r.frames(30);
+    store.current(0, 1) = {};
+    r.frames(10);
+    CHECK(r.run("return alpha.HotButtonWnd < .002 and alpha.HotButtonWnd2 < .002") == "true");
+}
+
+TEST_CASE("Hotbar Manager HUD: bar overrides and legacy fades survive changes to both defaults") {
+    RolePackRig r("modern", {"hotbuttons.lua"});
+    game::HotButtonStore store;
+    r.t.host.hot_buttons = &store;
+    for (const auto* screen : {"HotButtonWnd", "HotButtonWnd2", "HotButtonWnd3", "HotButtonWnd4"})
+        r.t.api->show(screen, true);
+    REQUIRE(r.lua->set_setting("hud.idleFade.fade", "1"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeOpacity", "20"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeDelay", "0"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeDuration", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.2.fade", "1")); // pre-mode Custom
+    REQUIRE(r.lua->set_setting("hud.hotbar.2.fadeOpacity", "60"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.2.fadeDelay", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.2.fadeDuration", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.3.fadeMode", "Off"));
+    REQUIRE(r.lua->set_setting("hud.fades.HotButtonWnd3", "1"));
+    REQUIRE(r.lua->set_setting("hud.fades.HotButtonWnd4", "1"));
+    // From before the manager's own idle opacity: half of the bar's own half opacity.
+    r.t.api->show("HotButtonWnd5", true);
+    REQUIRE(r.lua->set_setting("hud.hotbar.5.fade", "1"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.5.opacity", "50"));
+    ImGui::GetIO().AddMousePosEvent(-100, -100);
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+        local alpha, info = {}, hs.HotButtonInfo
+        hs.HotButtonInfo = function(w, ...)
+            alpha[w] = ui.GetStyleAlpha()
+            return info(w, ...)
+        end
+        function checkFades(first, second)
+            return math.abs(alpha.HotButtonWnd - first) < .01 and math.abs(alpha.HotButtonWnd2 - second) < .01
+              and alpha.HotButtonWnd3 == 1 and math.abs(alpha.HotButtonWnd4 - .5) < .01
+              and math.abs(alpha.HotButtonWnd5 - .25) < .01
+        end
+        return true
+    )lua") == "true");
+    r.frames(165); // includes the original frame-menu delay and fade
+    CHECK(r.run("return checkFades(.2, .6)") == "true");
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeMode", "Custom"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeOpacity", "40"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeDelay", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeDuration", "0"));
+    r.frames(3);
+    CHECK(r.run("return checkFades(.4, .6)") == "true");
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeMode", "Off"));
+    r.frames(35);
+    CHECK(r.run("return checkFades(1, .6)") == "true");
+    REQUIRE(r.lua->set_setting("hud.hotbar.2.fadeMode", "Use global"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeMode", "Use global"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeOpacity", "30"));
+    r.frames(3);
+    CHECK(r.run("return checkFades(.3, .3)") == "true");
+}
+
+TEST_CASE("Hotbar Manager HUD: linked bars share hover, changes and transitions while respecting overrides") {
+    RolePackRig r("modern", {"hotbuttons.lua"});
+    game::HotButtonStore store;
+    r.t.host.hot_buttons = &store;
+    for (const auto* screen : {"HotButtonWnd", "HotButtonWnd2", "HotButtonWnd3", "HotButtonWnd4"})
+        r.t.api->show(screen, true);
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd", "100,100"));
+    REQUIRE(r.lua->set_setting("hud.pos.HotButtonWnd2", "100,300"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeTogether", "1"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fade", "1"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeOpacity", "0"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeDelay", "180"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeDuration", "100"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.3.fadeMode", "Custom"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.3.fadeOpacity", "30"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.3.fadeDelay", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.3.fadeDuration", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.4.fadeMode", "Off"));
+    auto& io = ImGui::GetIO();
+    io.AddMousePosEvent(-100, -100);
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+        alpha = {}
+        local info = hs.HotButtonInfo
+        hs.HotButtonInfo = function(w, ...)
+            alpha[w] = ui.GetStyleAlpha()
+            return info(w, ...)
+        end
+        function linked()
+            return alpha.HotButtonWnd == alpha.HotButtonWnd2 and math.abs(alpha.HotButtonWnd3 - .3) < .01
+                and alpha.HotButtonWnd4 == 1
+        end
+        return true
+    )lua") == "true");
+    r.frames(25);
+    CHECK(r.run("return linked() and alpha.HotButtonWnd < .002") == "true");
+    store.current(1, 0) = {game::HotButtonType::MenuButton, 4, -1, -1, "0000000000000000", 0, "Sit"};
+    r.frames(5);
+    CHECK(r.run("return linked() and alpha.HotButtonWnd > .1 and alpha.HotButtonWnd < .9") == "true");
+    r.frames(6);
+    CHECK(r.run("return linked() and alpha.HotButtonWnd == 1") == "true");
+    r.frames(20);
+    CHECK(r.run("return linked() and alpha.HotButtonWnd < .002") == "true");
+    // Replay uses real redraw deadlines. Keep the hold at zero while advancing ImGui's clock.
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeDelay", "0"));
+    r.lua->set_paint_cache(true, true);
+    const auto frames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            r.frames(1);
+            r.lua->after_render();
+        }
+    };
+    frames(4);
+    io.AddMousePosEvent(112, 112);
+    frames(30);
+    CHECK(r.run("return linked() and alpha.HotButtonWnd == 1") == "true");
+    io.AddMousePosEvent(-100, -100);
+    frames(5);
+    CHECK(r.run("return linked() and alpha.HotButtonWnd > .1 and alpha.HotButtonWnd < .9") == "true");
+    frames(10);
+    CHECK(r.run("return linked() and alpha.HotButtonWnd < .002") == "true");
+    io.AddMousePosEvent(112, 112);
+    frames(12);
+    r.t.api->show("HotButtonWnd", false);
+    frames(28);
+    CHECK(r.run("return alpha.HotButtonWnd2 < .002") == "true");
+    r.lua->set_paint_cache(false, false);
+    r.t.api->show("HotButtonWnd", true);
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeMode", "Custom"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeOpacity", "20"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeDuration", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeDelay", "0"));
+    REQUIRE(r.lua->set_setting("hud.hotbar.2.opacity", "70"));
+    r.frames(5);
+    CHECK(r.run("return alpha.HotButtonWnd == 1 and math.abs(alpha.HotButtonWnd2 - .7) < .01") == "true");
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeTogether", "0"));
+    r.frames(5);
+    CHECK(r.run("return alpha.HotButtonWnd == 1 and math.abs(alpha.HotButtonWnd2 - .2) < .01") == "true");
+}
+
+TEST_CASE("Hotbar Manager HUD: memorizing, changing a discipline and switching actions each wake their window") {
+    RolePackRig r("modern", {"spellgems.lua", "combatability.lua", "actions.lua"});
+    net::PlayerProfile profile;
+    profile.class_ = 4; // Rangers can open the discipline window and memorize spells.
+    r.t.conn.set_profile_for_test(profile);
+    for (const auto* screen : {"CastSpellWnd", "CombatAbilityWnd", "ActionsWindow"}) {
+        r.t.api->show(screen, true);
+        REQUIRE(r.t.api->shown(screen));
+    }
+    for (const std::string prefix : {"hud.spellBar.", "hud.actionWindow.CombatAbilityWnd.", "hud.actionWindow.ActionsWindow."}) {
+        REQUIRE(r.lua->set_setting(prefix + "fade", "1"));
+        REQUIRE(r.lua->set_setting(prefix + "fadeHover", "0"));
+        REQUIRE(r.lua->set_setting(prefix + "fadeDelay", "250"));
+        REQUIRE(r.lua->set_setting(prefix + "fadeDuration", "0"));
+    }
+    r.frames(2);
+    REQUIRE(r.run(R"lua(
+        local begin, gem, text, shown = ui.Begin, hs.GemInfo, hs.WindowText, hs.ChildShown
+        alpha, spell, discipline, sit = {}, 20, "Defend", false
+        ui.Begin = function(name, ...)
+            local id = name:match("###modern%.(.+)$")
+            if id then alpha[id] = ui.GetStyleAlpha() end
+            return begin(name, ...)
+        end
+        hs.GemInfo = function(w, id, ...)
+            local v = gem(w, id, ...)
+            if id == "CSPW_Spell0" then v.shown, v.spellId, v.left = true, spell, ui.GetFrameCount() end
+            return v
+        end
+        hs.WindowText = function(w, id)
+            if id == "CAW_Button1" then return discipline end
+            return text(w, id)
+        end
+        hs.ChildShown = function(w, id)
+            if id == "AMP_SitButton" then return sit end
+            return shown(w, id)
+        end
+        function idle(key) return math.abs(alpha[key] - .2) < .01 end
+        return true
+    )lua") == "true");
+    r.frames(25);
+    CHECK(r.run("return idle('CastSpellWnd') and idle('CombatAbilityWnd') and idle('ActionsWindow')") == "true");
+    // Only the numbered bars get the hotbar-wide override. The other windows can
+    // return to the UI default while retaining their custom values.
+    REQUIRE(r.lua->set_setting("hud.hotbar.global.fadeMode", "Off"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fade", "1"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeDelay", "250"));
+    REQUIRE(r.lua->set_setting("hud.idleFade.fadeDuration", "0"));
+    for (const std::string prefix : {"hud.spellBar.", "hud.actionWindow.CombatAbilityWnd.", "hud.actionWindow.ActionsWindow."}) {
+        REQUIRE(r.lua->set_setting(prefix + "fadeMode", "Use global"));
+        REQUIRE(r.lua->set_setting(prefix + "fadeChange", "0"));
+    }
+    r.frames(3);
+    REQUIRE(r.run("spell = 21; return true") == "true");
+    r.frames(3);
+    CHECK(r.run("return alpha.CastSpellWnd == 1 and idle('CombatAbilityWnd') and idle('ActionsWindow')") == "true");
+    REQUIRE(r.run("discipline, sit = 'Guard', true; return true") == "true");
+    r.frames(3);
+    CHECK(r.run("return alpha.CombatAbilityWnd == 1 and alpha.ActionsWindow == 1") == "true");
+    r.frames(20);
+    CHECK(r.run("return idle('CastSpellWnd') and idle('CombatAbilityWnd') and idle('ActionsWindow')") == "true");
 }
 
 TEST_CASE("hs.PlaySoundTest: asks the host to play an Individual Sounds option and reports whether it knew it") {

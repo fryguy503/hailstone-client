@@ -197,6 +197,12 @@ Short entries stay on one line.
 
 ## Experimental rendering
 
+- **Streamer Mode capture** `player`
+  - The Vulkan output copies the world before the UI and blanks outside gameplay. Frame Generation uses another
+    image and is unsupported. Verify the actual OBS recording on different window systems and GPUs. Include
+    overlapping windows, resizing, losing the device, changing zones and closing the output. The source must
+    never switch to the game window. Use a test account and synthetic chat.
+
 - **GPU visibility, character streaming and enhanced lighting** `player`
   - The options in docs/graphics.md are off by default. Compare the same moving view with each option independently
     across indoor and outdoor zones. Check thin occluders, TAA jitter, water at multiple levels, foliage in motion,
@@ -774,6 +780,14 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     PcClient constructor's memsets and unnamed functions were not checked.
   - Settle: whether the original clears +0x31bc in the constructor or the zone-in path, or a capture of zoning while in
     combat against stock EQEmu.
+- **Group assist target after removing the main assist.** `player`
+  - Unknown: whether RoF2 keeps the old target for `/assist group` or the NPC assist brackets when EQEmu
+    sends `OP_GroupRoles` off followed by `OP_SetGroupTarget` with the previous target ID.
+  - Now: Hailstone clears the target on removal or replacement and ignores group targets without an assigned
+    main assist. A repeat confirmation of the same assignment keeps the target.
+  - Settle: replay the removal and target resend on RoF2, inspect the brackets and capture the next
+    `/assist group` request, then repeat with a new main assist.
+
 - **Leadership purchase costs.** `player`
   - Now: RoF2's native progression (constructor `0x55d8e0`, next-cost getter `0x561750`): group Mark NPC costs 3/4/5,
     raid Delegate Main Assist (index 19) costs 6/7/8. Legacy EQEmu `zone/aa.h` charges 1/2/3 at index 0 and 6/6/6 at index 19.
@@ -826,7 +840,8 @@ The experimental texture broker (docs/graphics.md "Shared GPU textures", docs/re
     the actor's scale was not read. The client applies that scale once, through the root actor's GetScaleFactor (taken
     as the spawn's model scale, +0x31c).
   - Opacity: the actor's GetAlpha (vtable +0x208, its point's +0xac / +0x80 getter) scales the particles' opacity; the
-    renderer fades no actor yet, so it is 1 in play.
+    actor's own alpha is 1 in play. Hailstone's [camera obstruction fading](graphics.md#camera-obstruction-fading)
+    is a separate multiplier for models and their attached effects. It leaves spell particles alone.
   - An actor's own emitters (CActor::vf126 @0x1003a950, the DLL's own caller of the creator) take the moddat.ini
     PESFactor of the point's actor.
   - Some equipment files name absent points or emitter definitions outside the installed actor table. The

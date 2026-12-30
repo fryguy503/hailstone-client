@@ -148,6 +148,7 @@ struct SharedFileCache::State {
     using Write = std::function<bool(platform::CacheTempFile&)>;
 
     std::filesystem::path publish_lock() const { return options.directory / "publish.lock"; }
+    std::filesystem::path item_lock(const std::string& key) const { return options.directory / (key + ".lock"); }
 
     bool prepare() {
         if (options.directory.empty() || options.budget_bytes == 0 ||
@@ -261,16 +262,26 @@ struct SharedFileCache::State {
         // A damaged or unsafe entry is never replaced while other processes could map it.
         if (exists()) return hit(destination, key, size, verify);
         if (ec && ec != std::errc::no_such_file_or_directory) return std::nullopt;
-        // A short bounded wait lets simultaneous cold launches reuse the winner; a stalled producer still cannot
+        // A bounded wait lets simultaneous cold launches reuse the winner; a stalled producer still cannot
         // prevent private loading.
-        auto writer = platform::ScopedFileLock::try_acquire(publish_lock(), platform::FileLockMode::Exclusive);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-        while (!writer && std::chrono::steady_clock::now() < deadline) {
-            if (exists()) return hit(destination, key, size, verify);
+        const auto deadline = std::chrono::steady_clock::now() + options.wait_timeout;
+        auto wait_lock = [&](const std::filesystem::path& lock_path) -> std::optional<platform::ScopedFileLock> {
+            auto lock = platform::ScopedFileLock::try_acquire(lock_path, platform::FileLockMode::Exclusive);
+            while (!lock && std::chrono::steady_clock::now() < deadline) {
+                if (exists()) return std::nullopt;
+                if (ec && ec != std::errc::no_such_file_or_directory) return std::nullopt;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                lock = platform::ScopedFileLock::try_acquire(lock_path, platform::FileLockMode::Exclusive);
+            }
+            return lock;
+        };
+        std::optional<platform::ScopedFileLock> key_guard;
+        if (options.item_locks) {
+            key_guard = wait_lock(item_lock(key));
+            if (!key_guard || exists()) return hit(destination, key, size, verify);
             if (ec && ec != std::errc::no_such_file_or_directory) return std::nullopt;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            writer = platform::ScopedFileLock::try_acquire(publish_lock(), platform::FileLockMode::Exclusive);
         }
+        auto writer = wait_lock(publish_lock());
         if (!writer || exists()) return hit(destination, key, size, verify);
         if (ec && ec != std::errc::no_such_file_or_directory) return std::nullopt;
         auto entries = disk_entries(options.directory);

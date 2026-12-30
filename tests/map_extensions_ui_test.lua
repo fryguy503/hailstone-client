@@ -16,7 +16,7 @@ local function rig(pack)
   zoneEntry=1,playerX=5,playerY=8,
   policy={custom_spawns=true,stock_npcs=false,npc_find=false,name="Map provider",revision="provider:1",context="context:1",source="source:1"},
   autoZ=true,pathShown=false,geometry={},focus=nil,popup=nil,popupDepth=0,io={fps=60,mouseDX=0,mouseDY=0,wheel=0,alt=false},
-  mapPacks={"Default"},mapPack=0,combos={}}
+  mapPacks={"Default"},mapPack=0,combos={},itemRight={}}
  local function draw()check(s.depth>0,"Draw outside a presenter or popup")end
  local function mapAction(name,...)s.mapActions[#s.mapActions+1]={name,...};return true end
  local function isDisabled()for _,value in ipairs(s.disabled)do if value then return true end end;return false end
@@ -41,8 +41,9 @@ local function rig(pack)
   ShowZone=function(short)s.shownZone=short or s.zone;s.own=short==nil or short==s.zone;return mapAction("ShowZone",short)end,
   AutoZ=function(value)if value~=nil then s.autoZ=value;mapAction("AutoZ",value)end;return s.autoZ,30,30 end,
   AutoZHide=function(value)if value~=nil then s.hide=value;mapAction("AutoZHide",value)end;return s.hide==true end,
+  BreadcrumbTrail=function(value)if value~=nil then s.trail=value;mapAction("BreadcrumbTrail",value)end;return s.trail==true end,
   FindPathShown=function()return s.pathShown end,
-  Vanilla=function()return false end,
+  Vanilla=function()return s.vanilla==true end,
   ZoneExits=function()return{}end, -- (the gamepad map draws them)
   ClickTarget=function(...)return mapAction("ClickTarget",...)end,
   WalkTo=function(...)return mapAction("WalkTo",...)end,
@@ -152,6 +153,7 @@ local function rig(pack)
  ui.GetSetting=function(key,fallback)return s.settings[key]or fallback or""end
  ui.SetSetting=function(key,value)s.settings[key]=tostring(value);s.writes[#s.writes+1]={key,value};return true end
  ui.GetCursorScreenPos=function()return s.x,s.y end;ui.SetCursorScreenPos=function(x,y)s.x,s.y=x,y end
+ ui.GetItemRect=function()return s.x,s.y,s.itemRight[s.lastRaw]or s.x,s.y+38 end
  ui.SetCursorPos=ui.SetCursorScreenPos;ui.GetWindowPos=function()return 0,0 end
  ui.GetContentRegionAvail=function()return 480,520 end
  ui.CalcTextSize=function(text)return #tostring(text)*7,14 end
@@ -562,9 +564,34 @@ do
  s.restore()
 end
 
+local function hint(s,key)for _,h in ipairs(s.beginOpts.hints)do if h[1]==key then return h[2]end end end
+
+-- Both packs read the native trail preference, independent of map packs and Auto Z.
+for _,pack in ipairs({"modern","gamepad"})do
+ local s=rig(pack)
+ local button=pack=="modern"and"##trail"or"Breadcrumb trail"
+ s.autoZ=false;s.draw();check(s.button(button));equal(#s.mapActions,0)
+ if pack=="gamepad"then
+  local top=lastMap(s).y0
+  s.itemRight["Hide outside Auto Z range"]=1050
+  s.focus=s.button(button).id
+  s.draw({y=true});equal(#s.mapActions,0,"Y recentres without toggling the trail")
+  check(lastMap(s).y0>top,"The canvas leaves room for a wrapped toolbar")
+  s.draw({a=true});equal(hint(s,"a"),"Toggle")
+ else
+  s.draw({},button)
+ end
+ equal(#s.mapActions,1,"Toggling the trail cannot also start Find")
+ equal(s.mapActions[1][1],"BreadcrumbTrail");equal(s.mapActions[1][2],true)
+ s.vanilla=true;s.draw();check(not s.button(button)and s.trail,"Vanilla hides the option without changing it")
+ s.vanilla=false;s.own=false;s.shownZone="remote";s.draw();check(not s.button(button))
+ s.own=true;s.shownZone=s.zone;s.present=false;s.mapPacks={}
+ s.draw({},button);equal(#s.mapActions,2);equal(s.mapActions[2][2],false)
+ s.restore()
+end
+
 -- The map window uses the same per-character choice as the Options window.
 local MAP_PACK="Map Pack##map_pack"
-local function hint(s,key)for _,h in ipairs(s.beginOpts.hints)do if h[1]==key then return h[2]end end end
 do
  local s=rig("modern")
  s.mapPacks={"Default","Brewall","Good's"};s.mapPack=1
@@ -579,6 +606,7 @@ do
  s.mapPack=0;s.draw();equal(s.combos[MAP_PACK],"Default","Preview follows changes made elsewhere")
  s.draw({},"##vworld");s.draw()
  equal(s.combos[MAP_PACK],nil,"The World atlas has no map pack selector")
+ check(not s.button("##trail"),"The World atlas has no breadcrumb trail")
  s.restore()
 end
 do
@@ -621,6 +649,7 @@ do
  s.readOnly,s.own=false,false;s.draw();check(not s.button("Edit"))
  s.own=true;s.draw();check(s.button("Edit"))
  s.draw({},"##edit");s.draw();check(s.toolbarShown)
+ check(not s.button("Breadcrumb trail"),"Editing leaves the toolbar to the map editor")
  s.focus=s.button("##maparea").id
  local actions=#s.mapActions
  s.draw({a=true});check(s.geometry[#s.geometry].selectCentre);equal(#s.mapActions,actions,"Selecting a label cannot start Find")

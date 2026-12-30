@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -18,15 +19,22 @@ struct NameplateHit {
     float depth = 0.0f;
     std::uint64_t owner = 0;
     std::uint64_t incarnation = 0;
+    bool ping_only = false; // A visible caption need not accept clicks to be a ping target.
 };
 std::optional<std::uint32_t> pick_nameplate(const std::vector<NameplateHit>& hits, glm::vec2 at,
-                                           const std::function<bool(const NameplateHit&)>& eligible);
+                                           const std::function<bool(const NameplateHit&)>& eligible, bool for_ping = false);
 bool nameplate_mouse_eligible(const game::MaskSpawn& spawn, std::uint8_t options, bool self, int camera);
 std::optional<game::PickSegment> nameplate_click_ray(const glm::mat4& inverse_scene, const glm::vec4& view,
                                                     const glm::vec3& camera, glm::vec2 at);
 std::optional<float> nameplate_scene_depth(const game::PickSegment& ray, const game::PickScene& scene,
                                           const glm::vec3& forward);
 bool nameplate_depth_visible(float plate_depth, const std::optional<float>& scene_depth);
+
+// The target keeps its plate beyond the usual range, at the same text scale as at the range limit.
+inline constexpr float kNameplateRange = 250.0f;
+inline bool nameplate_in_range(float distance, bool target) {
+    return std::isfinite(distance) && (target || distance <= kNameplateRange);
+}
 
 // A nameplate sits this far above the head (or the eye, for a spawn without a body top).
 inline constexpr float kNameplateHeadOffset = 1.5f;

@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "app/zone_viewer.h"
 #include "game/view_distance.h"
 
 using hailstone::game::compute_view_distance;
@@ -135,4 +136,13 @@ TEST_CASE("SetFog: start and end fixes") {
     auto e = set_fog_distances(300.0f, 200.0f, 1000.0f, true);
     CHECK(e.x == 300.0f);
     CHECK(e.y == 350.0f);
+}
+
+TEST_CASE("Zone viewer --fov: degrees across to the camera's fov units, clamped like display.fov") {
+    using hailstone::app::viewer::viewer_fov_units;
+    CHECK(viewer_fov_units(119.0f) == doctest::Approx(169.24f).epsilon(1e-4f));
+    CHECK(viewer_fov_units(90.0f) == doctest::Approx(128.0f));
+    CHECK(viewer_fov_units(20.0f) == doctest::Approx(64.0f));    // clamped to 45 degrees
+    CHECK(viewer_fov_units(150.0f) == doctest::Approx(170.67f).epsilon(1e-4f)); // clamped to 120 degrees
+    CHECK_FALSE(hailstone::app::viewer::Options{}.fov_deg.has_value()); // without --fov the camera keeps its 90 units
 }

@@ -118,7 +118,8 @@ hailstone/
     worlds.ini               [<world>] name, listed: the worlds the login server listed last
     characters/<world>/<character>/
                              UI.ini, hotbuttons.ini, BZR.ini, BART.ini (buy lines), btrlog.txt (barter
-                             log), AddressBook.txt, IgnoreList.txt, GuildNotes.txt, chat.ini, options.ini,
+                             log), AddressBook.txt, IgnoreList.txt, GuildNotes.txt, recent_teammates.ini,
+                             chat.ini, options.ini,
                              scripts.ini (the Lua scripts started for this character: the Scripts window's Autorun);
                              chat_history.txt (the chat windows' last lines, each its last 1000, put back at the
                              next entry into the world; the new lines are appended every 10 seconds in the world,
@@ -199,7 +200,8 @@ hailstone/
                              update replaced (until the new version has started) and its journal (docs/updater.md);
                              feed-seen.txt, the newest release each update feed showed (docs/updater.md "A feed
                              that went back")
-  cache/                     safe to delete while no client runs: cache/plugins/ holds the loaded plugins' copies,
+  cache/                     safe to delete while no client runs: cache/plugins/ holds the loaded plugins' copies
+                             (and publish.lock, held while one is written),
                              cache/upscalers/<name>-<key>/ the loaded upscaler's copy of its folder, cache/pipelines.bin
                              the compiled Vulkan pipelines, cache/metal-<key>-<n>.pipelines the compiled Metal ones,
                              cache/navmesh/<server>/<zone>.navmesh the zones'
@@ -351,6 +353,11 @@ and hash counts (mapped bytes are address space, not resident memory). Design an
 From entering the world until leaving it (camp, logout, a lost connection), a character plays with its own
 `servers/<profile>/characters/<world>/<character>/hailstone.ini` (`Config::attach_character`).
 
+Click casting saves `click_cast.enabled` (off by default), `click_cast.group` and `click_cast.raid`
+(both on by default) in that file. `click_cast.bindings` lists comma-separated `button:modifiers:spellID`
+entries. The numbers match the [spell UI API](ui-api.md#click-casting). Empty or malformed entries and
+reserved shortcuts are ignored. The first binding for a shortcut wins.
+
 - Its first entry makes that file from `hailstone.ini`'s keys as they are then.
 - After that it is the character's: changes to `hailstone.ini` do not reach it. The exception is a key the file
   does not have yet (one added to `hailstone.ini` since, such as `display.animation_packs`). It is copied in at the
@@ -371,12 +378,21 @@ Some keys stay in `hailstone.ini` whoever plays (`Config::is_shared_key`):
   jump when a character enters). A box set's other windows (`--box-child`) are the exception: they keep these per
   character (below);
 - the computer's graphics tier: `display.gpu_tier`;
+- [Streamer Mode](graphics.md#streamer-mode-vulkan-only) uses `streamer.enabled` (off), `streamer.vitals` (on),
+  `streamer.fps` (15, 30 or 60, default 30) and `streamer.resolution` (720 by default, 1080 or 0 for Native)
+  across characters.
 - the HUD refresh rate: `ui.refresh_fps`, applied immediately in Options (docs/dev-ui.md "UI refresh rate"), and
   `ui.skip_unchanged_refreshes`;
 - the Font Size: `ui.font_size`, the text's size as a percent (100 when 0 or absent, held to 75 to 200), applied at once
   (docs/dev-ui.md "Font size");
-- the player's accessibility options: `accessibility.*` (colour vision, con labels, minimum text size, screen effects;
-  docs/dev-ui.md "Accessibility");
+- the player's accessibility options: `accessibility.*` (color vision, chat and ring colors, patterns, symbols, con labels, minimum text size, screen effects, Find My Cursor and its hotkey;
+  docs/dev-ui.md "Accessibility"). Chat speech uses `accessibility.speech_*` for the off-by-default switch,
+  voice, rate, volume, announcements, repeat suppression and active preset. `accessibility.speech.4.*` holds
+  the custom rules. Up to eight named presets, including player and channel names, use
+  `accessibility.speech.saved.<name>.*`. The name in the key uses the hex bytes of the ASCII-folded preset
+  name so two clients adding different presets can share the file. The reader also accepts numbered
+  presets in slots 5 through 12. Each client saves only the speech settings it changed.
+  Incoming messages and the repeat history are never saved by the speech reader.
 - what is taken only at start: `display.renderer`, `display.msaa`, `display.upscaler`, `display.ray_light`, `ui.name`, `ui.scale`, `ui.cpp_windows`,
   `ui.dev_windows`, `ui.perf_*`, `game.fixed_step`, `audio.enabled`, `audio.soundfont`, `audio.mix_ahead`,
   `nav.threads`, `nav.prebuild`.
@@ -394,6 +410,42 @@ never write them to `hailstone.ini` (`Config::set_display_per_character`):
 A shared key still in a character's file moves into `hailstone.ini` when the character enters, if that has none. The
 UI packs' script settings (`ui/settings/<pack>.txt`) are shared too; the window layout is per character
 (`ui-<pack>.txt`).
+
+#### Settings profiles
+
+Open **Settings Profiles** with `/settingsprofiles`, **Options → Interface** in Modern or **More** in Gamepad.
+The window shows the active character and compares saved values with that character's current values.
+
+1. On the first character, choose **New profile**. Expand a category to choose individual settings, enter a
+   name and choose **Save profile**. Names can have up to 48 letters, digits, spaces, underscores or hyphens.
+2. On another character using the same interface, select the saved profile, check the differences and choose
+   **Apply selected**. To copy without saving first, select another character in the same world under
+   **Copy from** and choose **Copy selected**. A quick group remembers which fields to select on this
+   character. A profile remembers their values.
+3. For another client, choose **Share → Create code → Copy code**. In Settings Profiles on the receiving
+   client, choose **Import → Paste code → Preview import**. Check the settings, name the local copy and
+   save it. Applying it is a separate step. Use the same interface pack on both clients.
+
+Codes contain the profile name and selected portable values. Anyone with a code can read it. Choose a
+name you are comfortable sharing. No server or online lookup is involved. A code can carry layout,
+chat routing and filters, selected key bindings, game options, graphics, audio and alerts. Hotbar assignments,
+plain socials, other key bindings and supported add-on window positions stay local. Socials start unchecked.
+Hover to inspect their command lines. A slot occupied by a Lua social cannot be overwritten. Profiles exclude
+scripts, add-on activation, credentials, private chat text and shared client settings. Some graphics changes
+take effect with the usual graphics Apply or the next start.
+
+Under **Triggers**, choose a saved profile and a selection for login, joining or leaving a group, or joining
+or leaving a raid. Each character has one rule per event. Choose **Disabled**, **Ask before applying** or
+**Apply automatically**. Only audio and a limited set of visual options qualify for automatic use.
+**Test saved trigger** opens a preview. Replacing a profile with different settings requires reviewing and
+saving its trigger again. Neither quick groups nor triggers travel in a code. Zoning alone does not replay login,
+and the group and raid the server sends again after each zone-in do not count as joining. Leaving either during a
+zone change is noticed about ten seconds after you arrive.
+
+The library lives under `settings-profiles/<pack>/` in the Hailstone data folder. Each character keeps
+`settings-profiles-<pack>.hsgrp` and the last apply's backup in `settings-profile-backups/<pack>/`.
+**Undo** restores the affected files if they still match the result of that apply. This backup is separate
+from the ones for `/import` and Layout Profiles.
 
 #### Named layout profiles
 
@@ -474,6 +526,20 @@ the bar's rows, columns and order, and its combat, pet, and target buttons let y
 modifier or leave the state to return to the latest manually selected page. A Shift, Ctrl or Alt page applies to a
 key press only when that chord (Shift+1, say) is itself bound to the slot. Reducing the visible button count
 preserves the actions and keys of every slot.
+
+**Options → Interface → Idle fading** sets the character's managed HUD defaults (`hud.idleFade.*`).
+The Network Bar and minimap keep their overrides in `hud.idleFade.NetworkBarWindow` and
+`hud.idleFade.Minimap`. Like chat, each stores custom values by frame, such as `hud.fadeOpacity.Minimap`.
+Each chat window saves **Ignore background tabs** separately (`hud.fadeVisibleOnly.Chat1` for the first
+window, off by default), even when it inherits the global fade settings.
+
+In the Hotbar Manager, **Global settings → All hotbars** can override them for all numbered bars.
+**Fade numbered bars together** (`hud.hotbar.global.fadeTogether`, off by default) gives bars that
+follow those settings a shared fade timer.
+Each bar's **Visibility** page lets it follow those settings, use its own or opt out. Existing
+hover-only bars keep that behavior. In the same manager,
+**Spell Bar → Customize → Fading**, **Discipline Window → Fading** and **Actions → Fading** each have their
+own settings and inherit directly from Options. See [Transparency and fading](dev-ui.md#transparency-and-fading) for the triggers.
 
 **Discipline Window** and **Actions** have their own entries and live sample previews. Choose a per-window
 palette or inherit the Modern palette, adjust opacity and tile spacing and height, or lock its position.
@@ -672,7 +738,7 @@ first, then the asset folder.
 
 ### Maps
 
-The in-game map's files (`<zone>.txt`, `<zone>_1.txt` .. `_3.txt`, docs/dev-ui.md) are looked for in four places
+The in-game map's files (`<zone>.hsmap` or `<zone>.txt`, `<zone>_1.txt` .. `_3.txt`, docs/dev-ui.md) are looked for in four places
 (`game/map_files.h`). The first that has any of a zone's layers gives all four:
 
 1. `servers/<profile>/maps/`: the player's edits on this server (the map toolbar saves here), or maps put there by hand
@@ -681,6 +747,18 @@ The in-game map's files (`<zone>.txt`, `<zone>_1.txt` .. `_3.txt`, docs/dev-ui.m
    `client_files/assets/maps/`) or added by hand. Under `[assets] player = off` only the ones the server sent count.
 3. `maps/` in the Hailstone folder: the player's maps for every server.
 4. The asset folder's `maps/`.
+
+For native worlds only, within a source and map pack, a Hailstone `<zone>.hsmap` takes precedence over text layers.
+A server can ship it in `client_files/maps/` alongside zone data in `client_files/` (`.hszone`, `.glb`,
+`.hsaudio` and `.wav`). The toolbar saves edits to a native map in the same format in the player's
+server maps folder. A corrupt native file disables editing for that load.
+
+HSMAP v1 starts with the five ASCII bytes `HSMAP`, a version byte (1), then unsigned 32-bit counts of lines
+(up to 500,000) and labels (up to 4,096). All multibyte fields are little-endian. Lines precede labels,
+oldest first in each group. Each record starts with four bytes for layer (0–3), red, green and blue.
+A line gives two world points, a label one. Each point is three 32-bit floats in Hailstone world X, Y, Z
+order, finite and within ±1,000,000. A label ends with a size byte (1–3), an unsigned 16-bit byte length
+(1–1,024), and that many UTF-8 bytes without NUL. Spaces and underscores are literal.
 
 So a server's map replaces the player's global one, and an edit made on a server replaces both. Layers never mix
 places: a server that sends only `<zone>.txt` shows no labels from a global `<zone>_1.txt` drawn for other geometry.
@@ -879,6 +957,21 @@ most 512 entries. No password is ever in the file or in an export: each account'
 keyring. Until the file is first written, the accounts ticked for the old single box set (each account's `box` in `server.ini`) show
 as one set called "Box set".
 
+A MacroQuest AutoLogin database (`config/login.db` in the MacroQuest folder) imports as box sets (`ui/mq_import.h`). It
+is only read; while MacroQuest runs, SQLite may keep its usual `-shm` file beside it.
+
+- A profile group becomes a set, its characters in MacroQuest's order, on or off as there. A set name already taken gets
+  `-imported` after it, and a later import replaces that `-imported` set whole.
+- MacroQuest knows a world by its short name. The one whose long name the login server lists is matched; for any other
+  the player picks the world, or leaves its characters out. MacroQuest does not say which login server an account is
+  on: everything goes to the server picked on the login screen.
+- An account is in a set once: of several characters on one account the first that is on goes in.
+- The accounts' passwords go to the system keyring. With a master password (an Argon2id hash in the file) they are read
+  only once it is typed; it is not kept. An account whose password came from an import has `password_imported=1` in
+  `server.ini`, and only such a password, or a missing one, is replaced by the next import. Typing and saving another
+  password removes the mark.
+- Hotkeys, game folders, client ini files and launch arguments are not imported.
+
 While a set plays, the window that started it and each window it started talk through files in
 `cache/box/<server>/`:
 
@@ -953,8 +1046,9 @@ files are in `servers/<profile>/characters/<world>/<name>/` (`core/character_fil
 | `AddressBook.txt` | the mail address book |
 | `IgnoreList.txt` | the mail ignore list (the address book's Ignore button), the same format |
 | `GuildNotes.txt` | the guild window's personal notes ("%08X %s %s" lines) |
+| `recent_teammates.ini` | Recent Teammates keeps up to 40 group rosters and private notes for the players still in them. Each character has its own history on each server. |
 | `chat.ini` | chat filters and user colours |
-| `nameplates.txt` | Applied nameplate layout and named profiles. A fresh character has Classic configured with custom plates off. If this file is absent, Hailstone checks the character's Crest settings. |
+| `nameplates.txt` | Applied nameplate layout, shared idle fade override and named profiles. A fresh character has Classic configured with custom plates off. Idle fading also applies to standard names. If this file is absent, Hailstone checks the character's Crest settings. |
 | `options.ini` | the game options (Options window, /hidecorpses, /lootnodrop, /trackplayers, /log ...) |
 | `<name>_<character>_<server>.txt` | the chat log (/log; `eqlog` unless named), named as the original names it so log parsers read the player and the server from the name. `<server>` is the server's short name (`__ServerName`), from the world's OP_LogServer before a character is chosen, so a session writes one file; Hailstone uses the login's server name when the server sent none. Hailstone: written by a thread of its own, not the frame; a line after a quiet second goes out at once, the lines after it together a second later, so a parser reading the file is at most a second behind (the original writes and flushes each line). A plugin's or a script's own lines (`print`, `/echo`, `WriteChatf`) are not in it. Kept open while logging; `/log off` closes it once its lines are out |
 
@@ -1173,3 +1267,42 @@ A Windows `.dmp` goes in unchanged (see above); screenshots are not touched.
 On Windows the programs carry a manifest that makes UTF-8 their ANSI code page (Windows 10 1903 and later; MSVC-style
 linkers, `cmake/utf8.manifest`), so a data or install folder with any characters in its name works. The folder choice
 itself reads the environment and the binary's folder as wide or UTF-8 text, so it works on older Windows too.
+
+## Hailstone world packages
+
+A server can supply `<shortname>.hszone` at the root of its asset overlay. The same layout works in a
+standalone viewer folder. If the asset index contains a same-name S3D or EQG anywhere, the existing stock
+selection rules apply, including the safe-point test for revamped zones. The native reader runs only when
+both are absent. It reads ZIP members in memory. The stock grass rules and DDS path remain in place.
+Only native terrain treats a PNG colour tile as a continuous grass mask. Models from a native zone stay out
+of the shared character cache. Companion files are described in [characters](formats/characters.md),
+[sky](formats/sky.md), [audio](formats/audio.md) and the map section above.
+
+### HSZN version 1
+
+Use an ordinary stored or deflated ZIP with unique lowercase paths. The reader limits the archive to 32,768
+entries, 32 MiB per expanded entry, 512 MiB expanded in total and 128 megapixels of PNGs (at most 4096 per
+dimension). No ZIP64 or encryption. Number fields below are little-endian unsigned 32-bit integers unless
+marked byte or float (IEEE binary32). Strings are zero-terminated ASCII. Coordinates are right-handed,
+north +X, west +Y, up +Z. A vector is three floats. The root `world.bin` contains, in order,
+
+1. Four ASCII bytes `HSZN`, version 1, short name string matching the requested zone.
+2. Tile counts X and Y, quads per side Q, origin X and Y, grid spacing and water height (last four floats).
+3. Four bytes for sky (0 indoors, 1 outdoors) and RGB fog, three floats for fog near, far and density,
+   then the water normal PNG name or the empty string.
+4. Model count, then for each model its stem string, primitive count and a solid byte (0 or 1) per primitive.
+   Each `<stem>.glb` uses glTF 2.0 Y-up triangles, PNG base colours stored in the ZIP root and optional
+   MASK cutouts. Vertex RGB encodes grayscale exposure. The reader converts Y-up to world Z-up.
+5. Instance count, then zero-based model index, absolute position vector, yaw in degrees about +Z and
+   uniform scale (both floats) for each instance.
+6. Volume count, then destination point number (multiples of ten, zero for water), centre vector and
+   full size vector per axis-aligned box. Light count, then position vector, RGB vector and float radius
+   per light. No trailing bytes.
+
+Each `tiles/N.bin` uses N = row * tile count X + column. Store (Q+1)² triples of floats for height and
+its X and Y derivatives, X changing fastest, followed by the same number of RGB byte triples for tint.
+Shared edge samples repeat. Split each quad from its low-X low-Y corner to its high-X high-Y corner.
+A byte gives the number of layers (1–4). Each has a detail count byte (1–3), a float repeat count,
+then one PNG filename string per detail. Layer L starts at zero. Supply a 64×64 colour image named
+`__terrain_N_L_c.png`, with alpha for overlays, and a matching `_m.png` with RGB weights for multiple
+details. Only the base layer is solid. Water is a horizontal surface on tiles dipping below the waterline.

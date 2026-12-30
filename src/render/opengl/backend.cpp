@@ -194,6 +194,44 @@ struct Functions {
 #undef GL_ENTRY
 };
 
+// One draw range owns these settings. Start unknown after any other pass, without querying the driver.
+// In WebGL each redundant call would also cross from WebAssembly into JavaScript.
+struct RangeState {
+    int culling = -1, writing = -1, blending = -1;
+    GLenum winding = 0;
+    bool overlay = false;
+
+    void apply(const Functions& gl, bool cull, bool front_ccw, bool write_depth, int blend, bool ground = false) {
+        if (culling != cull) {
+            culling = cull;
+            if (cull) gl.Enable(GL_CULL_FACE);
+            else gl.Disable(GL_CULL_FACE);
+        }
+        // The picture is upside down for OpenGL, which reverses the winding.
+        const GLenum front = front_ccw ? GL_CW : GL_CCW;
+        if (cull && winding != front) {
+            winding = front;
+            gl.FrontFace(front);
+        }
+        if (writing != write_depth) {
+            writing = write_depth;
+            gl.DepthMask(write_depth ? GL_TRUE : GL_FALSE);
+        }
+        if (blending != blend || (blend && overlay != ground)) {
+            if (!blend) gl.Disable(GL_BLEND);
+            else {
+                if (blending <= 0) gl.Enable(GL_BLEND);
+                // Alpha holds the AO share. A ground overlay keeps what its base wrote.
+                const GLenum kept = ground ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA;
+                if (blend == 1) gl.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, kept);
+                else gl.BlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, kept);
+            }
+            blending = blend;
+            overlay = ground;
+        }
+    }
+};
+
 // RHI uses clip-space depth [0, w]. OpenGL 3.3 clips against [-w, w].
 // Every pass draws upside down for OpenGL, whose first row is the bottom one. So each target holds its top row first,
 // as with the other renderers, and the shared shaders need no flips. render() turns the picture over at the end.
@@ -464,11 +502,12 @@ struct Renderer {
     bool sky_drawn = false, skyline_drawn = false; // the atmosphere stands in for the host's sky draws
     GLuint geometry_vao = 0, fullscreen_vao = 0;
     GLint texture_limit = 0, target_limit = 0, layer_limit = 0;
+    GLint block_limit = 0, block_alignment = 1;
     GLuint framebuffer = 0, colour = 0, depth = 0;
     GLint anisotropy = 1;
     // The flora and the rings (flora_passes.inc, ring_passes.inc), made when a frame first has them.
     GLuint flora_program = 0, lawn_program = 0, ring_program = 0;
-    GLuint flora_vao = 0, ring_vao = 0, plants = 0, ring_instances = 0;
+    GLuint flora_vao = 0, ring_vao = 0, plants = 0, flora_corners = 0, ring_instances = 0;
     std::array<GLuint, kBlocks> blocks{};
     // The zone (zone_passes.inc), made when a frame first has one.
     std::array<ZoneShader, kZonePrograms> zone_programs{};
@@ -480,7 +519,8 @@ struct Renderer {
     std::array<std::uint32_t, 4> zone_at{};
     std::uint32_t zone_lamp_shadows_at = 0;
     std::vector<std::byte> zone_push_bytes;
-    std::vector<std::uint32_t> zone_frame_data;
+    std::vector<std::uint32_t> frame_data;
+    std::uint32_t zone_frame_rows = 0, object_frame_rows = 0, actor_frame_rows = 0;
     const Zone* zone = nullptr; // this frame's, null with none (prepare_zone)
     // The zone lights' shadow cubes (rhi::Effects::lamp_size, zone_passes.inc), kept between frames.
     static constexpr std::uint32_t kLampFaces = 6;
@@ -494,7 +534,6 @@ struct Renderer {
     GLuint object_vao = 0, object_pushes = 0, object_lighting = 0, object_frame = 0;
     std::uint32_t object_lamp_shadows_at = 0;
     std::vector<std::byte> object_push_bytes;
-    std::vector<std::uint32_t> object_frame_data;
     const Objects* objects = nullptr; // this frame's, null with none (prepare_objects)
     // The characters (actor_passes.inc), made when a frame first has them. Each program compiles when first used.
     std::array<ActorShader, kActorPrograms> actor_programs{};
@@ -502,7 +541,6 @@ struct Renderer {
     GLuint actor_vao = 0, actor_pushes = 0, actor_views = 0, actor_lighting = 0, actor_bones = 0, actor_frame = 0;
     std::uint32_t actor_bone_rows = 0, actor_bone_count = 0, actor_lamp_shadows_at = 0;
     std::vector<std::byte> actor_push_bytes, actor_view_bytes;
-    std::vector<std::uint32_t> actor_frame_data;
     const Actors* actors = nullptr; // this frame's, null with none (prepare_actors)
     // The particles (particle_passes.inc), made when a frame first has them.
     GLuint particle_program = 0, particle_vao = 0, particle_vertices = 0;
@@ -554,6 +592,8 @@ struct Renderer {
         gl.Disable(GL_FRAMEBUFFER_SRGB);
 #endif
         gl.GetIntegerv(GL_MAX_TEXTURE_SIZE, &texture_limit);
+        gl.GetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &block_limit);
+        gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &block_alignment);
         gl.GetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &target_limit);
         gl.GetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layer_limit);
         gl.GetIntegerv(GL_MAX_SAMPLES, &sample_limit);
@@ -1056,6 +1096,7 @@ struct Renderer {
     void prepare_zone_programs();
     void prepare_zone_maps();
     void zone_data_texture(GLuint texture, std::uint32_t rows);
+    void upload_frame(GLuint texture, std::uint32_t& capacity, std::uint32_t rows);
     void upload_zone_grid(const Buffer (&grid)[3]);
     const Storage& raw_buffer(std::uint64_t id) const;
     void prepare_zone(const Frame& frame);

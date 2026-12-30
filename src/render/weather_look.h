@@ -12,9 +12,6 @@ namespace hailstone::render {
 struct Daylight;
 struct SceneLighting;
 
-// The weather's mark on the world, built up and worn off over time. The original's weather changes over a second
-// (the precipitation's 0.25 a second); the look eases it over tens of seconds: the clouds gather before the rain
-// grows heavy and break up after it stops.
 // How the wind moves flags and banners (display.flag_sway, flag_sway_speed, banner_sway, banner_sway_speed), times the
 // normal: how far, at most kMaxClothSway, and how fast.
 struct ClothSway {
@@ -23,6 +20,9 @@ struct ClothSway {
 };
 inline constexpr float kMaxClothSway = 2.0f, kMaxClothSpeed = 2.0f;
 
+// The weather's mark on the world, built up and worn off over time. The original's weather changes over a second
+// (the precipitation's 0.25 a second); the look eases it over tens of seconds: the clouds gather before the rain
+// grows heavy and break up after it stops.
 struct WeatherLook {
     // 0..1: how far the storm holds the sky (the server's intensity 10 is 1): the cloud cover, the sun's dimming, the
     // fog band. Eased towards the falling precipitation, gathering over about kOvercastIn and clearing over

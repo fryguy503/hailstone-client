@@ -41,6 +41,7 @@ public:
 
     struct Window {
         BoxEntry entry;
+        std::string set; // the name of the set it was started from, whose options it goes by (set_of)
         BoxWindowState state = BoxWindowState::Waiting;
         std::string character; // as its status says
         std::string note;
@@ -59,13 +60,19 @@ public:
     bool start(const BoxSet& set, bool self_plays, Clock::time_point now);
     // Adds the entries of `set` at `entries` (indices into set.entries) from a window already playing (the in-game
     // Box Set window). The entry whose account is `self_account` is this window's: shown, never started. With no
-    // launch yet this becomes one of `set`; an entry already in the launch waits to start again (as relaunch()). The
-    // set's pacing, background_fps and relaunch apply from here on. Returns how many now wait to start.
+    // launch yet this becomes one of `set`; an entry already in the launch waits to start again (as relaunch()). A
+    // launch takes entries of any number of sets: each window goes by its own set's pacing, background_fps and
+    // relaunch, as that set was last added. Returns how many now wait to start.
     std::size_t add(const BoxSet& set, const std::vector<std::size_t>& entries, std::string_view self_account);
-    void clear() { windows_.clear(); }
+    void clear();
 
     const std::vector<Window>& windows() const { return windows_; }
-    const BoxSet& set() const { return set_; }
+    // The set window i was started from.
+    const BoxSet& set_of(std::size_t i) const;
+    bool has_set(std::string_view name) const;
+    // The launch's sets as one, for the view: their names joined with ", ", and each account's entry once. The
+    // options are the first set's.
+    BoxSet all_sets() const;
     bool empty() const { return windows_.empty(); }
     // Something still waits to start.
     bool queued() const;
@@ -89,7 +96,9 @@ public:
     void note_quit(std::size_t i); // asked to close: its exit is not a crash
 
 private:
-    BoxSet set_;
+    void keep_set(const BoxSet& set); // in sets_, in place of an older one of its name
+
+    std::vector<BoxSet> sets_;        // in the order they joined
     std::vector<Window> windows_;
     Clock::time_point last_start_{};
     bool any_started_ = false;

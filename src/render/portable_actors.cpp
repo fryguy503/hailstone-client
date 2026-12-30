@@ -98,6 +98,7 @@ struct Part {
     // which are its own: [vertex_first, vertex_first + vertex_count).
     std::shared_ptr<const assets::MaterialAnimation> animation{};
     std::uint32_t vertex_first = 0, vertex_count = 0;
+    assets::AttachmentSlot slot = assets::AttachmentSlot::Body;
 };
 
 struct VertexSource {
@@ -214,6 +215,7 @@ struct Cache {
             const auto alpha = static_cast<std::uint8_t>(std::lround(255.f * state.opacity));
             Part p{static_cast<std::uint32_t>(result->indices.size()), part.index_count,
                    material.frame_delay_ms, blend, {}, material.animation};
+            p.slot = mesh.attachment_slot(part.first_index);
             for (const auto& frame : material.frames) p.frames.push_back(read(library, material, state, frame, tint));
             const auto base = result->vertices.size();
             for (std::size_t i = 0; i < part.index_count; ++i) {
@@ -270,6 +272,16 @@ void apply_looks(const Mesh& mesh, const PartLook* looks, rhi::Vertex* out) {
             v->b = scale(v->b, look.color.b);
             v->a = scale(v->a, look.color.a);
         }
+    }
+}
+
+// A part owns its vertices. In the CPU path even additive blending takes the vertex alpha (rhi::Blend).
+void apply_fade(const Mesh& mesh, const CameraFade& fade, rhi::Vertex* out) {
+    for (const auto& part : mesh.parts) {
+        const float opacity = fade.opacity(part.slot);
+        if (opacity >= 1.0f) continue;
+        for (auto* v = out + part.vertex_first, *end = v + part.vertex_count; v != end; ++v)
+            v->a = static_cast<std::uint8_t>(std::lround(v->a * opacity));
     }
 }
 
@@ -492,6 +504,8 @@ struct Instance {
     std::uint32_t surface_offset = 0; // 0: the plain material
     std::uint32_t bone_count = 0;     // its slice's
     std::size_t vertex_offset = 0;    // the CPU path's: its first vertex in the frame's skinned vertices
+    CameraFade fade{};
+    std::size_t caster_offset = 0;    // CPU path only: the unfaded vertices for shadows and reflections
 };
 
 } // namespace
@@ -504,6 +518,7 @@ struct PortableActors::State {
     ActorModelQueue models;
     PlayerMotion player;
     HeadLookTargets head_look; // set_head_look
+    CameraFadeView camera_fade{};
     // The camera's view (set_camera_view): M2 billboards turn to it, an item's own bones and a creature's live ones.
     std::optional<glm::mat4> camera_view;
     float clip = 0;
@@ -541,6 +556,7 @@ struct PortableActors::State {
     // The module draws rhi::Actors (rhi::kDrawsActors); else the CPU path (cpu::Mesh): this frame's skinned vertices.
     bool gpu = true;
     std::vector<rhi::Vertex> cpu_vertices;
+    std::vector<rhi::Draw> faded_casters;
     std::vector<cpu::PartLook> cpu_looks;
     rhi::Buffer positions;
     // The solid parts of the whole crowd, gathered by picture and blend: one draw each, however many characters wear
@@ -1011,6 +1027,7 @@ struct PortableActors::State {
         // The CPU path's last vertices and indices: drawn by the frame submitted since.
         renderer.release(std::exchange(positions, {}));
         renderer.release(std::exchange(solid_indices, {}));
+        faded_casters.clear();
         count = 0;
         bone_count = 0;
         instances.clear();
@@ -1042,6 +1059,7 @@ struct PortableActors::State {
             instances.back().visible = visible;
             if (actor.draw.model) instances.back().inside = actor_rest_radius(*actor.draw.model) * actor.draw.scale;
             instances.back().alpha = std::min(1.0f, actor.draw.alpha);
+            if (visible) instances.back().fade = camera_fade.get(id);
             frame_draws.push_back(actor.draw);
             frame_draws.back().mesh = geometry.mesh.get();
         }
@@ -1162,12 +1180,18 @@ struct PortableActors::State {
     // here into one frame buffer, the opaque and cutout parts first (append_solid), then the blended and additive ones
     // back to front.
     void cpu_draws(std::vector<rhi::Draw>& draws, bool modern) {
+        faded_casters.clear();
         if (gpu || !bone_count) return;
         std::size_t total = 0, animated = 0;
         for (auto& p : instances) {
             if (!p.posed || !p.visible || !p.geometry->cpu) continue;
             p.vertex_offset = total;
+            p.caster_offset = 0;
             total += p.geometry->cpu->vertices.size();
+            if (modern && (p.fade.body < 1.0f || actor_gear_fades(p.fade))) {
+                p.caster_offset = total;
+                total += p.geometry->cpu->vertices.size();
+            }
             if (p.geometry->cpu->animated) animated += p.geometry->cpu->parts.size();
         }
         if (!total) return;
@@ -1198,6 +1222,8 @@ struct PortableActors::State {
                     cpu::sample_looks(mesh, frame_draws[i], looks[i]);
                     cpu::apply_looks(mesh, looks[i], out);
                 }
+                if (p.caster_offset) std::copy_n(out, mesh.vertices.size(), cpu_vertices.data() + p.caster_offset);
+                if (p.fade.body < 1.0f || actor_gear_fades(p.fade)) cpu::apply_fade(mesh, p.fade, out);
                 skinned[i] = 1;
             }
         });
@@ -1222,13 +1248,21 @@ struct PortableActors::State {
                 draw.indices = mesh.handle;
                 draw.vertex_offset = static_cast<std::int32_t>(p.vertex_offset);
                 for (std::size_t k = 0; k < mesh.parts.size(); ++k) {
-                    if (cpu_blend(p, looks[i], k) != layer) continue;
                     const auto& part = mesh.parts[k];
+                    const auto blend = cpu_blend(p, looks[i], k);
+                    const bool faded = (blend == rhi::Blend::Opaque || blend == rhi::Blend::Cutout) &&
+                                       p.fade.opacity(part.slot) < 1.0f;
+                    if (faded ? layer != rhi::Blend::Alpha : blend != layer) continue;
                     draw.blend = layer;
                     draw.first_index = part.first;
                     draw.index_count = part.count;
                     draw.texture = cpu_texture(part);
                     draws.push_back(draw);
+                    if (faded && p.caster_offset) {
+                        auto& caster = faded_casters.emplace_back(draw);
+                        caster.blend = *blend;
+                        caster.vertex_offset = static_cast<std::int32_t>(p.caster_offset);
+                    }
                 }
             }
         }
@@ -1271,6 +1305,7 @@ struct PortableActors::State {
                 const auto blend = cpu_blend(p, looks[i], k);
                 if (blend != rhi::Blend::Opaque && blend != rhi::Blend::Cutout) continue;
                 const auto& part = mesh.parts[k];
+                if (p.fade.opacity(part.slot) < 1.0f) continue;
                 if (!part.count) continue;
                 const auto texture = cpu_texture(part);
                 const auto [at, added] = batch_of.try_emplace(
@@ -1377,21 +1412,25 @@ struct PortableActors::State {
         const auto seen = [&](const Instance& p) {
             return p.posed && p.visible && box_in_frustum(frustum, sphere_box(p.center, p.radius));
         };
-        const auto colour = [&](const Instance& p, std::size_t k, int pass) {
+        const auto colour = [&](const Instance& p, std::size_t k, int pass, float opacity) {
             const auto surface = p.surface_offset ? p.surface_offset + static_cast<std::uint32_t>(k) : 0u;
             add_part(p, k, seen_view, static_cast<std::uint32_t>(pass),
-                     actor_part_push(p.geometry->parts[k], p.bone_offset, surface, p.alpha, time_ms, scene.dye_boost));
+                     actor_part_push(p.geometry->parts[k], p.bone_offset, surface, p.alpha, time_ms,
+                                     scene.dye_boost, opacity));
         };
         const auto pass_parts = [&](const Instance& p, int pass, int group) {
             const auto& g = *p.geometry;
-            const bool faded = p.alpha < 1.0f;
-            const auto [first, end] = actor_pass_part_range(g.offsets, pass, faded, p.surface_offset != 0);
+            const bool faded = p.alpha < 1.0f || p.fade.body < 1.0f;
+            const bool gear = actor_gear_fades(p.fade);
+            const auto [first, end] = actor_pass_part_range(g.offsets, pass, faded, p.surface_offset != 0 || gear);
             for (std::size_t k = first; k < end; ++k) {
                 const auto& part = g.parts[k];
                 if (part_hidden(p, k)) continue;
-                if (!actor_part_in_pass(pass, part.pass == ActorPass::Opaque, faded, part_faded(p, k))) continue;
+                const float opacity = gear ? p.fade.opacity(part.slot) : p.fade.body;
+                if (!actor_part_in_pass(pass, part.pass == ActorPass::Opaque, faded,
+                                        opacity < 1.0f || part_faded(p, k))) continue;
                 if (pass == 0 && actor_opaque_state_group(part.two_sided, g.eqg) != group) continue;
-                colour(p, k, pass);
+                colour(p, k, pass, opacity);
             }
         };
         frame.opaque.first = 0;
@@ -1560,6 +1599,7 @@ void PortableActors::set_hidden_spawns(const std::unordered_set<std::uint32_t>* 
 }
 
 void PortableActors::set_actor_clip(float distance) { state_->clip = distance; }
+void PortableActors::set_camera_fade(CameraFadeView fade) { state_->camera_fade = fade; }
 void PortableActors::set_camera_view(const glm::mat4& view) { state_->camera_view = view; }
 void PortableActors::set_player_motion(const PlayerMotion& motion) { state_->player = motion; }
 void PortableActors::set_head_look(const HeadLookTargets& targets) {
@@ -1783,6 +1823,7 @@ void PortableActors::append_models(const glm::mat4& view_proj, const glm::vec3& 
     state_->append_models(view_proj, eye, models, seconds);
 }
 void PortableActors::draws(std::vector<rhi::Draw>& draws, bool modern) { state_->cpu_draws(draws, modern); }
+std::span<const rhi::Draw> PortableActors::faded_casters() const { return state_->faded_casters; }
 const rhi::Actors* PortableActors::finish(const ActorScene& scene) { return state_->finish(scene); }
 bool PortableActors::ready() const { return state_->ready; }
 std::size_t PortableActors::instances() const { return state_->count; }

@@ -31,8 +31,8 @@ void return_free_memory();
 // private commit.
 std::optional<std::uint64_t> private_commit_memory();
 
-// Lowers the calling thread's scheduling priority (nice 10), for a background loader: the frame and the network come
-// first. Linux only, where each thread has its own nice value; elsewhere it does nothing.
+// Lowers the calling thread's scheduling priority (nice 10 on Linux, THREAD_PRIORITY_BELOW_NORMAL on Windows), for a
+// background loader: the frame and the network come first. Elsewhere it does nothing.
 void lower_current_thread_priority();
 
 // Takes `lock` (created when missing) for this process until it ends; on Windows the file goes with it. False only
@@ -79,6 +79,10 @@ bool attach_parent_console();
 // both to that console instead. A stream redirected to a file or a pipe, or already the console, is left as it is;
 // without a console window, and elsewhere, nothing is done.
 void use_own_console_for_output();
+
+// Windows: allocates a console window when this process has none (a GUI-subsystem hailstone_box started with
+// --console) and sends stdout and stderr to it. Does nothing if a console already exists or on other platforms.
+void open_own_console();
 
 // The title of the console this process writes to (a headless box's window: its character): SetConsoleTitleW on
 // Windows; elsewhere the terminal's title escape, written only when stdout is a terminal. Nothing without a console.

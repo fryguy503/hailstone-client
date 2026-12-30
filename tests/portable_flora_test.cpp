@@ -71,6 +71,9 @@ TEST_CASE("Portable flora: the Vulkan renderer's plants, lighting, frame and dra
     REQUIRE(f->draw_count == 1);
     CHECK(f->draws[0].lawn == 0);
     CHECK(f->draws[0].vertices == 12); // two crossed quads (flora.vert)
+    CHECK(f->draws[0].indexed == 0);
+    CHECK(f->corners == lawn_tuft_corners().data()); // for the lawn's
+    CHECK(f->corner_count == lawn_tuft_corners().size());
     CHECK(f->draws[0].first == 0);
     CHECK(f->draws[0].count == 2);
     REQUIRE(f->plant_count == 2);
@@ -97,15 +100,40 @@ TEST_CASE("Portable flora: the Vulkan renderer's plants, lighting, frame and dra
     std::memcpy(&push, f->push, sizeof(push));
     CHECK(push.view_proj == view_proj(eye));
     CHECK(push.time.x == doctest::Approx(12.5f));
-    CHECK(push.curve == glm::vec4(kLawnFull, kLawnNear, kLawnMid, 0.0f));
+    CHECK(push.curve == glm::vec4(kLawnFull, kLawnNear, kLawnMid, LawnLook{}.lean));
+    CHECK(push.counts.w == LawnLook{}.face);
     CHECK(f->texture_count == 1);
     CHECK(f->textures[0].id != 0);
+
+    // Slope Lean and Face Camera at 0: the blades upright, turned as they grew.
+    flora.set_lawn_look({.lean = 0.0f, .face = 0.0f});
+    f = flora.build(view_proj(eye), eye, 12.5, lighting, false, false);
+    REQUIRE(f);
+    std::memcpy(&push, f->push, sizeof(push));
+    CHECK(push.curve.w == 0.0f);
+    CHECK(push.counts.w == 0.0f);
+    flora.set_lawn_look({});
 
     // Modern, with the materials: the module's samples for the cutout's coverage.
     f = flora.build(view_proj(eye), eye, 13.0, lighting, true, true);
     REQUIRE(f);
     CHECK(static_cast<const FloraFrame*>(f->frame)->classic.w == 1.0f);
     CHECK(f->coverage == 1);
+
+    // Hidden grass skipped, and its counts only while they are asked for.
+    CHECK(f->hide_covered == 0);
+    CHECK(f->counts == nullptr);
+    flora.set_hide_covered(true);
+    f = flora.build(view_proj(eye), eye, 13.0, lighting, true, true);
+    REQUIRE(f);
+    CHECK(f->hide_covered == 1);
+    CHECK(f->counts == nullptr);
+    flora.set_counting(true);
+    f = flora.build(view_proj(eye), eye, 13.0, lighting, true, true);
+    REQUIRE(f);
+    CHECK(f->counts != nullptr);
+    CHECK(flora.stats().plants == 2);
+    CHECK_FALSE(flora.stats().tested);
 
     // None in reach: nothing for the module.
     const glm::vec3 far(-20000, 0, 2);

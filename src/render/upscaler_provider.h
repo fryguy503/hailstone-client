@@ -74,7 +74,7 @@ struct BuiltInUpscaler {
 };
 
 // What an upscaler provider's name may be: an add-on's name (core/addon_manifest.h addon_name_ok) that is not one of
-// display.upscaler's own values (fsr1, taa, fsr3, off).
+// display.upscaler's own values (fsr1, fast, taa, fsr3, off).
 bool upscaler_provider_name_ok(std::string_view name);
 // Where the provider `name` is: upscalers_dir/<name>/<name><this platform's library suffix>.
 std::filesystem::path upscaler_provider_library(const std::filesystem::path& upscalers_dir, std::string_view name);

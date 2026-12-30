@@ -54,6 +54,34 @@ TEST_CASE("Zone draw plan: each phase takes its draws, the modern water first in
     CHECK(zone_pipeline_pass(draws[2], false) == ZonePass::Opaque);
 }
 
+TEST_CASE("Zone draw plan: the classic phases split the draws at the Opaque pass, the background between them") {
+    std::vector<ZoneDraw> draws{draw(ZonePass::Opaque),
+                                draw(ZonePass::Blended, zone_mode::kWldDetail),
+                                draw(ZonePass::Blended, zone_mode::kClassic),
+                                draw(ZonePass::Blended, zone_mode::kWldDetail),
+                                draw(ZonePass::Additive)};
+    draws[0].flame = true;
+    std::vector<const ZoneDraw*> all, solid, rest, joined;
+    zone_phase_order(draws, {}, ZonePhase::All, false, false, all);
+    zone_phase_order(draws, {}, ZonePhase::ClassicSolid, false, false, solid);
+    zone_phase_order(draws, {}, ZonePhase::ClassicRest, false, false, rest);
+    CHECK((all == std::vector<const ZoneDraw*>{&draws[0], &draws[1], &draws[2], &draws[3], &draws[4]}));
+    CHECK((solid == std::vector<const ZoneDraw*>{&draws[0]}));
+    for (const ZoneDraw* d : solid) CHECK(d->pass == ZonePass::Opaque);
+    CHECK((rest == std::vector<const ZoneDraw*>{&draws[1], &draws[2], &draws[3], &draws[4]}));
+    joined = solid;
+    joined.insert(joined.end(), rest.begin(), rest.end());
+    CHECK(joined == all);
+    // A flame left to the fire renderer is in neither phase.
+    zone_phase_order(draws, {}, ZonePhase::All, false, true, all);
+    zone_phase_order(draws, {}, ZonePhase::ClassicSolid, false, true, solid);
+    zone_phase_order(draws, {}, ZonePhase::ClassicRest, false, true, rest);
+    CHECK((all == std::vector<const ZoneDraw*>{&draws[1], &draws[2], &draws[3], &draws[4]}));
+    CHECK(solid.empty());
+    for (const ZoneDraw* d : rest) CHECK(d != &draws[0]);
+    CHECK((rest == all));
+}
+
 TEST_CASE("Zone draw plan: neighbouring chunks in view join into one run, and placements into instances") {
     ZoneDraw d = draw(ZonePass::Opaque);
     d.first_chunk = 0;
@@ -298,4 +326,31 @@ TEST_CASE("Zone draw plan: the depth pre-pass takes the opaque draws, the solid 
     CHECK(zone_colour_after_opaque(true, false));
     CHECK_FALSE(zone_colour_after_opaque(true, true));
     CHECK_FALSE(zone_colour_after_opaque(false, false));
+}
+
+TEST_CASE("Tree groups skip hidden stands without losing individual fades or exact shadows") {
+    ZoneDraw trees = draw(ZonePass::Opaque);
+    trees.first_chunk = 1;
+    trees.chunk_count = 4;
+    trees.box_min = {0, -1, -1};
+    trees.box_max = {4000, 1, 1};
+    trees.lod = {0, 1500, 1, 3};
+    trees.groves = {{{0, -1, -1}, {501, 1, 1}, 2}, {{1510, -1, -1}, {2001, 1, 1}, 4}};
+    const std::array chunks{ZoneChunk{}, chunk(0, 0, 3, 10, 1), chunk(0, 0, 3, 500, 2),
+                            chunk(0, 0, 3, 1510, 3), chunk(0, 0, 3, 2000, 4)};
+    std::vector<std::uint32_t> seen;
+    int tested = 0;
+    auto walk = [&](LodPick pick, float min_x) {
+        seen.clear();
+        tested = 0;
+        zone_shown_chunks(trees, chunks, {}, pick, [&](const ZoneChunk& c) {
+            if (c.index_count) ++tested;
+            return c.box_max.x >= min_x;
+        }, [&](const ZoneChunk&, const ZoneRun& run) { seen.push_back(run.instance); });
+    };
+    walk(kSceneLod, 1000);
+    CHECK(tested == 1);
+    CHECK(seen == std::vector<std::uint32_t>{3});
+    walk(kPointShadowLod, 0);
+    CHECK((seen == std::vector<std::uint32_t>{1, 2, 3, 4}));
 }

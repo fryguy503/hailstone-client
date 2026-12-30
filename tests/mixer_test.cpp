@@ -1128,3 +1128,33 @@ TEST_CASE("SoundLibrary: file_now never reads on the asking thread; it queues th
     CHECK_FALSE(pending);
     library.set_job_log(nullptr);
 }
+
+TEST_CASE("Native ambience follows zone archive selection and skips stale legacy sounds") {
+    test::ScratchDir dir("native_audio");
+    write_weather_waves(dir.path());
+    const auto wave = wav16(48000, {16384, 16384, 16384, 16384});
+    std::ofstream(dir.path() / "camp.wav", std::ios::binary)
+        .write(reinterpret_cast<const char*>(wave.data()), static_cast<std::streamsize>(wave.size()));
+    for (const std::string name : {"plain", "cave", "stock"}) {
+        std::ofstream(dir.path() / (name + ".hszone")) << "fixture";
+        std::ofstream(dir.path() / (name + ".emt")) << "1,rainloop.wav,0,0,1\n";
+        if (name != "cave")
+            std::ofstream(dir.path() / (name + ".hsaudio")) << "HSAUDIO 1\ncamp.wav\t1\t2\t3\t105\t2\n";
+    }
+    std::ofstream(dir.path() / "stock.eqg") << "fixture";
+    GameDir game(dir.path());
+    AudioSystem audio(game, AudioSettings{}, false);
+    audio.set_zone("plain");
+    audio.wait_for_zone();
+    REQUIRE(audio.zone().emitters().size() == 1);
+    CHECK(audio.zone().emitters().front().wave == "camp.wav");
+    audio.library().wait_idle();
+    CHECK(audio.library().wave("camp.wav"));
+    audio.set_zone("cave");
+    audio.wait_for_zone();
+    CHECK(audio.zone().emitters().empty());
+    audio.set_zone("stock");
+    audio.wait_for_zone();
+    REQUIRE(audio.zone().emitters().size() == 1);
+    CHECK(audio.zone().emitters().front().wave == "rainloop.wav");
+}

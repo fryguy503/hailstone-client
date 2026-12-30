@@ -99,7 +99,7 @@ std::vector<std::uint16_t> all_opcodes() {
     for (std::uint16_t i = 0; i < static_cast<std::uint16_t>(Op::Count_); ++i) s.insert(to_wire(static_cast<Op>(i)));
     s.insert({kOpInventoryRemoval, kOpInventoryQuantity, kOpNamedItemRemoval, kOpCoinBalanceDelta, kOpCoinGain,
               kOpObservedCoinPile, kOpCoinPilePickup, kOpBankDebit, kOpPurseDebit, kOpSharedBankDebit,
-              kOpCrystalDebit, kOpInventoryReset});
+              kOpCrystalDebit, kOpInventoryReset, kOpHailstonePing});
     return {s.begin(), s.end()};
 }
 

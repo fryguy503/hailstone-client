@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zlib
@@ -46,6 +47,25 @@ class ReportLinks(HTMLParser):
             self.sliders.append(attrs["aria-label"])
         if tag == "script" and "src" in attrs:
             self.scripts.append(attrs["src"])
+
+
+class ViewerLighting(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("HAILSTONE_TEST_CLIENT") and os.getenv("EQ_GAME_DIR"),
+                         "needs the built viewer, a display and Bazaar assets")
+    def test_opengl_lamp_shadows_reach_the_crowd_scene(self):
+        # Without the viewer's lamp plan these two captures are identical. Hold the camera, time
+        # and dither fixed so the comparison sees the shadow, not post-processing noise.
+        with tempfile.TemporaryDirectory() as folder:
+            args = SimpleNamespace(candidate=Path(os.environ["HAILSTONE_TEST_CLIENT"]).resolve(),
+                                   game_dir=Path(os.environ["EQ_GAME_DIR"]).resolve(), renderer="opengl")
+            shots = []
+            for count in (0, 8):
+                args.out = Path(folder) / str(count)
+                options = f"{parity.DEFAULT_OPTIONS} --light-shadows {count}"
+                with patch.dict(parity.OPTIONS, {"crowd_still": options}):
+                    shot, _ = parity.launch(args, "crowd_still", "candidate")
+                    shots.append(shot)
+            self.assertGreater(parity.compare(*shots)["rgb_mae"], 1.0)
 
 
 class Measurements(unittest.TestCase):
@@ -293,6 +313,10 @@ class Runs(unittest.TestCase):
 
     def test_opengl_probes_name_their_fallbacks(self):
         self.fallbacks_are_named("opengl", "OpenGL")
+        self.assertIn("SMAA High", parity.probe_notes("opengl", "taa")["fallback"])
+        self.assertIn("EASU", parity.probe_notes("opengl", "fsr1")["detail"])
+        self.assertIn("spatial", parity.probe_notes("opengl", "fsr3")["fallback"])
+        self.assertIn("SMAA Ultra", parity.probe_notes("opengl", "smaa")["fallback"])
 
     def test_metal_probes_use_the_full_scene(self):
         for scene in ("taa", "smaa", "pok_depth"):

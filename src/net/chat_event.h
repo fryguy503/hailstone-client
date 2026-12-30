@@ -42,6 +42,9 @@ struct ChatEvent {
         std::string body;
         bool use_line = false;
         std::uint64_t incarnation = 0;
+        // Incoming player chat with a local identity. Independent of the optional bubble spawn.
+        // The box stream does not forward this flag, so a displayed copy cannot speak twice.
+        bool incoming = false;
     } speech{};
 };
 

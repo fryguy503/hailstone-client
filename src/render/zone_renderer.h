@@ -40,6 +40,7 @@
 #include "render/zone_build.h"
 #include "render/zone_draw_plan.h"
 #include "render/zone_light_pass.h"
+#include "render/zone_plain_build.h"
 
 namespace hailstone { class GameDir; }
 namespace hailstone::assets {
@@ -594,6 +595,9 @@ private:
     struct PlainPipelines {
         VkPipeline opaque = VK_NULL_HANDLE, equal = VK_NULL_HANDLE, solid = VK_NULL_HANDLE, solid_equal = VK_NULL_HANDLE;
     } plain_;
+    // The zone.frag builds with the plain surfaces fixed on, beside the pipelines above where there is no scene
+    // motion or tile memory (zone_plain_build.h).
+    zone_plain::Table plain_variants_;
     // pipelines_[1] and [2] for the overlays of the ground (zone_blended_ground): they leave the AO's share of it
     // (the alpha) as it is. Null where the zone draws none.
     VkPipeline ground_blend_pipelines_[2]{};

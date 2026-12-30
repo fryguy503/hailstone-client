@@ -67,13 +67,15 @@ public:
     // drawn afresh next time.
     void redraw_shadows() { shadow_cache_.invalidate(); }
     // The posed instances (props, characters) begin at first_instance; the shadow
-    // and reflection passes draw them again from their own viewpoints.
+    // and reflection passes draw them again from their own viewpoints. Include the CPU path's
+    // faded_casters (PortableActors): no other copy of their unfaded draws is present in the scene.
     const rhi::Effects* compose(std::vector<rhi::Draw>& scene, PortableZone& zone,
                                 std::size_t first_instance, const FlyCamera& camera,
                                 const glm::mat4& projection, int width, int height, double seconds,
                                 const SceneOptions& options, const SceneLighting& light,
                                 const ColorGrade& grade, const Daylight& sky, float storm,
-                                PortableSkyFrame atmosphere = {}, bool actor_casters = false);
+                                PortableSkyFrame atmosphere = {}, bool actor_casters = false,
+                                std::span<const rhi::Draw> faded_casters = {});
     // After compose: where it put the scene draw that was at `index` (Frame::count past the last), and where the
     // blended draws begin, after every solid one. The target rings' indices (rhi::Rings) follow the draws this way.
     std::uint32_t composed_index(std::size_t index) const {

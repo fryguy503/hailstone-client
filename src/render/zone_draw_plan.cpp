@@ -49,6 +49,8 @@ void zone_phase_order(std::span<const ZoneDraw> draws, std::span<const ZoneDraw*
         if (d.flame && hide_flames) continue;
         if (phase == ZonePhase::Opaque && zone_late(d, modern)) continue;
         if (phase == ZonePhase::Translucent && (!zone_late(d, modern) || zone_modern_water(d, modern))) continue;
+        if (phase == ZonePhase::ClassicSolid && d.pass != ZonePass::Opaque) continue;
+        if (phase == ZonePhase::ClassicRest && d.pass == ZonePass::Opaque) continue;
         out.push_back(&d);
     }
 }

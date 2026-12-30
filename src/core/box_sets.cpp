@@ -59,6 +59,7 @@ void write_set(IniFile& ini, const BoxSet& set) {
     ini.set_int(section, "launcher", set.launcher ? 1 : 0);
     ini.set_int(section, "background_fps", set.background_fps);
     ini.set_int(section, "relaunch", set.relaunch ? 1 : 0);
+    ini.set_int(section, "show_console", set.show_console ? 1 : 0);
     for (std::size_t i = 0; i < set.entries.size(); ++i) {
         const BoxEntry& e = set.entries[i];
         std::string flags;
@@ -82,6 +83,7 @@ std::optional<BoxSet> read_set(const IniFile& ini, const std::string& section) {
     set.launcher = ini.get_int(section, "launcher", 0) != 0;
     set.background_fps = std::clamp(ini.get_int(section, "background_fps", 0), -1, 1000);
     set.relaunch = ini.get_int(section, "relaunch", 0) != 0;
+    set.show_console = ini.get_int(section, "show_console", 0) != 0;
     // entry1, entry2 ... in order; a gap ends them
     for (std::size_t i = 1; set.entries.size() < kBoxMaxEntries; ++i) {
         const auto line = ini.get(section, "entry" + std::to_string(i));
@@ -125,6 +127,11 @@ std::string unique_box_set_name(const BoxSets& sets, std::string_view base) {
         std::string next = cut(name, kBoxMaxNameBytes - suffix.size()) + suffix;
         if (!find_box_set(sets, next)) return next;
     }
+}
+
+std::string imported_box_set_name(std::string_view name) {
+    constexpr std::string_view kSuffix = "-imported";
+    return cut(clean_box_set_name(name), kBoxMaxNameBytes - kSuffix.size()) + std::string(kSuffix);
 }
 
 BoxSet* find_box_set(BoxSets& sets, std::string_view name) {

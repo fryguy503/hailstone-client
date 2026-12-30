@@ -8,13 +8,19 @@
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "app/actions_ui.h"
+#include "core/config.h"
+#include "scratch_dir.h"
 #include "app/lua_ui_caps.h"
 #include "app/lua_ui_api.h"
 #include "mock_server/harness.h"
+#include "net/group_packets.h"
+#include "net/social_packets.h"
 #include "net/spell_packets.h"
 #include "plugin/policy.h"
 #include "ui/dev_screens.h"
 #include "ui/lua/lua_host.h"
+#include "ui/lua/paint_tracking.h"
 
 using namespace hailstone;
 
@@ -193,9 +199,132 @@ TEST_CASE("UI interfaces: installed records and actual loading status are indepe
     CHECK(app::ui_call_caps("InterfaceStatus") == 0);
 }
 
+TEST_CASE("Click casting: Lua keeps forgotten spells, trims reused rows and rejects stale edits") {
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    test::ScratchDir scratch{"click_cast_view"};
+    Config config;
+    config.set("click_cast.bindings", "0:1:1518,2:0:203");
+    auto actions = std::make_unique<app::ActionsUi>(config, scratch.path() / "hailstone.ini");
+    ContractUi ui;
+    ui.host.conn = &rig.conn;
+    ui.host.actions = actions.get();
+    CHECK(ui.run("return hs.UI.spells.ClickCasting()") == "nil");
+    CHECK(ui.run("return hs.UI.spells.SetClickCasting(true,true,true)") == "false");
+    ui.host.in_game = ui.host.ui_ready = true;
+    CHECK(ui.run(R"lua(
+        local api = hs.UI.spells
+        local v = api.ClickCasting()
+        assert(not v.enabled and v.group and v.raid)
+        local rows, first = v.bindings, v.bindings[1]
+        assert(#rows == 2 and first.id == 1518 and first.gem == 0)
+        assert(not api.BindClickCast(-1, 0, 0, 0, 1518))
+        assert(not api.BindClickCast(-1, 0, 0, 1, 1518))
+        assert(api.SetClickCasting(true, false, true))
+        assert(api.BindClickCast(2, 0, 2, 0, 0))
+        assert(not api.BindClickCast(2, 0, 2, 0, 0))
+        assert(api.ClickCasting(v) == v and v.bindings == rows and rows[1] == first)
+        return #rows == 1 and v.enabled and not v.group and v.raid
+    )lua") == "true");
+    CHECK(config.get_string("click_cast.bindings") == "0:1:1518");
+    const int hot = static_cast<int>(game::KeyCommand::HOT1_1);
+    REQUIRE(actions->keymap().bind(hot, 1, {0xf1, false, true}));
+    CHECK(ui.run(R"lua(
+        local api = hs.UI.spells
+        saved = api.ClickCasting()
+        local label = saved.conflicts[2 * 5 + 3]
+        assert(label and label ~= "" and not saved.conflicts[3])
+        local ok, why = api.BindClickCast(0, 1, 3, 2, 1518)
+        return not ok and why:find("Controls") ~= nil
+    )lua") == "true");
+    CHECK(config.get_string("click_cast.bindings") == "0:1:1518");
+    REQUIRE(actions->keymap().bind(hot, 1, {}));
+    CHECK(ui.run("return hs.UI.spells.ClickCasting(saved).conflicts[2 * 5 + 3]") == "nil");
+    CHECK(app::ui_call_caps("ClickCastMember") == (plugin::kCapActions | plugin::kCapTarget));
+    CHECK(app::ui_call_caps("BindClickCast") == plugin::kCapCommands);
+}
+
+TEST_CASE("Keybinding diagnostics: retained UI view, trusted actions and native choice validation") {
+    test::ScratchDir scratch{"key_review_ui"};
+    Config config;
+    auto actions = std::make_unique<app::ActionsUi>(config, scratch.path() / "hailstone.ini");
+    actions->enter_zone(scratch.path() / "hotbuttons.ini");
+    auto& link = actions->hot_buttons().at(0, 4, 2);
+    link.type = game::HotButtonType::Social;
+    link.slot = 4;
+    ContractUi ui;
+    ui.host.in_game = true;
+    ui.host.actions = actions.get();
+    ui.host.hot_buttons = &actions->hot_buttons();
+    CHECK(ui.run(R"lua(
+        local api = hs.UI.settings
+        local v = api.KeyDiagnostics({})
+        local rows = v.rows
+        assert(api.KeyDiagnosticCount() == #rows and #rows > 0)
+        for i = 1, 100 do assert(api.KeyDiagnostics(v) == v and v.rows == rows) end
+        local i = #rows
+        assert(rows[i].kind == "broken" and rows[i].bar == 1 and rows[i].page == 5 and rows[i].slot == 3)
+        assert(not rows[i].identity and not rows[i].choices[1].target)
+        table.insert(rows[i].choices, {label = "forged"})
+        assert(api.KeyDiagnosticAction("stage", i, #rows[i].choices, v.revision))
+        assert(not api.KeyDiagnosticAction("select", i, 0, v.revision))
+        local bar, page, slot, gem = api.KeyDiagnosticTarget()
+        assert(bar == 1 and page == 5 and slot == 3 and gem == 0)
+        api.KeyDiagnostics(v)
+        assert(not api.KeyDiagnosticAction("stage", i, 1, v.revision))
+        return api.KeyDiagnostics(v).pending == 1 and v.rows[i].staged == 1
+    )lua") == "true");
+    ui.host.trusted_ui = false;
+    CHECK(ui.run("return hs.UI.settings.KeyDiagnostics({})") == "nil");
+    CHECK(ui.run("return hs.UI.settings.KeyDiagnosticAction('apply')") == "nil");
+    CHECK_FALSE(link.empty());
+    ui.host.trusted_ui = true;
+    CHECK(ui.run("return hs.UI.settings.KeyDiagnosticAction('apply')") == "nil");
+    CHECK(link.empty());
+}
+
+TEST_CASE("Keybinding diagnostics: clearing one of two matching keys doesn't hide an unresolved conflict") {
+    test::ScratchDir scratch{"key_review_banks"};
+    Config config;
+    auto actions = std::make_unique<app::ActionsUi>(config, scratch.path() / "hailstone.ini");
+    actions->enter_zone(scratch.path() / "hotbuttons.ini");
+    const int inventory = static_cast<int>(game::KeyCommand::INVENTORY);
+    const game::KeyCombo w{0x11};
+    REQUIRE(actions->keymap().bind(inventory, 0, w));
+    REQUIRE(actions->keymap().bind(inventory, 1, w));
+    ContractUi ui;
+    ui.host.in_game = true;
+    ui.host.actions = actions.get();
+    ui.host.hot_buttons = &actions->hot_buttons();
+    CHECK(ui.run(R"lua(
+        local api = hs.UI.settings
+        local v = api.KeyDiagnostics({})
+        local first = v.rows[1]
+        local i = first.choices[1].alternate == first.key and 1 or 2
+        local original = v.revision
+        assert(not api.KeyDiagnosticAction("clearAlternate", 1, i, original))
+        local row = api.KeyDiagnostics(v).rows[1]
+        local choice = row.choices[i]
+        assert(row.edited and not row.resolved and v.remaining == 1 and v.pending > 0)
+        assert(choice.owns and choice.alternateChanged and not choice.primaryChanged)
+        assert(choice.primary == first.key and choice.alternate == "")
+        assert(api.KeyDiagnosticAction("clearPrimary", 1, i, original)) -- stale review
+        assert(not api.KeyDiagnosticAction("clearPrimary", 1, i, v.revision))
+        row = api.KeyDiagnostics(v).rows[1]
+        assert(row.resolved and v.remaining == 0 and not row.choices[i].owns)
+        assert(not api.KeyDiagnosticAction("revert"))
+        row = api.KeyDiagnostics(v).rows[1]
+        return v.pending == 0 and v.remaining == 1 and not row.edited and row.choices[i].alternate == row.key
+    )lua") == "true");
+    CHECK(actions->keymap().binding(inventory, 0) == w);
+    CHECK(actions->keymap().binding(inventory, 1) == w);
+}
+
 TEST_CASE("UI contract: discovery reports client structure independently of game and permission state") {
     ContractUi ui;
-    CHECK(ui.run("return hs.UI.version.major .. '.' .. hs.UI.version.minor") == "1.33");
+    CHECK(ui.run("return hs.UI.version.major .. '.' .. hs.UI.version.minor") == "1.36");
+    CHECK(ui.run("return hs.UI.Supports('character', 'AssistMismatch') and hs.UI.character.AssistMismatch == "
+                 "hs.AssistMismatch and hs.AssistMismatch() == nil") == "true");
     CHECK(ui.run("return hs.UI.session.InGame()") == "false");
     CHECK(ui.run("return hs.UI.Supports('session', 'InGame') and hs.UI.Supports('chat')") == "true");
     CHECK(ui.run("return hs.UI.Supports('missing') or hs.UI.Supports('chat', 'Missing')") == "false");
@@ -203,6 +332,8 @@ TEST_CASE("UI contract: discovery reports client structure independently of game
     CHECK(ui.run("return hs.UI.Describe('missing')") == "nil");
     CHECK(ui.run("return hs.UI.Describe('chat', 'missing')") == "nil");
     CHECK(ui.run("return hs.UI.Describe('chat', 'Windows').binding") == "ChatWindows");
+    CHECK(ui.run("return hs.UI.Describe('map', 'BreadcrumbTrail').requiredCaps") ==
+          std::to_string(plugin::kCapCommands));
     CHECK(ui.run("return string.format('%06x/%06x', hs.UI.chat.LinkColors())") == "ff00ff/ff7f00");
     CHECK(ui.run("return hs.UI.Supports('interfaces', 'LoadBase')") == "true");
     CHECK(ui.run("return hs.UI.Supports('interfaces', 'LoadData')") == "true");
@@ -214,6 +345,126 @@ TEST_CASE("UI contract: discovery reports client structure independently of game
     CHECK(ui.run("local d = hs.UI.Describe() d.modules[1].name='changed' d.version.major=999 "
                  "return hs.UI.Describe().version.major == 1 and hs.UI.Describe().modules[1].name ~= 'changed'") == "true");
     CHECK(ui.run("return hs.UI.Supports()").starts_with("error:"));
+}
+
+TEST_CASE("UI contract: assist mismatch compares identities and prefers any confirmed raid target") {
+    using namespace ui::lua::paint;
+    test::Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    ContractUi view;
+    view.host.conn = &conn;
+    view.host.in_game = true;
+    auto& world = conn.world_for_test();
+    REQUIRE(world.player());
+    const auto spawn = [&](std::uint32_t id, const char* name, float distance) {
+        auto& s = world.spawns[id];
+        s.id = id;
+        s.name = name;
+        s.is_npc = true;
+        s.position = world.player()->position + glm::vec3(distance, 0, 0);
+    };
+    spawn(201, "a_guard01", 10);
+    spawn(202, "a_guard02", 15);
+    spawn(203, "#a_shaman03", 20);
+    spawn(204, "a_knight04", 25);
+    const auto target = [&](std::uint32_t slot, std::uint32_t id) {
+        conn.receive_zone_packet_for_test(net::encode_mark_npc(net::Op::SetGroupTarget, {id, slot, ""}));
+    };
+    net::GroupUpdateB group;
+    group.leader = "Gennro";
+    group.members.resize(2);
+    group.members[0].name = "Gennro";
+    group.members[1].slot = 1;
+    group.members[1].name = "Caller";
+    group.members[1].main_assist = 1;
+    conn.receive_zone_packet_for_test(net::encode(group));
+    conn.set_target(201);
+    CHECK(view.run("return hs.AssistMismatch()") == "nil");
+    target(0, 202);
+    CHECK(view.run("return hs.UI.character.AssistMismatch()") == "a guard"); // same text, distinct IDs
+    CHECK(view.run("return hs.AssistMismatch('raid')") == "nil");
+    CHECK(view.run("return hs.AssistMismatch('unknown')") == "nil");
+    conn.receive_zone_packet_for_test(net::encode_group_role({"Caller", "Gennro", 2, 0}));
+    target(0, 202); // stock removal echoes the former assist's target
+    CHECK(view.run("return hs.AssistMismatch()") == "nil");
+    conn.receive_zone_packet_for_test(net::encode_group_role({"Gennro", "Gennro", 2, 1}));
+    target(0, 201);
+    conn.set_target(203); // the local MA has switched but the server still reports 201
+    CHECK(view.run("return hs.AssistMismatch()") == "nil");
+    CHECK(view.run("return hs.AssistMismatch('group')") == "nil");
+    conn.receive_zone_packet_for_test(net::encode(group));
+    target(0, 202);
+    conn.set_target(201);
+    CHECK(view.run("return hs.AssistMismatch()") == "a guard");
+    net::RaidUpdate add;
+    add.general.action = net::kRaidAddMember;
+    add.general.leader_name = "Gennro";
+    for (auto name : {"Gennro", "Caller"}) {
+        add.general.player_name = name;
+        conn.receive_zone_packet_for_test(net::encode_raid_update(add));
+    }
+    REQUIRE(conn.raid().active);
+    target(1, 204);
+    target(2, 203);
+    target(3, 203);
+    {
+        Recording read;
+        CHECK(view.run("return hs.AssistMismatch('auto', 'unrelated')") == "a shaman");
+        CHECK(base_classes(read.classes()) == (kGame | kMotion | kSpawnMotion));
+    }
+    CHECK(view.run("return hs.AssistMismatch('group')") == "a guard");
+    CHECK(view.run("return hs.AssistMismatch('raid1')") == "a knight");
+    CHECK(view.run("return hs.AssistMismatch('raid2')") == "a shaman");
+    CHECK(view.run("return hs.AssistMismatch('raid3')") == "a shaman");
+    conn.set_target(204);
+    CHECK(view.run("return hs.AssistMismatch()") == "nil"); // a farther raid target still matches
+    CHECK(view.run("return hs.AssistMismatch('raid')") == "nil");
+    CHECK(view.run("return hs.AssistMismatch('raid2')") == "a shaman");
+    conn.set_target(202);
+    CHECK(view.run("return hs.AssistMismatch()") == "a shaman"); // group match alone is insufficient
+    target(1, 0);
+    CHECK(view.run("return hs.AssistMismatch('raid1')") == "nil");
+    {
+        Recording read;
+        CHECK(view.run("return hs.AssistMismatch('raid', 'a shaman')") == "a shaman");
+        CHECK(base_classes(read.classes()) == kGame); // repeated raid target needs no motion reads
+    }
+    conn.set_target(201);
+    world.spawns.at(203).is_corpse = true;
+    target(2, 999999);
+    CHECK(view.run("return hs.AssistMismatch('raid')") == "nil");
+    CHECK(view.run("return hs.AssistMismatch()") == "a guard");
+    const auto delegate = [&](std::uint32_t slot, std::uint32_t id, const char* name, bool remove = false) {
+        conn.receive_zone_packet_for_test(net::encode(net::DelegateAbility{3, slot, remove ? 1u : 0u, id, name},
+                                                     net::Op::RaidDelegateAbility));
+    };
+    delegate(2, world.player_id, "Gennro");
+    target(2, 204);
+    conn.set_target(204);
+    conn.set_target(201);
+    CHECK(view.run("return hs.AssistMismatch()") == "nil"); // do not fall back to group during the echo
+    CHECK(view.run("return hs.AssistMismatch('raid2')") == "nil");
+    CHECK(view.run("return hs.AssistMismatch('group')") == "a guard");
+    delegate(1, 300, "Caller");
+    target(1, 204);
+    CHECK(view.run("return hs.AssistMismatch('raid')") == "nil");
+    CHECK(view.run("return hs.AssistMismatch('raid1')") == "a knight");
+    delegate(2, world.player_id, "Gennro", true);
+    CHECK(view.run("return hs.AssistMismatch()") == "a knight");
+    delegate(0, 0, "Gennro"); // zone-in resend without an identified slot
+    target(3, 204);
+    CHECK(view.run("return hs.AssistMismatch()") == "nil");
+    CHECK(view.run("return hs.AssistMismatch('raid3')") == "nil");
+    CHECK(view.run("return hs.AssistMismatch('raid1')") == "a knight");
+    delegate(0, 0, "Gennro", true);
+    CHECK(view.run("return hs.AssistMismatch()") == "a guard");
+    world.spawns.at(201).is_corpse = true;
+    CHECK(view.run("return hs.AssistMismatch()") == "nil");
+    conn.set_target(world.player_id);
+    CHECK(view.run("return hs.AssistMismatch()") == "nil");
+    conn.set_target(0);
+    CHECK(view.run("return hs.AssistMismatch()") == "nil");
 }
 
 TEST_CASE("UI contract: the network HUD returns seven scalar slots with independent availability") {

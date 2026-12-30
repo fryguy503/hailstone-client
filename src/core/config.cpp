@@ -265,11 +265,10 @@ bool Config::is_shared_key(std::string_view key) {
     // count, with display.smaa beside it as the one anti-aliasing choice, the upscaler, ray lighting, the UI pack and
     // scale, the sound device, the navigation threads), and the scene behind character select, where no character's file
     // is read. MacroQuest's map filters and /filter name texts are shared by every character, as MacroQuest.ini keeps
-    // them. The accessibility options are the
-    // player's, not a character's (game/accessibility.h).
+    // them. Accessibility (game/accessibility.h) and the separate stream output are the player's across characters.
     static constexpr std::string_view kPrefixes[] = {"assets.", "addons.", "update.", "news.", "login.", "browser.",
                                                       "window.", "plugins.", "scripts.", "mapfilter.", "chatfilter.",
-                                                      "accessibility.", "initial."};
+                                                      "accessibility.", "streamer.", "initial."};
     static constexpr std::string_view kKeys[] = {
         "display.window_mode", "display.resolution", "display.renderer", "display.msaa", "display.smaa", "display.upscaler",
          "display.select_scene", "display.ray_light", "display.gpu_tier", "display.dismissed_overlays", "ui.name", "ui.scale",

@@ -177,6 +177,11 @@ public:
     bool unload(std::string_view name);
     void unload_all();
     bool loaded(std::string_view name) const;
+    // The client owns these aliases until a permitted copy of the original Beacon takes over.
+    void set_beacon_command(std::function<void(std::string_view)> command);
+    void sync_beacon(); // after policy changes, before the plugins' pulse
+    // An original Beacon is running. Uses only cached load and policy decisions.
+    bool legacy_beacon_active() const;
     // Whether a compiled plugin has this name (any case): loaded, or a file in the folders (the server's too). Scans
     // the folders without hashing anything.
     bool has_plugin(std::string_view name) const;

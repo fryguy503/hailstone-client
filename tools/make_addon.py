@@ -410,6 +410,27 @@ def tlo_list(value, option):
     return list(roots.values())
 
 
+MAX_CFG_LINES = 4  # core/addon_manifest.h kMaxAddonCfgLines
+CFG_LINE = re.compile(r"^/[A-Za-z][ -~]{0,198}$")  # addon_cfg_line_ok: one command, printable ASCII, 200 bytes
+
+
+def cfg_lines(values, kind):
+    """--ingame's commands, for the manifest's ingame records."""
+    if values and kind not in ("script", "plugin", "hosted"):
+        sys.exit("--ingame is only for a script, a plugin or a hosted add-on")
+    if len(values) > MAX_CFG_LINES:
+        sys.exit(f"--ingame: at most {MAX_CFG_LINES} lines")
+    out = []
+    for value in values:
+        line = value.strip(" \t")
+        if not CFG_LINE.fullmatch(line):
+            sys.exit(f"--ingame {value!r}: one command (/mono e3), printable ASCII of at most 200 bytes")
+        if line.lower() in (had.lower() for had in out):
+            sys.exit(f"--ingame {line}: given twice")
+        out.append(line)
+    return out
+
+
 MAX_DEPENDENCIES = 16  # core/addon_dependency.h kMaxAddonDependencies
 SOURCE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}([@#][A-Za-z0-9._/-]{1,200})?$")
 
@@ -447,6 +468,9 @@ def argument_parser():
                     help="another add-on it needs, NAME[:VERSION][@SOURCE], once for each (scripts and plugins)")
     ap.add_argument("--wants", action="append", default=[],
                     help="another add-on it can use, NAME[:VERSION][@SOURCE], once for each (scripts and plugins)")
+    ap.add_argument("--ingame", action="append", default=[], metavar="COMMAND",
+                    help="an InGame.cfg line to ask the player to add after the install, as '/mono e3'; once for each "
+                         "(scripts, plugins and hosted add-ons)")
     ap.add_argument("--host", help="a hosted add-on's host plugin, NAME[:VERSION][@SOURCE]")
     ap.add_argument("--slot", help="a hosted add-on's slot in its host (the host's --hosts)")
     ap.add_argument("--hosts", action="append", default=[],
@@ -470,6 +494,7 @@ def argument_parser():
 
 def main():
     a = argument_parser().parse_args()
+    ingame = cfg_lines(a.ingame, a.kind)
     if a.autoload and a.kind != "script":
         sys.exit("--autoload is only for a managed Lua add-on (--kind script)")
     if not NAME.match(a.name):
@@ -619,6 +644,8 @@ def main():
         lines.append(f"hosts {slot} {what}")
     for folder, what in bundles:
         lines.append(f"bundles {folder} {what}")
+    for line in ingame:
+        lines.append(f"ingame {line}")
     if a.notes:
         lines.append(f"notes {a.notes}")
     pack_key = None

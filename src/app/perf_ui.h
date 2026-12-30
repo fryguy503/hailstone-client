@@ -31,6 +31,7 @@ namespace hailstone::render {
 struct ZoneRenderStats;
 struct ActorRenderStats;
 struct ObjectRenderStats;
+struct FloraStats;
 class Display;
 struct PresentStats;
 }
@@ -186,6 +187,7 @@ struct PerfInputs {
     const render::ZoneRenderStats* zone = nullptr;
     const render::ActorRenderStats* actors = nullptr;
     const render::ObjectRenderStats* objects = nullptr;
+    const render::FloraStats* grass = nullptr;
     const net::GameConnection* conn = nullptr;
     const render::Display* gpu = nullptr; // the GPU's name and memory heaps
     const SharedFileCache* shared_files = nullptr;

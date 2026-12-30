@@ -17,6 +17,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "assets/cloth_sheet.h"
 #include "assets/wld.h"
 #include "assets/wld_detail.h"
 #include "assets/wld_particles.h"
@@ -499,9 +500,12 @@ void make_jungle_leaves_passable(std::string_view actor, Mesh& mesh) {
     }
 }
 
-// Mesh::cloth of an actor's mesh: the vertices a flag's or banner's own animation moves, empty for any other. By the
-// name (BAN, BNR and PENN: BANNER, BANR, PENNANT and the like), as tents, plants and fountains have such animations too.
-std::vector<std::uint8_t> flag_vertices(std::string_view actor, const wld::WldFile& w, const wld::MeshDef& def) {
+// Mesh::cloth of an actor's mesh (`built` from `def`): the vertices a flag's or banner's own animation moves, or without
+// one its sheet, empty for any other. By the name (BAN, BNR and PENN: BANNER, BANR, PENNANT and the like), as tents,
+// plants and fountains have such animations too.
+std::vector<std::uint8_t> flag_vertices(std::string_view actor, const wld::WldFile& w, const wld::MeshDef& def,
+                                        const Mesh& built) {
+    if (!def.animation) return named_cloth_sheet(actor, built);
     static constexpr std::string_view kWords[] = {"FLAG", "BAN", "BNR", "PENN", "TAPEST"};
     if (std::ranges::none_of(kWords, [&](std::string_view word) { return actor.find(word) != std::string_view::npos; }))
         return {};
@@ -543,7 +547,7 @@ std::unordered_set<const wld::Fragment*> add_actor_defs(Zone& zone, const wld::W
                 if (const auto* md = mesh_frag ? mesh_frag->get<wld::MeshDef>() : nullptr) {
                     used.insert(mesh_frag);
                     built = wld::build_mesh(w, *md, mesh_frag->name);
-                    if (new_mesh) built_cloth = flag_vertices(key, w, *md);
+                    if (new_mesh) built_cloth = flag_vertices(key, w, *md, *built);
                     if (decorative_slime_mesh(zone.name, key, *md, *built) &&
                         !w.get<wld::PolyhedronRef>(md->polyhedron))
                         for (auto& part : built->parts) part.solid = false;

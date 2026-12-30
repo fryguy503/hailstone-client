@@ -42,8 +42,24 @@ local MAIN_TILES = {
   mainTile("AMP_EndFindButton", "End Find", "Stop showing the path"),
   mainTile("AMP_CampButton", "Camp", "Sit down and log out"),
 }
+-- Tiles are reused until their assignment changes. Compare the visible ones so a
+-- paired button such as Sit / Stand also wakes the window.
+local visible = { main = {}, combat = {}, abilities = {}, socials = {} }
+local watch
+local function grid(list, kind, settings, s, colors)
+  local shown = Actions.Grid(WINDOW, list, kind, settings, s, colors)
+  if not watch then return end
+  local last = visible[kind]
+  local changed = last.count ~= #shown
+  for i, tile in ipairs(shown) do
+    if tile ~= last[i] then last[i], changed = tile, true end
+  end
+  if last.count and changed then hud.FadeChanged(WINDOW) end
+  last.count = #shown
+end
+
 local function mainPage(settings, s, colors)
-  Actions.Grid(WINDOW, MAIN_TILES, "main", settings, s, colors)
+  grid(MAIN_TILES, "main", settings, s, colors)
 end
 
 -- A button's tile, kept while the name on it is the same (its tooltip is made from the name). make(id, name) -> tile.
@@ -88,7 +104,7 @@ local function abilityTiles(prefix, count, settings, s, colors)
     list[i] = cachedTile(id, name, abilityTile)
   end
   for i = count + 1, #list do list[i] = nil end
-  Actions.Grid(WINDOW, list, "abilities", settings, s, colors)
+  grid(list, "abilities", settings, s, colors)
   return filled
 end
 
@@ -110,7 +126,7 @@ local COMBAT_OFF = {
 
 local function combatPage(settings, s, colors)
   local _, melee = API.windows.ChildState(WINDOW, "ACP_MeleeAttackButton")
-  Actions.Grid(WINDOW, melee and COMBAT_ON or COMBAT_OFF, "combat", settings, s, colors)
+  grid(melee and COMBAT_ON or COMBAT_OFF, "combat", settings, s, colors)
   ui.Dummy(0, 2 * s)
   Actions.CombatHeading(colors)
   local n = abilityTiles("ACP_", 4, settings, s, colors)
@@ -124,10 +140,13 @@ for i = 1, 12 do SOCIAL_IDS[i] = "ASP_SocialButton" .. i end
 local socialList = {}
 local PREV_OPTS, NEXT_OPTS = { tooltip = "Previous page" }, { tooltip = "Next page" }
 local PAGE_TEXT = {} -- "Page n of 10" by the page label
+local lastSocialPage, lastTab
 
 local function socialsPage(settings, s, colors)
   -- the page arrows and number
   local page = W.Text(WINDOW, "ASP_CurrentSocialPageLabel")
+  if watch and lastSocialPage and lastSocialPage ~= page then hud.FadeChanged(WINDOW) end
+  lastSocialPage = page
   local x, y = ui.GetCursorScreenPos()
   local w = ui.GetContentRegionAvail()
   local bh, bw = 24 * s, 30 * s
@@ -157,19 +176,21 @@ local function socialsPage(settings, s, colors)
   end
   if filled == 0 then hint("No socials on this page.", colors) end
   ui.Dummy(0, 2 * s)
-  Actions.Grid(WINDOW, socialList, "socials", settings, s, colors)
+  grid(socialList, "socials", settings, s, colors)
 end
 
 local PAGES = { [0] = mainPage, [1] = abilitiesPage, [2] = combatPage, [3] = socialsPage }
 
-local OPTS = {
+local OPTS = Settings.dialog {
   size = function() return 300, 290 end,
   resizable = { 200, 180 },
-  managedSettings = Settings.get,
 }
 
 local function body(x, y, w, h, s, settings, colors)
   local page = W.Tabs(WINDOW, TABS, Actions.tabs)
+  watch = OPTS.idleFade and OPTS.idleFade.fadeChange
+  if watch and lastTab and lastTab ~= page then hud.FadeChanged(WINDOW) end
+  lastTab = page
   if ui.BeginChild("##actionspage", 0, 0, false) then
     ui.Dummy(0, 2 * s)
     local draw = PAGES[page] or mainPage

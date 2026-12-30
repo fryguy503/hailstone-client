@@ -3,7 +3,7 @@
 --     Attach, Close, Start again, and Stop / Close all. First, and shown while the launch has any.
 --   Start characters: the server's box sets (hs.BoxSets): pick one, tick its characters (the ticks start from the set's
 --     own and are not saved; one already online, or this window's, is greyed out) and Start them, each in a window of
---     its own. Start moves to the first tab.
+--     its own or, with Box ticked, as a box with no window. Start moves to the first tab.
 -- It opens by itself once in the world while windows still wait to start.
 local API = hs.UI
 local hud = dofile("lib/hud.lua")
@@ -65,7 +65,7 @@ local function drawSets(p, s, height)
   if ui.IsItemHovered(ui.HoveredFlags.AllowWhenDisabled) then
     ui.SetTooltip(#p.missing > 0 and ("No saved password for " .. table.concat(p.missing, ", ")
       .. ": save them on the login screen's Box set (Passwords)")
-      or "Start the ticked characters, each in a window of its own")
+      or "Start the ticked characters, each in a window of its own, or as a box with no window (Box)")
   end
   if p.status.text ~= "" then
     local col = p.status.error and C.danger or C.muted
@@ -76,6 +76,16 @@ local function drawSets(p, s, height)
     ui.PushID(i)
     local fixed = r.online or r.self
     ui.BeginDisabled(fixed)
+    -- (Box first: its width is the same on every row, so the names line up and have the rest of the line)
+    local _, boxChanged = ui.Checkbox("Box", r.headless)
+    if boxChanged then setsDo("toggleBox", i) end
+    if ui.IsItemHovered(ui.HoveredFlags.AllowWhenDisabled) then
+      ui.SetTooltip(r.self and "This window" or r.online and (r.headless and "Runs as a box: no window"
+        or "Runs in a window of its own")
+        or r.headless and "Starts as a box: no window; Attach (in Logged in characters) shows it in this window"
+        or "Starts in a window of its own. Tick: as a box, with no window")
+    end
+    ui.SameLine(0, 16 * s)
     local name = r.character ~= "" and r.character or (r.username .. " (character select)")
     local _, changed = ui.Checkbox(name, r.on)
     if changed then setsDo("toggle", i) end

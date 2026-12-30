@@ -18,6 +18,7 @@
 #include "net/movement_packets.h"
 #include "net/opcodes.h"
 #include "net/packet_io.h"
+#include "net/ping_transport.h"
 #include "net/player_packets.h"
 #include "net/world_packets.h"
 #include "net/zone_packets.h"
@@ -597,6 +598,81 @@ TEST_CASE("OP_HailstoneAddonMessage: the add-on's name, the payload, both bounde
     bad.opcode = 0x143f;
     CHECK_FALSE(decode_addon_message(bad));
     CHECK_FALSE(decode_addon_message(AppPacket(kOpHailstoneAddonMessage)));
+}
+
+TEST_CASE("OP_HailstonePing: only the relay carries the server-attributed sender") {
+    const auto check_header = [](const AppPacket& p, std::uint16_t action, std::size_t body_size) {
+        CHECK(p.opcode == 0x1447);
+        REQUIRE(p.data.size() == 8 + body_size);
+        CHECK(u32_at(p, 0) == 0x47505348); // HSPG
+        CHECK(u16_at(p, 4) == 1);
+        CHECK(u16_at(p, 6) == action);
+    };
+    check_header(encode_ping_subscription(true), 1, 0);
+    check_header(encode_ping_subscription(false), 2, 0);
+    constexpr std::string_view payload = "1 0 5 9 88 0 0 0 20.50 -10.25 3.00";
+    const auto request = encode_ping_request(payload);
+    check_header(request, 3, payload.size() + 1);
+    ByteReader body(request.data);
+    body.seek(8);
+    CHECK(body.cstring() == payload);
+    CHECK(body.empty());
+    CHECK_FALSE(decode_ping_relay(request));
+
+    const auto relay = encode_ping_relay("Lyra", payload);
+    check_header(relay, 4, 5 + payload.size() + 1);
+    auto decoded = decode_ping_relay(relay);
+    REQUIRE(decoded);
+    CHECK(decoded->sender == "Lyra");
+    CHECK(decoded->payload == payload);
+    auto bad = relay;
+    bad.opcode = 0x1446;
+    CHECK_FALSE(decode_ping_relay(bad));
+    for (std::size_t i = 0; i < 8; ++i) {
+        bad = relay;
+        bad.data[i] ^= std::byte{1};
+        CHECK_FALSE(decode_ping_relay(bad));
+    }
+    bad = relay;
+    bad.data[6] = std::byte{3}; // a send cannot supply its own sender
+    CHECK_FALSE(decode_ping_relay(bad));
+    bad = relay;
+    bad.data.push_back(std::byte{0});
+    CHECK_FALSE(decode_ping_relay(bad));
+    bad = relay;
+    while (!bad.data.empty()) {
+        bad.data.pop_back();
+        CHECK_FALSE(decode_ping_relay(bad));
+    }
+}
+
+TEST_CASE("OP_HailstonePing: bound and validate both NUL-terminated strings") {
+    const auto wire = [](std::string_view sender, std::string_view payload) {
+        ByteWriter w;
+        w.le<std::uint32_t>(0x47505348);
+        w.le<std::uint16_t>(1);
+        w.le<std::uint16_t>(4);
+        cstr(w, sender);
+        cstr(w, payload);
+        return AppPacket(0x1447, w.take());
+    };
+    CHECK(decode_ping_relay(wire("A", "1")));
+    const std::string name(63, 'a'), payload(180, '0');
+    CHECK(encode_ping_request(payload).data.size() == 8 + 180 + 1);
+    CHECK(encode_ping_relay(name, payload).data == wire(name, payload).data);
+    auto decoded = decode_ping_relay(wire(name, payload));
+    REQUIRE(decoded);
+    CHECK(decoded->sender == name);
+    CHECK(decoded->payload == payload);
+    for (const auto& s : std::vector<std::string>{"", name + "a", "Lyra1", "a.b", "a b", "\x80", std::string("a\0b", 3)}) {
+        CHECK(encode_ping_relay(s, "123").opcode == 0);
+        CHECK_FALSE(decode_ping_relay(wire(s, "123")));
+    }
+    for (const auto& s : std::vector<std::string>{"", payload + "0", "\n", "\x7f", "\x80", std::string("1\0x", 3)}) {
+        CHECK(encode_ping_request(s).opcode == 0);
+        CHECK(encode_ping_relay("Lyra", s).opcode == 0);
+        CHECK_FALSE(decode_ping_relay(wire("Lyra", s)));
+    }
 }
 
 TEST_CASE("OP_SendLoginInfo: a key that does not fit keeps the field's last NUL") {

@@ -1,4 +1,4 @@
-# Character models (WLD, Luclin, EQG) and appearance
+# Character models (GLB, WLD, Luclin, EQG) and appearance
 
 Implementation:
 
@@ -6,6 +6,7 @@ Implementation:
 |---|---|
 | `src/assets/character.{h,cpp}` | archives, models, clips |
 | `src/assets/character_dress.cpp` | appearance: armour, faces, helms, robes, tints, held items, Luclin layers and parts |
+| `src/assets/native_character.{h,cpp}` | self-contained GLB models |
 | `src/assets/eqg_character.{h,cpp}` | EQG models |
 | `src/game/appearance.{h,cpp}` | which value drives which part, OP_WearChange |
 | `src/game/race_models.{h,cpp}` | with the generated `race_models.inc` (`tools/gen_race_models.py`) |
@@ -20,6 +21,29 @@ Credits:
   OpenEQ (MIT OR Apache-2.0, `src/assets/character.cpp`, see `THIRD_PARTY.md`).
 - Which models borrow clips comes from LanternExtractor's (MIT) `animationsources.txt`, copied to
   `tools/data/lantern_animationsources.txt`.
+
+## Self-contained GLB actors
+
+In a native zone, a server asset overlay can provide `<code>.glb` at its root. The zone library looks there first for the
+requested model code, including when a legacy archive supplies the same actor. The GLB contains the complete
+actor and its clips. Its embedded PNG is cached with the model, under the virtual name `hs_actor_<code>.png`.
+Stock zones ignore these models and use a separate cache. The client never follows an external URI. A malformed actor is logged and skipped.
+
+This is a narrow glTF 2.0 profile for generated actors. See `tests/native_character_test.cpp` for a small fixture.
+Use one BIN chunk, one embedded base-colour PNG and a single indexed triangle primitive. Use a tightly packed
+buffer view for each accessor, float positions, normals, UVs and weights, unsigned short joint indices
+(four influences) and unsigned int triangle indices. Author in right-handed Y-up coordinates, with +X forward.
+
+List the skin's joints first in node order, parent before child with one root, followed by the untransformed mesh
+node. Each bind transform is a translation with a matching inverse bind matrix. Each clip uses a shared timeline
+starting at zero, with linear translation and quaternion rotation channels in that order for each joint. Name the
+clips with the action tags below, such as `WALK_BA_1`. The final sample defines the clip duration. The reader
+converts translations, rotations and geometry to the renderer's Z-up frame and keeps the original key times
+to the nearest millisecond. Actors are limited to 64 MiB per file, 128 joints and 128 clips.
+
+To test a generated collection, set `HAILSTONE_NATIVE_ACTORS` to a directory containing `plainsgen.hszone` and its actor GLBs and
+run `build/hailstone_tests -tc="*Native GLB actor*"`. This loads and dresses each model, decodes its atlas,
+checks the bind pose and samples every clip.
 
 ## Archives and load order
 

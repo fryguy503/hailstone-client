@@ -18,6 +18,8 @@ display box_pick_asked             the box picker
 display bug_report_capture         the bug report window
 display bug_report_now             the bug report window
 display save_bug_report            the bug report window
+display speech_text                the local display's private chat speech filters
+display set_speech_text            the local display's private chat speech filters
 display char_create_cancel         character creation
 display char_create_look           character creation
 display char_create_open           character creation

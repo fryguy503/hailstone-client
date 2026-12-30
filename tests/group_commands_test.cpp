@@ -377,6 +377,56 @@ TEST_CASE("mock server: OP_GroupRename renames the member it names") {
     CHECK(conn.group().count() == 3);
 }
 
+TEST_CASE("Group indicator pins: a late roster after zoning preserves pins until a confirmed departure") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& c = rig.conn;
+    auto& server = rig.server;
+    group_up(server, "Leader", {"Leader", "Friend"});
+    REQUIRE(rig.until([&] { return c.group().count() == 3; }));
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.conn = &c;
+    host.get_option = [](std::string_view key) { return key == "group_indicators" ? 1 : 0; };
+    app::UiApi api(host);
+    auto& pins = host.group_indicator_pins;
+    REQUIRE(api.click_child("GroupWindow", "Hailstone_GroupPin1"));
+    REQUIRE(api.click_child("GroupWindow", "Hailstone_GroupPin2"));
+    REQUIRE(pins.pinned("Friend"));
+    REQUIRE(pins.pinned("Leader"));
+
+    const auto entries = server.zone_entries;
+    server.request_zone_change(1, 20.0f, 10.0f, 3.0f);
+    REQUIRE(rig.until([&] { return server.zone_entries == entries + 1 && c.state() == ConnectionState::InZone; }));
+    REQUIRE_FALSE(c.group().active);
+    // The loading screen is gone. The new zone has not sent GroupUpdateB yet.
+    for (int frame = 0; frame < 120; ++frame) pins.retain(c.group());
+    REQUIRE(pins.pinned("Friend"));
+    REQUIRE(pins.pinned("Leader"));
+
+    group_up(server, "Leader", {"Friend", "Leader"});
+    REQUIRE(rig.until([&] { return c.group().count() == 3; }));
+    pins.retain(c.group());
+    CHECK(api.child_checked("GroupWindow", "Hailstone_GroupPin1").value_or(false));
+    CHECK(api.child_checked("GroupWindow", "Hailstone_GroupPin2").value_or(false));
+    c.receive_zone_packet_for_test(encode_group_generic(Op::GroupDisbandOther, {"Gennro", "Friend"}));
+    pins.retain(c.group());
+    CHECK_FALSE(pins.pinned("Friend"));
+    REQUIRE(pins.pinned("Leader"));
+
+    // The old group can end and a new one arrive between two HUD frames.
+    for (const auto op : {Op::GroupDisbandYou, Op::GroupDelete}) {
+        c.receive_zone_packet_for_test(encode_group_generic(op, {"Gennro", ""}));
+        REQUIRE_FALSE(c.group().active);
+        group_up(server, "Leader", {"Leader"});
+        REQUIRE(rig.until([&] { return c.group().count() == 2; }));
+        pins.retain(c.group());
+        CHECK(pins.empty());
+        REQUIRE(api.click_child("GroupWindow", "Hailstone_GroupPin1"));
+        REQUIRE(pins.pinned("Leader"));
+    }
+}
+
 TEST_CASE("mock server: the group Disband button works until camp sends Logout") {
     Rig rig;
     auto& conn = rig.conn;
@@ -1273,6 +1323,17 @@ TEST_CASE("mock server: group and raid assist requests use leadership target ids
     wait_for_social_packets(rig);
     CHECK(conn.world().target_id == 103);
 
+    // EQEmu's UnDelegateMainAssist sends the old target again after turning the role off.
+    zone.send_reliable(encode_group_role({"FieldCaller", "Gennro", 2, 1}));
+    zone.send_reliable(encode_group_role({"FieldCaller", "Gennro", 2, 0}));
+    zone.send_reliable(leadership_target(0x2814, 103, 0));
+    wait_for_social_packets(rig);
+    CHECK(conn.leadership().assist_targets[0] == 0);
+    expect_no_request({"/assist group"}, 102);
+    zone.send_reliable(encode_group_role({"FieldCaller", "Gennro", 2, 1}));
+    wait_for_social_packets(rig);
+    CHECK(conn.leadership().assist_targets[0] == 0); // wait for a fresh confirmation
+
     expect_request("/assist RaId", Op::AssistGroup, 0x27f8, 101); // nearest, earlier slot wins the tie with 104
     zone.send_reliable(encode_assist(101));
     wait_for_social_packets(rig);
@@ -1301,6 +1362,60 @@ TEST_CASE("mock server: group and raid assist requests use leadership target ids
     zone.send_reliable(encode(make_spawn("RaidFallback", 212, 0, 1, -285, -148, 3.5f)));
     wait_for_social_packets(rig);
     expect_request("/assist raid", Op::Assist, to_wire(Op::Assist), 212);
+}
+
+TEST_CASE("mock server: group assist target survives resends but clears on a change of assist") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    GroupUpdateB roster;
+    roster.leader = "Gennro";
+    roster.members.resize(2);
+    roster.members[0].name = "Gennro";
+    roster.members[1].name = "Helper";
+    roster.members[1].slot = 1;
+    roster.members[1].main_assist = 1;
+    const auto confirm = [&] {
+        conn.receive_zone_packet_for_test(leadership_target(0x2814, 101, 0));
+        REQUIRE(conn.leadership().assist_targets[0] == 101);
+    };
+    conn.receive_zone_packet_for_test(encode(roster));
+    confirm();
+    conn.receive_zone_packet_for_test(encode(roster));
+    conn.receive_zone_packet_for_test(encode_group_role({"Helper", "Gennro", 2, 1}));
+    CHECK(conn.leadership().assist_targets[0] == 101);
+    conn.receive_zone_packet_for_test(encode_group_role({"Gennro", "Gennro", 2, 1}));
+    CHECK(conn.leadership().assist_targets[0] == 0);
+    confirm();
+    conn.receive_zone_packet_for_test(encode(roster));
+    CHECK(conn.leadership().assist_targets[0] == 0);
+    conn.receive_zone_packet_for_test(encode(DelegateAbility{2, 0, 0, 209, "Helper"}));
+    confirm();
+    conn.receive_zone_packet_for_test(encode(DelegateAbility{2, 0, 0, 209, "Helper"}));
+    CHECK(conn.leadership().assist_targets[0] == 101);
+    // The roster and the delegation may straddle the replacement's first target, in either order.
+    const auto self = conn.world().player_id;
+    conn.receive_zone_packet_for_test(encode_group_role({"Gennro", "Gennro", 2, 1}));
+    CHECK(conn.leadership().assist_targets[0] == 0);
+    confirm();
+    conn.receive_zone_packet_for_test(encode(DelegateAbility{2, 0, 0, self, "Gennro"}));
+    CHECK(conn.leadership().assist_targets[0] == 101);
+    conn.world_for_test().spawns[209].name = "Helper";
+    conn.receive_zone_packet_for_test(encode(DelegateAbility{2, 0, 0, 209, "Helper"}));
+    CHECK(conn.leadership().assist_targets[0] == 0);
+    confirm();
+    conn.receive_zone_packet_for_test(encode(roster));
+    CHECK(conn.leadership().assist_targets[0] == 101);
+    conn.receive_zone_packet_for_test(encode(DelegateAbility{2, 0, 1, 209, "Helper"}));
+    CHECK(conn.leadership().assist_targets[0] == 0);
+    conn.receive_zone_packet_for_test(leadership_target(0x2814, 101, 0));
+    CHECK(conn.leadership().assist_targets[0] == 0);
+    conn.receive_zone_packet_for_test(encode(roster));
+    confirm();
+    roster.members[1].main_assist = 0;
+    conn.receive_zone_packet_for_test(encode(roster));
+    conn.receive_zone_packet_for_test(leadership_target(0x2814, 101, 0));
+    CHECK(conn.leadership().assist_targets[0] == 0);
 }
 
 TEST_CASE("mock server: member indices and group assist keep the roster and attack state") {
@@ -1374,6 +1489,7 @@ TEST_CASE("mock server: scope-specific leadership ranks and raid assist targets 
         zone.send_reliable(encode_raid_update(add));
     }
     zone.send_reliable(raid_delegate(3, 1, false, 77, "Helper"));
+    zone.send_reliable(encode_group_role({"Helper", "Gennro", 2, 1}));
     zone.send_reliable(leadership_target(0x2814, 102, 0));
     ByteWriter purchased;
     purchased.le<std::uint32_t>(7);
@@ -1436,6 +1552,8 @@ TEST_CASE("mock server: raid assist ring targets follow changes and clears witho
         add.general.player_name = name;
         zone.send_reliable(encode_raid_update(add));
     }
+    group_up(rig.server, "Gennro", {"AssistOne"});
+    zone.send_reliable(encode_group_role({"AssistOne", "Gennro", 2, 1}));
     zone.send_reliable(raid_delegate(3, 1, false, 77, "AssistOne"));
     zone.send_reliable(raid_delegate(3, 2, false, 78, "AssistTwo"));
     zone.send_reliable(raid_delegate(3, 3, false, 79, "AssistThree"));

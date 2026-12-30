@@ -28,7 +28,7 @@ static_assert(sizeof(Push) <= 128);
 struct GpuRing {
     glm::vec4 feet;  // xyz the feet, w the radius
     glm::vec4 color; // linear-to-be display colour, alpha
-    glm::vec4 shape; // x the half width, y the spin, z the facing, w the height range round the feet
+    glm::vec4 shape; // x the half width, y spin + 8 * pattern, z the facing, w the height range round the feet
     glm::vec4 cues;  // x the pulse, y the sweep, z the x-ray, w the glow
 };
 static_assert(sizeof(GpuRing) == sizeof(rhi::Ring));

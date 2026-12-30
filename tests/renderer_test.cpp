@@ -2187,6 +2187,24 @@ TEST_CASE("Portable effects: the characters' cascades are the zone casters' matr
     CHECK(fx->shadow_count == 0);
     CHECK(fx->shadow_size == 4096);
     CHECK(passes.shadow_views().size() == 4);
+
+    // A CPU-skinned actor that fades for the camera still casts from the unfaded vertices in every cascade.
+    draws.assign(1, Draw{});
+    draws.front().blend = Blend::Alpha;
+    draws.front().light[15] = 4;
+    Draw caster = draws.front();
+    caster.blend = Blend::Cutout;
+    caster.vertex_offset = 12;
+    fx = passes.compose(draws, scene, 0, camera, projection, 640, 360, 0, options, light, {}, {}, 0, {}, true,
+                        std::span(&caster, 1));
+    REQUIRE(fx->shadow_count == 4);
+    REQUIRE(draws.size() == 5);
+    for (const auto& d : std::span(draws).first(fx->shadow_count)) {
+        CHECK(d.blend == Blend::Cutout);
+        CHECK(d.vertex_offset == 12);
+    }
+    CHECK(draws.back().blend == Blend::Alpha);
+    CHECK(draws.back().vertex_offset == 0);
 }
 
 TEST_CASE("Portable renderer: the flora reaches the module with its pictures as the device names them") {

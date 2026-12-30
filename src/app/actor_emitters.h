@@ -38,6 +38,7 @@
 #include "game/particles.h"
 #include "game/spawn_heights.h"
 #include "render/portable_particles.h"
+#include "render/camera_fade.h"
 
 namespace hailstone { class GameDir; }
 namespace hailstone::render {
@@ -81,6 +82,7 @@ public:
         float emitter_radius = -1.0f;
         std::uint64_t incarnation = 0; // a different spawn can reuse both an id and a shared dressed mesh
         bool hands_only = false; // the hidden local body in first person
+        render::CameraFade fade{};
     };
     // A bone's world matrix on an actor as drawn (false: not drawn).
     using BoneWorld = std::function<bool(std::uint32_t id, int bone, glm::mat4& world)>;
@@ -113,7 +115,7 @@ public:
     // The floor below a point (the zone's collision), when it is loaded.
     using FloorFn = std::function<std::optional<float>(const glm::vec3&)>;
     void set_point_world(PointWorld point_world) { point_world_ = std::move(point_world); }
-    void set_floor(FloorFn floor) { floor_ = std::move(floor); }
+    void set_floor(FloorFn floor) { floor_ = std::move(floor); floor_cache_.clear(); }
     // An effect the server plays on a spawn by number (OP_LevelAppearance): the actor file's emitter `effect` on one
     // of the spawn's ten spell points, as CActor vf126 @0x1003a950 makes it. Without `flag` the emitter is attached
     // to the point and follows it. With it the original places the emitter once, from the point's position cast
@@ -167,6 +169,9 @@ private:
     struct Live;
     static glm::mat4 local_matrix(Live& live, const assets::MeshEmitter& me);
     std::optional<game::EmitterAttachment> attach(std::uint32_t id, std::int32_t i, const BoneWorld& bone_world);
+    void gather_attachments(const BoneWorld& bone_world);
+    game::AttachmentFn attachment_lookup();
+    std::optional<float> floor_at(std::uint64_t key, const glm::vec3& p);
     static std::uint64_t attachment_key(std::uint32_t actor, std::int32_t point) {
         return std::uint64_t{actor} << 32 | static_cast<std::uint32_t>(point);
     }
@@ -199,6 +204,7 @@ private:
         std::unordered_map<const assets::ObjectAnimation*, CloudPose> cloud_poses;
         bool restart_edd = false; // ActorParticleDensity off or on: the separate WLD list keeps running
         float alpha = 1.0f;
+        render::CameraFade fade{};
         float emitter_radius = -1.0f;
         bool held = false; // Actor::in_view false this frame
         // The other animation-started entries, by entry: the time into their animation last frame (negative: not
@@ -241,6 +247,16 @@ private:
     std::uint32_t next_key_ = 1;
     PointWorld point_world_;
     FloorFn floor_;
+    // Hailstone (not in the original): the floor under each attached emitter (attachment_key), looked up on the
+    // calling thread. A point within these steps of the last one reuses its answer; a failed lookup is not kept
+    // (the collision can still be loading).
+    struct FloorSample {
+        glm::vec3 at{0.0f};
+        float z = 0.0f;
+    };
+    static constexpr float kFloorCacheAcross = 1.0f, kFloorCacheUp = 0.5f;
+    static constexpr std::size_t kFloorCacheMax = 4096;
+    std::unordered_map<std::uint64_t, FloorSample> floor_cache_;
     struct RunningEffect {
         std::uint32_t key = 0, actor = 0;
     };

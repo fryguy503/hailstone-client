@@ -323,3 +323,24 @@ TEST_CASE("Zone sound files: forged radii, ranges and delays convert and add as 
     FakeSink sink;
     z.update({0, 0, 0}, 1000, 1.0f, 1.0f, sink); // the timer starts: a UBSan build caught the overflow here
 }
+
+TEST_CASE("Native ambience reads only plain local wave loops with valid ranges and periods") {
+    const auto set = emitters_from_native(
+        "HSAUDIO 1\r\n"
+        "wg_insects.wav\t-10.25\t45\t6\t395\t2\r\n"
+        "../wg_fire.wav\t1\t2\t3\t100\t0\n"
+        "wg_fire.wav\tnan\t2\t3\t100\t0\n"
+        "wg_fire.wav\t1\t2\t3\t14\t0\n"
+        "wg_fire.wav\t1\t2\t3\t105\t3\n"
+        "missing.wav\t1\t2\t3\t100\t0\n"
+        "wg_river.wav\t1\t2\t3\t430\t0",
+        [](const std::string& file) { return file != "missing.wav"; }, "native.hsaudio");
+    REQUIRE(set.emitters.size() == 2);
+    CHECK(set.emitters[0].wave == "wg_insects.wav");
+    CHECK(set.emitters[0].position == glm::vec3(-10.25f, 45.0f, 6.0f));
+    CHECK(set.emitters[0].period == 2);
+    CHECK(set.emitters[0].range == 395.0f);
+    CHECK(set.emitters[1].period == 0);
+    CHECK(set.emitters[1].source == "native.hsaudio:7");
+    CHECK(emitters_from_native("HSAUDIO 2\nwg_fire.wav\t1\t2\t3\t105\t0", all_exist).emitters.empty());
+}

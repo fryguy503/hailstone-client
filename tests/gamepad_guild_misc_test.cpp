@@ -686,11 +686,12 @@ end
     click("##kdone");
     REQUIRE(sets.size() == 2);
     CHECK(sets[1].name == "New set");
-    // A copy of the picked set (now the new one: two sets, New, Rename, then Make a copy).
+    // A copy of the picked set (now the new one: two sets, New, Rename, then Make a copy; nine rows, eight shown from
+    // the second).
     click("##boxsetpick");
-    click("##row", 4);
+    click("##row", 3);
     REQUIRE(sets.size() == 3);
-    // Delete asks first (after Export and Import: nine rows, eight shown from the second); Delete is the
+    // Delete asks first (after Export and both Imports: ten rows, eight shown from the third); Delete is the
     // confirmation's first row.
     click("##boxsetpick");
     click("##row", 7);

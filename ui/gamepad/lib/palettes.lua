@@ -179,8 +179,8 @@ P.list = {
 -- meaning colours (health, good and bad) stay apart for that colour blindness. Deuteranopia and protanopia take Okabe
 -- and Ito's Color Universal Design set (vermillion, sky blue); tritanopia Paul Tol's "vibrant" scheme (red, cyan).
 -- Every palette with each mode laid over it keeps `checks` (tests/lua_scripts_test.cpp). `colourVisionModes`: the
--- option's values 0..3.
-P.colourVisionModes = { "off", "deuteranopia", "protanopia", "tritanopia" }
+-- option's values 0..4.
+P.colourVisionModes = { "off", "deuteranopia", "protanopia", "tritanopia", "high_contrast" }
 local RED_GREEN = {
   hp = { 0.835, 0.369, 0.000, 1 },   -- vermillion
   good = { 0.337, 0.706, 0.914, 1 }, -- sky blue
@@ -189,6 +189,11 @@ local RED_GREEN = {
 P.colourVision = {
   deuteranopia = RED_GREEN,
   protanopia = RED_GREEN,
+  high_contrast = {
+    hp = { 0.77, 0.255, 0.120, 1 },
+    good = { 0.35, 0.91, 0.99, 1 },
+    bad = { 1.00, 0.53, 0.32, 1 },
+  },
   tritanopia = {
     hp = { 0.800, 0.200, 0.067, 1 },   -- red
     good = { 0.200, 0.733, 0.933, 1 }, -- cyan

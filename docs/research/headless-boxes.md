@@ -339,7 +339,11 @@ Limits, from the previous work until measured: a message at most 8 MiB, a comman
 
 The box executable (`hailstone_box`, `app/box_app.h`) takes the arguments a box window takes today: `--server`,
 `--account` (the password from the system keyring), `--character`, `--world`, `--no-enter`, `--box-child`,
-`--game-dir` and `--classic-dir`; it takes `--minimized` and `--background-fps` and ignores them. Its loop's rate is
+`--game-dir` and `--classic-dir`; it takes `--minimized` and `--background-fps` and ignores them. On Windows, Release
+builds link against the Windows subsystem so boxes open no console window by default; pass `--console` (or enable
+**Show a console window for each headless box** in the Box Set UI, saved as `show_console`) to open one with
+`platform::open_own_console()`, while `--help` and argument errors attach to the parent terminal with
+`platform::attach_parent_console()`. Its loop's rate is
 `box.fps` in hailstone.ini (144 unset, at least 30). Without
 `--game-dir` or `EQ_GAME_DIR` it reads the asset folder the client saved, as the viewers do. It writes the same
 status files and reads the same command files, so `BoxLauncher` starts boxes unchanged except for which executable it

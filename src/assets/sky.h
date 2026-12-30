@@ -52,6 +52,9 @@ inline constexpr int kMaxSkyIndex = 17;
 // t3dInitSky @0x36e1d0: 16 - (int)(z * 16 * 8), negative or >= 16 -> 16 or 0).
 std::uint8_t sky_color_entry(float z);
 
+// For native worlds, a null game selects the built-in atmosphere and a generated fallback dome.
+std::optional<Sky> load_zone_sky(const GameDir* game, int index);
+
 // Loads sky `index` (1..kMaxSkyIndex) from sky.s3d. Returns nullopt for index 0,
 // an index without layers, or a missing sky.s3d. Throws on a malformed archive.
 std::optional<Sky> load_sky(const GameDir& game, int index);

@@ -48,6 +48,11 @@ const uint kBlur = 16u;
 const uint kAoTerm = 128u; // the viewer's --ao-term: the filtered AO term alone
 const uint kAoHalf = 64u; // the AO image is half size (display.ao_half)
 const uint kFog = 256u; // the zone's fog is laid over here (post_fused.frag alone)
+#ifdef HAILSTONE_FAR_STEADY
+// The calm distance's history pass left the near pixels out (render/far_skip.h): the history is cleared there, so
+// its colour comes from the scene's own texel.
+const uint kFarSkipped = 512u;
+#endif
 
 #include "ao_blur.glsl"
 #include "classic_light.glsl"
@@ -58,12 +63,40 @@ float view_depth(float d) { return ao_view_depth(d, pc.depth.xy); }
 // The picture's colour comes from kPicture.
 #ifdef HAILSTONE_FAR_STEADY
 #include "far_steady.glsl"
+#include "far_skip_tap.glsl"
 // The history holds every pixel: the far ones averaged with their AO, any other with its own colour.
 #define kPicture far_history
 // The share of pixel p the AO may darken.
 float scene_share(ivec2 p) {
     float z = view_depth(texelFetch(depth_map, p, 0).r);
     return far_ao_share(texelFetch(scene, p, 0).a) * far_fog_through(fog_half, p, z, pc.depth.z);
+}
+// One tap of the distance blur at `uv`, in rgb. Without kFarSkipped it is the history's sample. With it, a skipped
+// history texel is (0,0,0,0), where without the skip it would hold the scene's own colour with alpha 0; the scene is
+// RGBA16F as the history is, so those RGB values are the same bits. A tap with no alpha 0 among its four texels is
+// the history's sample, and all four 0 the scene's (the same bilinear sample). Only a mixed tap rebuilds the four
+// texels by hand: the scene where the history's alpha is 0, clamped to the edge, weighted as the sampler rounds the
+// place (far_skip_place).
+vec3 far_blur_tap(vec2 uv) {
+    if ((pc.flags & kFarSkipped) == 0u) return textureLod(far_history, uv, 0.0).rgb;
+    vec4 alpha = textureGather(far_history, uv, 3);
+    if (all(notEqual(alpha, vec4(0.0)))) return textureLod(far_history, uv, 0.0).rgb;
+    if (all(equal(alpha, vec4(0.0)))) return textureLod(scene, uv, 0.0).rgb;
+    vec2 size = vec2(textureSize(scene, 0));
+    vec2 pos = far_skip_place(uv, size);
+    ivec2 base = ivec2(floor(pos));
+    vec2 f = pos - vec2(base);
+    // textureGather's order: (0, 1), (1, 1), (1, 0), (0, 0).
+    const ivec2 offsets[4] = ivec2[](ivec2(0, 1), ivec2(1, 1), ivec2(1, 0), ivec2(0, 0));
+    const vec4 weights = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+    ivec2 hi = textureSize(scene, 0) - 1;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 4; ++i) {
+        ivec2 q = clamp(base + offsets[i], ivec2(0), hi);
+        vec4 h = texelFetch(far_history, q, 0);
+        sum += (h.a == 0.0 ? texelFetch(scene, q, 0).rgb : h.rgb) * weights[i];
+    }
+    return sum;
 }
 #else
 #define kPicture scene
@@ -180,7 +213,10 @@ void main() {
     }
     // Its a: the share of the pixel the AO may darken.
 #ifdef HAILSTONE_FAR_STEADY
-    vec4 pixel = vec4(texelFetch(kPicture, p, 0).rgb, scene_share(p));
+    vec4 history = texelFetch(kPicture, p, 0);
+    vec3 own_colour = history.rgb;
+    if ((pc.flags & kFarSkipped) != 0u && history.a == 0.0) own_colour = texelFetch(scene, p, 0).rgb;
+    vec4 pixel = vec4(own_colour, scene_share(p));
 #else
     vec4 pixel = texelFetch(scene, p, 0);
 #endif
@@ -195,10 +231,17 @@ void main() {
             vec2 size = vec2(textureSize(scene, 0));
             vec2 uv = (vec2(p) + 0.5) / size;
             vec3 sum = c;
+#ifdef HAILSTONE_FAR_STEADY
+            for (int i = 0; i < 6; ++i) {
+                float a = float(i) * 1.0471976 + 0.5;
+                sum += far_blur_tap(uv + vec2(cos(a), sin(a)) * r / size);
+            }
+#else
             for (int i = 0; i < 6; ++i) {
                 float a = float(i) * 1.0471976 + 0.5;
                 sum += textureLod(kPicture, uv + vec2(cos(a), sin(a)) * r / size, 0.0).rgb;
             }
+#endif
             c = sum / 7.0;
         }
     }

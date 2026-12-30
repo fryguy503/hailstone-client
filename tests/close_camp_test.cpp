@@ -6,6 +6,59 @@
 using namespace hailstone;
 using S = net::ConnectionState;
 
+TEST_CASE("close camp: zoning during a temporary item question repeats the close once in the new zone") {
+    app::CloseCamp c;
+    c.prompted();
+    CHECK_FALSE(c.update(S::InZone, true, true));
+    CHECK_FALSE(c.update(S::InZone, true, true));
+    SUBCASE("a zone request hides the prompt before the move") {
+        CHECK_FALSE(c.update(S::InZone, true, true, true));
+        CHECK(c.waiting());
+        CHECK_FALSE(c.update(S::InZone, true, false, true));
+        CHECK(c.waiting());
+        CHECK_FALSE(c.update(S::InZone, true, false, true));
+    }
+    SUBCASE("the zone changes directly") { CHECK_FALSE(c.waiting()); }
+    CHECK_FALSE(c.update(S::Zoning, false));
+    CHECK(c.waiting());
+    CHECK_FALSE(c.update(S::ZoneEntering, false));
+    CHECK_FALSE(c.update(S::InZone, false));
+    CHECK(c.update(S::InZone, true));
+    CHECK_FALSE(c.automated()); // ask again if there are still temporary items
+    CHECK_FALSE(c.update(S::InZone, true));
+}
+
+TEST_CASE("close camp: a refused zone request restores the pending question in the old zone") {
+    app::CloseCamp c;
+    c.prompted();
+    CHECK_FALSE(c.update(S::InZone, true, false, true));
+    CHECK(c.update(S::InZone, true));
+    CHECK_FALSE(c.automated());
+    CHECK_FALSE(c.update(S::InZone, true));
+}
+
+TEST_CASE("close camp: cancelling the question or losing the connection abandons the close") {
+    app::CloseCamp c;
+    c.prompted();
+    CHECK_FALSE(c.update(S::InZone, true, true));
+    SUBCASE("the player stayed") { CHECK_FALSE(c.update(S::InZone, true, false)); }
+    SUBCASE("the connection dropped") { CHECK_FALSE(c.update(S::Disconnected, false)); }
+    CHECK_FALSE(c.update(S::Zoning, false));
+    CHECK_FALSE(c.waiting());
+    CHECK_FALSE(c.update(S::InZone, true));
+}
+
+TEST_CASE("close camp: a launcher close stays unattended after a zone change") {
+    app::CloseCamp c;
+    c.camped(true);
+    CHECK_FALSE(c.update(S::Camping, true));
+    CHECK_FALSE(c.update(S::Zoning, false));
+    CHECK(c.update(S::InZone, true));
+    CHECK(c.automated());
+    c.prompted();
+    CHECK_FALSE(c.automated());
+}
+
 TEST_CASE("close camp: a zone change that ends the close request's camp camps again in the next zone") {
     app::CloseCamp c;
     CHECK_FALSE(c.update(S::InZone, true)); // nothing asked

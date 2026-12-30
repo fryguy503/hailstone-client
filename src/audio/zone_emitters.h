@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -83,6 +84,10 @@ struct ZoneAudio {
     std::string xmi;
     std::vector<std::string> preload;
 };
+
+// Native zones use an optional plain-text sidecar of positional wave loops.
+ZoneSoundSet emitters_from_native(std::string_view text, const std::function<bool(const std::string&)>& exists,
+                                  const std::string& label = {});
 
 // The emitters of a zone's EMT rows (EmitterAdd @0x4aa560). `exists` says
 // whether a file can be loaded (GetAsset); rows whose file is missing make no emitter.

@@ -11,6 +11,8 @@
 --     dropped on a set's card goes straight into that set;
 --   * the gems along the bottom: drag a spell onto a gem (or double-click it: the selected gem, else the first
 --     empty one) to memorize it, right-click a gem to forget it; the memorize under way shows on its gem.
+--   * delete a spell from the book (right-click, or the Delete key while the book has the keyboard): it asks first
+--     and the spell goes once the server confirms; a spell left in a gem still shows there until forgotten.
 -- Memorizing and scribing follow the game's rules (sitting or mounted, one at a time, the level, the gems you can
 -- use); a scroll on the cursor is scribed into the first empty page slot ("Scribe").
 local API = hs.UI
@@ -39,6 +41,8 @@ local dropTaken = false   -- the book's own gem strip memorized the drag this fr
 local details = { id = nil }
 local tab = "details"
 local confirmDelete = nil
+local askDelete = nil     -- the spell the delete question is for: { slot, id, name, gem }
+local openAskDelete = false -- the question is to be opened at the window's level (the menu and the Delete key set it)
 -- the set being edited: { n = its number (nil: a new set), name, spells = { id or -1 x12 }, saved = the spells and
 -- name it started with, pick = the slot picked (1..12) }
 local editor = nil
@@ -90,6 +94,7 @@ local function sameBook(a, b)
   for i = 1, #a do
     local x, y = a[i], b[i]
     if x.slot ~= y.slot or x.id ~= y.id or x.gem ~= y.gem or x.level ~= y.level or x.name ~= y.name
+        or x.deletable ~= y.deletable
         or x.categoryName ~= y.categoryName or x.subcategoryName ~= y.subcategoryName then
       return false
     end
@@ -634,6 +639,13 @@ local function listView(list, x, y, w, h, s, st, myLevel)
       if editor and ui.MenuItem("Add to the set being edited") then editorAdd(e.id, st) end
       if ui.MenuItem("Pick up (click a gem to memorize)") then API.spells.BookClick(e.slot) end
       if ui.MenuItem("Move in the book (right-click another spell)") then API.spells.BookSwap(e.slot) end
+      if e.deletable then
+        ui.Separator()
+        if ui.MenuItem("Delete from spell book...") then
+          askDelete = { slot = e.slot, id = e.id, name = e.name, gem = e.gem }
+          openAskDelete = true
+        end
+      end
       if ui.MenuItem("Spell display window") then API.spells.Show(e.id) end
     end
     ui.EndPopup()
@@ -1002,8 +1014,14 @@ local function gemStrip(x, y, w, s, st)
     local gx = gx0 + g * (size + gap)
     local id = st.gems[g + 1] or -1
     local usable = g < st.usableGems
+    -- a spell that has left the book keeps its gem until forgotten: the stock gem still gives its icon and name
+    local orphan = id ~= -1 and not byId[id] and API.spells.GemInfo("CastSpellWnd", "CSPW_Spell" .. g) or nil
     local tex, u0, v0, u1, v1
-    if id ~= -1 then tex, u0, v0, u1, v1 = spellIcon(id) end
+    if orphan then
+      tex, u0, v0, u1, v1 = orphan.tex, orphan.u0, orphan.v0, orphan.u1, orphan.v1
+    elseif id ~= -1 then
+      tex, u0, v0, u1, v1 = spellIcon(id)
+    end
     local ring = nil
     if targetGem == g then ring = C.accent end
     GEM_ICON.wellAlpha = usable and 1 or 0.35
@@ -1052,6 +1070,9 @@ local function gemStrip(x, y, w, s, st)
         local recast = left > 0 and ("Recast in " .. T.LongDuration(left + 999) .. "\n") or ""
         ui.SetTooltip(string.format("Gem %d: %s\n%s%sRight-click to forget", g + 1, byId[id].name, recast,
           replace and "Drop a spell here, or click to pick this gem, to replace it\n" or ""))
+      elseif orphan then
+        local name = (orphan.tooltip or ""):match("^[^\n]+") or ("spell " .. id)
+        ui.SetTooltip(string.format("Gem %d: %s\nRight-click to forget", g + 1, name))
       elseif usable then
         ui.SetTooltip(string.format("Gem %d (empty)\nDrop a spell here, or click to pick this gem", g + 1))
       else
@@ -1117,6 +1138,15 @@ local function body(x, y, w, h, s)
     local n = tonumber(te)
     openEditor(n, n and (API.spells.Sets() or {})[n], te == "gems", st)
   end
+  -- Delete on the spell picked up to move (as the original), else the selected one; the question asks first
+  if not ui.GetIO().typing and ui.IsWindowFocused(3) and not (editor and tab == "sets") and not askDelete
+      and ui.IsKeyPressed(ui.Key.Delete) then
+    local e = st.swapSlot and bySlot[st.swapSlot] or byId[sel]
+    if e and e.deletable then
+      askDelete = { slot = e.slot, id = e.id, name = e.name, gem = e.gem }
+      openAskDelete = true
+    end
+  end
   toolbar(x, y, w, s, st)
   readSettings()
   local by = y + TOOL_H * s
@@ -1173,6 +1203,34 @@ local function body(x, y, w, h, s)
   elseif modern_spell_drag and not ui.IsMouseReleased(ui.Mouse.Left) then
     modern_spell_drag = nil
   end
+  if openAskDelete then
+    openAskDelete = false
+    if askDelete then ui.OpenPopup("##deletespell") end
+  end
+  if ui.BeginPopup("##deletespell") then
+    if askDelete then
+      ui.Text("Delete " .. askDelete.name .. " from your spell book?")
+      ui.TextDisabled("This is permanent.")
+      if askDelete.gem then
+        ui.TextDisabled("It stays in gem " .. (askDelete.gem + 1) .. " until you forget it.")
+      end
+      if ui.Button("Cancel##spell") then
+        askDelete = nil
+        ui.CloseCurrentPopup()
+      end
+      ui.SameLine()
+      if ui.Button("Delete##spell") then
+        API.spells.BookDelete(askDelete.slot, askDelete.id)
+        askDelete = nil
+        ui.CloseCurrentPopup()
+      end
+    else
+      ui.CloseCurrentPopup() -- (the question's book or character has gone)
+    end
+    ui.EndPopup()
+  elseif askDelete then
+    askDelete = nil -- (a click outside the popup closes it: cancel)
+  end
   bodyFrame = ui.GetFrameCount()
 end
 
@@ -1183,6 +1241,7 @@ local function forCharacter()
   if who == bookWho then return end
   bookWho = who
   editor, slotDrag, drag, confirmDelete, flash, targetGem, sel = nil, nil, nil, nil, nil, nil, nil
+  askDelete, openAskDelete = nil, false
   modern_spell_drag = nil
   lastRead = -1
 end
@@ -1194,5 +1253,6 @@ ui.window("My Spell Book", function()
   if bodyFrame ~= ui.GetFrameCount() then -- the book is closed: a drag from it ends
     drag = nil
     modern_spell_drag = nil
+    askDelete, openAskDelete = nil, false
   end
 end)

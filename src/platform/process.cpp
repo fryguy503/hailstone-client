@@ -105,7 +105,9 @@ std::optional<std::uint64_t> private_commit_memory() {
 }
 
 void lower_current_thread_priority() {
-#if defined(__linux__)
+#if defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__linux__)
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);
 #endif
 }
@@ -286,6 +288,15 @@ void use_own_console_for_output() {
 #endif
 }
 
+void open_own_console() {
+#if defined(_WIN32)
+    if (!GetConsoleWindow()) {
+        if (!AllocConsole()) return;
+    }
+    use_own_console_for_output();
+#endif
+}
+
 void set_console_title(std::string_view title) {
 #if defined(_WIN32)
     if (!GetConsoleWindow()) return;
@@ -336,10 +347,18 @@ std::optional<ConsoleSize> console_size() {
 bool attach_parent_console() {
 #if defined(_WIN32)
     if (GetConsoleWindow()) return true; // (a console build has its own)
+    // Output sent to a file or a pipe stays there. Asked before attaching, which can replace the handles.
+    const auto redirected = [](DWORD which) {
+        const HANDLE h = GetStdHandle(which);
+        if (h == nullptr || h == INVALID_HANDLE_VALUE) return false;
+        const DWORD type = GetFileType(h);
+        return type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE;
+    };
+    const bool keep_out = redirected(STD_OUTPUT_HANDLE), keep_err = redirected(STD_ERROR_HANDLE);
     if (!AttachConsole(ATTACH_PARENT_PROCESS)) return false;
     FILE* f = nullptr;
-    freopen_s(&f, "CONOUT$", "w", stdout);
-    freopen_s(&f, "CONOUT$", "w", stderr);
+    if (!keep_out) freopen_s(&f, "CONOUT$", "w", stdout);
+    if (!keep_err) freopen_s(&f, "CONOUT$", "w", stderr);
     return true;
 #else
     return true;

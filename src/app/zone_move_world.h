@@ -39,7 +39,7 @@ public:
         Sweep out;
         if (mesh_ && s.valid()) {
             const std::int32_t tri = mesh_->sweep_sphere_hit(s);
-            out.ladder_hit = tri >= 0 && (mesh_->triangles()[static_cast<std::size_t>(tri)].flags & game::kTriangleLadder);
+            out.ladder_hit = tri >= 0 && (mesh_->triangle_flags(tri) & game::kTriangleLadder);
             if (contact_doors_ || contact_per_thread_) {
                 // The contact probe: a door hit only matters after a ladder (it would set the switch type over the
                 // ladder's), so the doors are swept only then, into the probe's own buffer.

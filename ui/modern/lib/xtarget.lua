@@ -211,8 +211,16 @@ local function gather()
   if nRows == 0 then base = base + 24 end
 end
 
+local HUD_OPTS
 local function size(s)
   gather()
+  if HUD_OPTS.fadeValues then
+    UF.Watch(HUD_OPTS, nRows)
+    for i = 1, nRows do
+      local row = rows[i]
+      UF.Watch(HUD_OPTS, row.n, row.filled, row.name, row.role, row.raw, row.mana, row.endurance, row.aggro)
+    end
+  end
   if cfg then
     if cfg.autoExpand then base = math.max(base, full) end
     return cfg.width, math.min(base, ui.GetIO().height / s)
@@ -399,14 +407,14 @@ end
 -- Six rows tall until the player drags an edge; then that size is kept. The rows past it scroll, unless Auto expand
 -- grows the frame to them.
 local STOCK_SIZE = { 160, 70 }
-local HUD_OPTS = { managed = MANAGED, size = size, grow = grow, menu = menu, panelOpts = { opaque = true } }
+HUD_OPTS = { managed = MANAGED, size = size, grow = grow, menu = menu, panelOpts = { opaque = true } }
 
 function M.window(o)
   drawn.opts = o or NO_OPTS
   drawn.extra = drawn.opts.row
   if not API.session.InGame() then return end
   UF = UF or dofile("lib/unit_frames.lua")
-  cfg = UF.Get(MANAGED)
+  cfg = UF.HudConfig(HUD_OPTS)
   if cfg and not UF.Allowed(cfg) and not hud.Unlocked() then API.windows.Shown(WINDOW); return end
   HUD_OPTS.resizable = not cfg and STOCK_SIZE or nil
   HUD_OPTS.panel = not cfg

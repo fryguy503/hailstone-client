@@ -214,6 +214,9 @@ public:
     // Both refused while files move (installed.txt is being rewritten): set_auto_update says so in the message.
     void set_auto_update(std::string_view name, bool on);
     bool set_enabled(std::string_view name, bool on);
+    // Records the player's answer about its InGame.cfg lines (set_addon_cfg). False while files move.
+    bool set_cfg_lines(std::string_view name, const std::vector<std::string>& asked,
+                       const std::vector<AddonCfgLine>& added);
     // Reads the cached add-on index (addons/index.txt), then fetches it again when the cached one is older than
     // addons.check_hours (`now`: whatever its age). Nothing without env.index_url and env.index_key.
     void refresh_index(bool now);
@@ -223,7 +226,8 @@ public:
     // refresh_index()'s job, so a fresh index is used.
     void browse(bool again);
     // Takes the add-on out (its own files; the player's stay), on the calling thread. Refused while files move.
-    bool remove(std::string_view name, std::string* error);
+    // take_lines: the InGame.cfg lines Hailstone added for it go too (app/addon_cfg.h).
+    bool remove(std::string_view name, std::string* error, bool take_lines = false);
     // Installs what is downloaded and checked, on the calling thread. The names installed. While another Hailstone
     // holds the folder's add-on lock (lock_addons), nothing is installed and everything stays staged.
     std::vector<std::string> install_ready();
@@ -233,7 +237,7 @@ public:
     // start_install: false when nothing is staged or files move already. start_remove: false with *error when it
     // cannot start (being downloaded, files moving); the outcome is said in status().message.
     bool start_install();
-    bool start_remove(std::string name, std::string* error);
+    bool start_remove(std::string name, std::string* error, bool take_lines = false);
     // Deletes a folder remove_manual_addon moved aside (addons/new/.deleted-<n>), on the mover thread: a big one never
     // holds up a frame. `name` is for the message when some of it stays. false when files move already.
     bool start_delete(std::filesystem::path work, std::string name);
@@ -272,7 +276,7 @@ private:
     void post(std::function<void()> job);
     // Runs `job` on the mover thread with status_.moving set (false: files move already). Under mutex_.
     bool start_moving_locked(std::function<void()> job);
-    bool remove_now(std::string_view name, std::string* error); // remove(), without the moving check
+    bool remove_now(std::string_view name, std::string* error, bool take_lines); // remove(), without the moving check
     void run();
     void say(std::string text, bool error);
     AddonStatus* row(std::string_view name); // under mutex_

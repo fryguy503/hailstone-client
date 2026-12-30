@@ -37,6 +37,7 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_half.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ao_share.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/far_steady.glsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/far_skip_tap.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ground_shade.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sky_scatter.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/cloud_mask.glsl
@@ -58,7 +59,8 @@ set(HAILSTONE_SHADER_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lighting.glsl
                           ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_a.h
                           ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h
                           ${CMAKE_CURRENT_SOURCE_DIR}/shaders/smaa_common.glsl
-                          ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SMAA.hlsl)
+                          ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smaa/SMAA.hlsl
+                          ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ground_shade_hull.glsl)
 # AMD's FSR 1 headers (fsr_easu.frag, fsr_rcas.frag).
 set(HAILSTONE_SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr1)
 

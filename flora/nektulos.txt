@@ -1,2 +1,11 @@
 # Hailstone's own flora rules (assets/zone_flora.h, docs/graphics.md "Zone flora"). nektulos: the forest family.
 include forest
+# A dark wood: wisps, and none of the forest's fireflies.
+# fireflies <groups> [<rrggbb>]: groups of fireflies over the grass at night, on average on 128 x 128 units of it
+# (0 none, 16 the most). The colour is optional: red, green and blue as two hex digits each, without a #; left out,
+# it is c7ff40 (yellow-green). More in docs/graphics.md "Fireflies and wisps".
+fireflies 0
+# wisps <groups> [<rrggbb>]: groups of will-o-wisps over the grass at night, on average on 128 x 128 units of it
+# (0 none, 16 the most). The colour is optional: red, green and blue as two hex digits each, without a #; left out,
+# it is 73bfff (pale blue). More in docs/graphics.md "Fireflies and wisps".
+wisps 0.8

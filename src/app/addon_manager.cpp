@@ -8,6 +8,7 @@
 #include <system_error>
 #include <utility>
 
+#include "app/addon_cfg.h"
 #include "app/addon_fetch.h"
 #include "app/update_install.h"
 #include "core/addon_source.h"
@@ -1017,6 +1018,7 @@ std::optional<AddonManager::Staged> AddonManager::download(const AddonManifest& 
     a.pack_key = m.pack_key;
     if (m.host) a.host = m.host->name;
     a.slot = m.slot;
+    a.ingame = m.ingame;
     return Staged{std::move(a), file};
 }
 
@@ -1435,15 +1437,27 @@ bool AddonManager::set_enabled(std::string_view name, bool on) {
     return true;
 }
 
-bool AddonManager::remove(std::string_view name, std::string* error) {
+bool AddonManager::set_cfg_lines(std::string_view name, const std::vector<std::string>& asked,
+                                 const std::vector<AddonCfgLine>& added) {
+    if (moving()) return false;
+    if (!set_addon_cfg(env_.data_dir, name, asked, added)) return false;
+    Changing lock(*this);
+    if (AddonStatus* r = row(name)) {
+        r->addon.ingame_asked = asked;
+        r->addon.ingame_added = added;
+    }
+    return true;
+}
+
+bool AddonManager::remove(std::string_view name, std::string* error, bool take_lines) {
     if (moving()) {
         if (error) *error = "add-ons are being installed or removed: wait a moment";
         return false;
     }
-    return remove_now(name, error);
+    return remove_now(name, error, take_lines);
 }
 
-bool AddonManager::remove_now(std::string_view name, std::string* error) {
+bool AddonManager::remove_now(std::string_view name, std::string* error, bool take_lines) {
     {
         Changing lock(*this);
         const AddonStatus* r = row(name);
@@ -1455,7 +1469,8 @@ bool AddonManager::remove_now(std::string_view name, std::string* error) {
         // with an older list skips it.
         removed_.insert(lower(name));
     }
-    if (!remove_addon(env_.data_dir, name, error)) {
+    std::string still;
+    if (!remove_addon_with_lines(env_.data_dir, name, take_lines, &still, error)) {
         Changing lock(*this);
         removed_.erase(lower(name));
         return false;
@@ -1465,7 +1480,8 @@ bool AddonManager::remove_now(std::string_view name, std::string* error) {
     std::erase_if(status_.addons, [&](const AddonStatus& r) { return iequal(r.addon.name, name); });
     ++status_.serial;
     status_.message = std::string(name) + " is removed";
-    status_.message_error = false;
+    if (!still.empty()) status_.message += ", but its line could not be taken out of " + still;
+    status_.message_error = !still.empty();
     ++status_.message_serial;
     return true;
 }
@@ -1506,7 +1522,7 @@ bool AddonManager::start_install() {
     return true;
 }
 
-bool AddonManager::start_remove(std::string name, std::string* error) {
+bool AddonManager::start_remove(std::string name, std::string* error, bool take_lines) {
     Changing lock(*this);
     const AddonStatus* r = row(name);
     if (r && (r->state == AddonState::Downloading || r->state == AddonState::Checking)) {
@@ -1517,9 +1533,9 @@ bool AddonManager::start_remove(std::string name, std::string* error) {
         if (error) *error = "add-ons are being installed or removed: wait a moment";
         return false;
     }
-    start_moving_locked([this, name] {
+    start_moving_locked([this, name, take_lines] {
         std::string why;
-        if (!remove_now(name, &why)) say(name + " was not removed: " + why, true);
+        if (!remove_now(name, &why, take_lines)) say(name + " was not removed: " + why, true);
     });
     status_.message = "Removing " + name + "...";
     status_.message_error = false;

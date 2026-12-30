@@ -6,13 +6,16 @@
 // (crates/openeq-assets/src/loader.rs, terrain/bake.rs; MIT OR Apache-2.0).
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <format>
+#include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <unordered_set>
@@ -21,17 +24,21 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "assets/client_scene.h"
+#include "assets/cloth_sheet.h"
 #include "assets/eqg.h"
 #include "assets/flora.h"
 #include "assets/model_overrides.h"
+#include "assets/native_zone.h"
 #include "assets/texture.h"
 #include "assets/wld.h"
+#include "assets/wld_detail.h"
 #include "assets/zone.h"
 #include "assets/zone_fires.h"
 #include "assets/zone_hooks.h"
 #include "core/asset_folder.h"
 #include "core/byte_io.h"
 #include "core/game_dir.h"
+#include "core/native_world.h"
 #include "core/log.h"
 #include "platform/paths.h"
 #include "core/profile.h"
@@ -191,6 +198,49 @@ EffectParams effect_params(const MaterialDef& def, EqgShader cls) {
 
 // One mesh per model, vertices 1:1 with the file's (so per-vertex lighting
 // arrays line up), one part per (material, solid) pair.
+// The C1DTP ground (Dranik, the Bloodfields, the Causeway, the Wall of Slaughter): e_TexturePalette0 is an 8-bit BMP
+// over the same UVs as the colour picture, whose pixels number the ground there, e_TextureDetail<n>. Read from the
+// files, not from the shader: in all four zones the numbers run over exactly the detail pictures named, and Dranik's
+// moss lies on its green. Kept as where a picture named moss or grass lies (Material::grass_map).
+void read_grass_maps(const ModelFile& m, Mesh& mesh,
+                     const std::function<std::optional<std::vector<std::byte>>(const std::string&)>& read) {
+    for (Material& material : mesh.materials) {
+        const auto def = std::find_if(m.materials.begin(), m.materials.end(),
+                                      [&](const MaterialDef& d) { return d.name == material.name; });
+        if (def == m.materials.end() || !contains(lower(def->shader), "c1dtp")) continue;
+        std::array<std::uint8_t, 10> grass{};
+        for (std::size_t i = 0; i < grass.size(); ++i) {
+            const std::string detail = lower(def->texture("e_TextureDetail" + std::to_string(i)));
+            grass[i] = contains(detail, "moss")    ? GrassMap::kMoss
+                       : contains(detail, "grass") ? GrassMap::kGrass
+                       : contains(detail, "cliff") || contains(detail, "rock") ? GrassMap::kRock
+                                                                                : std::uint8_t{0};
+        }
+        const std::string name = lower(def->texture("e_TexturePalette0"));
+        if (name.empty() || std::none_of(grass.begin(), grass.end(), [](std::uint8_t kind) {
+                return kind == GrassMap::kGrass || kind == GrassMap::kMoss;
+            }))
+            continue;
+        const auto data = read(name);
+        const auto map = data ? wld::decode_palette_map(*data) : std::nullopt;
+        if (!map) {
+            log::debug("ground map {} cannot be read", name);
+            continue;
+        }
+        auto out = std::make_shared<GrassMap>();
+        out->width = map->width;
+        out->height = map->height;
+        out->grass.resize(map->pixels.size());
+        // The palette map's first row is the bottom one; an EQG mesh's v = 0 is the top.
+        for (std::size_t y = 0; y < map->height; ++y)
+            for (std::size_t x = 0; x < map->width; ++x) {
+                const std::uint8_t entry = map->pixels[(map->height - 1 - y) * map->width + x];
+                out->grass[y * map->width + x] = entry < grass.size() ? grass[entry] : std::uint8_t{0};
+            }
+        material.grass_map = std::move(out);
+    }
+}
+
 Mesh build_mesh(const ModelFile& m, std::string name, MeshStats& stats) {
     Mesh out;
     out.name = std::move(name);
@@ -449,8 +499,11 @@ void load_binary(Zone& zone, const Source& src, std::span<const std::byte> zon_d
                     auto colors = lighting_colors(parse_lit(*lit_data), mesh);
                     for (std::size_t v = 0; v < colors.size(); ++v) mesh.vertices[v].color = colors[v];
                 }
+                mesh.cloth = built_in_cloth(mesh);
+                read_grass_maps(model, mesh, [&](const std::string& name) { return src.read(name); });
                 zone.terrain.push_back(std::move(mesh));
             } else {
+                mesh.cloth = named_cloth_sheet(key, mesh);
                 zone.objects.emplace(key, std::move(mesh));
                 keys[i] = key;
             }
@@ -1011,7 +1064,9 @@ void load_heightmap(Zone& zone, const Source& src, std::span<const std::byte> zo
                     models.emplace(file, Unresolved{glm::vec3(p.transform[3]), "not found in the zone archive"});
                     continue;
                 }
-                zone.objects.emplace(key, eqg::build_mesh(eqg::parse_model(*data, false), key, stats));
+                Mesh mesh = eqg::build_mesh(eqg::parse_model(*data, false), key, stats);
+                mesh.cloth = named_cloth_sheet(key, mesh);
+                zone.objects.emplace(key, std::move(mesh));
             } catch (const std::exception& e) {
                 models.emplace(file, Unresolved{glm::vec3(p.transform[3]), e.what()});
                 continue;
@@ -1292,6 +1347,15 @@ Zone load_zone(const GameDir& game, std::string_view name, const ZoneLoadCancel&
     if (lname.starts_with(kSelectSceneZone))
         if (const auto folder = select_scene_folder(lname, platform::select_scenes_dir()); !folder.empty())
             return load_client_scene(folder, lname, cancel);
+    // A native package never shadows an existing game zone, even a refused revamp.
+    if (uses_native_world(game, lname)) {
+        if (auto path = game.find(lname + ".hszone")) {
+            auto native = load_native_zone(*path, lname, cancel);
+            compute_bounds(native);
+            run_zone_hooks(native);
+            return native;
+        }
+    }
     const bool unconfirmed_revamp = is_unconfirmed_revamp(game, lname);
     auto refuse = [&](const std::string& why) {
         return std::runtime_error("zone archive " + lname + ".s3d not found (the live client's " + lname +

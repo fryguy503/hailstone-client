@@ -41,7 +41,7 @@ definitions data files it reads from `m2/db2/dbdef/` at run time, each unchanged
 | stb_image (github.com/nothings/stb, commit 2c980bb) | public domain / MIT | JPEG pictures on the pre-game and loading screens (`src/assets/jpeg_read.cpp`) |
 | libogg 1.3.6 and libvorbis 1.3.7 (github.com/xiph/ogg, github.com/xiph/vorbis), copyright Xiph.org Foundation | BSD-3-Clause (`licenses/libogg.txt`, `licenses/libvorbis.txt` in the installed client) | Ogg Vorbis sounds, a newer client's (`src/audio/pcm.cpp`: an M2 creature's sounds from a CASC install); their decoding sources only |
 | Lua 5.5.1 (`third_party/lua`; two changes, see note) | MIT | the Lua UI's scripting (`src/ui/lua`) and the MQ-style scripts (`src/mq`) |
-| SQLite 3.54.1 (sqlite.org, the amalgamation `sqlite-amalgamation-3540100.zip`) | public domain | the MQ-style scripts' databases (`require('lsqlite3')`, `src/mq/lua_mq_sqlite.cpp`) |
+| SQLite 3.54.1 (sqlite.org, the amalgamation `sqlite-amalgamation-3540100.zip`) | public domain | the MQ-style scripts' databases (`require('lsqlite3')`, `src/mq/lua_mq_sqlite.cpp`); reading a MacroQuest login.db (`src/core/mq_login_db.cpp`) |
 | lsqlite3 0.9.6 (`third_party/lsqlite3`, from lua.sqlite.org, check-in fc2c936; changed, see note), copyright 2002-2016 Tiago Dionizio, Doug Currie | MIT | the MQ-style scripts' `require('lsqlite3')` |
 | meshoptimizer (github.com/zeux/meshoptimizer, tag v1.3) | MIT ([license](licenses/meshoptimizer.txt)) | vertex cache and fetch ordering for zone geometry |
 | Tracy (github.com/wolfpld/tracy, tag v0.15.1), copyright 2017-2026 Bartosz Taudul | BSD-3-Clause ([license](licenses/tracy.txt)) | the profiler of a developer's `-DHAILSTONE_TRACY=ON` build (`src/core/profile.cpp`); in no release |
@@ -56,7 +56,7 @@ definitions data files it reads from `m2/db2/dbdef/` at run time, each unchanged
 | AMD FidelityFX SDK v1.1.4, the FSR 3.1 upscaler's GLSL (`third_party/fidelityfx`, github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, commit c6efa6b; see note) | MIT | the FSR 3.1 upscaler (`display.upscaler = fsr3`) |
 | AMD ADLX SDK headers (`third_party/adlx`: `ADLX.h` and the six headers it and `IPerformanceMonitoring.h` include, from github.com/GPUOpen-LibrariesAndSDKs/ADLX, commit 58f816d), copyright Advanced Micro Devices, Inc. | MIT | reading a Radeon card's board power, clock and load on Windows for `/debug_perf_gather` (`src/platform/gpu_power.cpp`); `amdadlx64.dll` comes with AMD's driver and is loaded at run time |
 | CEF, the Chromium Embedded Framework (cef-builds.spotifycdn.com, 156.0.14+g4fa4ab5+chromium-156.0.8078.48, minimal binary builds) | BSD-3-Clause; Chromium's own components under their licences (see note) | the in-game browser's helper (`tools/hailstone-web`, docs/browser.md) |
-| Monocypher (github.com/LoupVaillant/Monocypher, tag 4.0.2) | BSD-2-Clause or CC0-1.0 | Ed25519 signatures of the update manifest (`src/core/ed25519.cpp`, docs/updater.md) |
+| Monocypher (github.com/LoupVaillant/Monocypher, tag 4.0.2) | BSD-2-Clause or CC0-1.0 | Ed25519 signatures of the update manifest (`src/core/ed25519.cpp`, docs/updater.md); Argon2id for a MacroQuest login.db's master password (`src/core/mq_login_db.cpp`) |
 | libcurl (the system's own: `libcurl.so.4`, `/usr/lib/libcurl.4.dylib`) | curl (MIT/X-style) | the updater's HTTPS on Linux and macOS (`src/platform/http_get.cpp`), loaded at run time (see note) |
 | WinHTTP (part of Windows) | system library | the updater's HTTPS on Windows (`src/platform/http_get.cpp`) |
 | bc7enc_rdo (github.com/richgel999/bc7enc_rdo, commit b943862: `bc7enc`, `rgbcx`) | MIT or public domain | BC7/BC5/BC4 encoding in `src/texpack` (`tools/texpack`, and Hailstone Texture Studio, which builds against this repository), not the client |
@@ -97,9 +97,35 @@ these is shipped, and neither are the packs they build.
 |---|---|---|
 | `icons/hailstone.png`, `icons/hailstone-crest.png` | gennro, with Google Gemini (cut out and resized for the icon) | the window and taskbar icon |
 | `pictures/hailstone.jpg` | gennro, with Google Gemini | the default picture behind the pre-game and loading screens |
+| `ui/modern/assets/*.png` (the seventeen named in `ui/modern/lib/dollart.lua`) | Hailstone project art, generated with MiniMax's H3 image model; the class banners cut out with its background-removal tool | the Inventory window's paper doll: the plate behind the worn slots and the sixteen class banners |
 
-Both are the project's own, made for Hailstone, and ship under the repository's licence. Neither is taken from the
+All are the project's own, made for Hailstone, and ship under the repository's licence. None is taken from the
 original game.
+
+## Beacon pings
+
+The client adapts the ping wheel, marker art, controls, message format and tests from
+[Beacon 0.2.3](https://github.com/fryguy503/hailstone-beacon/tree/4cd6772) under the MIT License.
+
+Copyright (c) 2026 Fryguy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ## References
 

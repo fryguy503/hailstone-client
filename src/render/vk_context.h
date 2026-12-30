@@ -38,6 +38,7 @@
 #include "render/point_shadows.h"
 #include "render/post_settings.h"
 #include "render/readback.h"
+#include "render/stream_readback.h"
 #include "render/retire_queue.h"
 #include "render/rhi.h"
 #include "render/scene_helpers.h"
@@ -47,6 +48,7 @@
 #include "render/swapchain_size.h"
 #include "render/temporal.h"
 #include "render/upscaler_provider.h"
+#include "render/vulkan/frame_dump.h"
 #include "render/gpu.h"
 #include "render/gpu_fallbacks.h"
 #include "render/zone_fog.h"
@@ -171,7 +173,8 @@ struct FrameInfo {
     // water reads the opaque colour. Keep the MSAA samples until then.
     bool depth_only_snapshot = false;
     // Set before begin_translucent when nothing drawn after it reads the copies: no water, flame, particle or spell in
-    // view. A GPU with tile memory then goes on without the split (tile_part::kMergedPasses).
+    // view. A GPU with tile memory then goes on without the split (tile_part::kMergedPasses); at one sample the split
+    // is skipped, or the depth read in place (depth_snapshot).
     bool snapshot_unread = false;
     SceneSplits* split_stats = nullptr; // timed Metal frames only, written on the recording thread
 };
@@ -188,8 +191,8 @@ struct FrameInfo {
 // for the UI; end_frame presents. begin_frame is begin_frame_commands and
 // begin_scene together; end_frame calls begin_overlay itself when nothing did. Between begin_scene and
 // begin_overlay, begin_translucent may split the scene: the colour and depth drawn so far are copied, or multisampled
-// resolved in place, for the modern water to read (shadow_set() bindings 1 and 2) and drawing goes on into the same
-// target.
+// resolved in place (at one sample the depth read in place, or the split skipped where nothing reads it), for the
+// modern water to read (shadow_set() bindings 1 and 2) and drawing goes on into the same target.
 class VkContext {
 public:
     static constexpr std::uint32_t kFramesInFlight = 2;
@@ -235,9 +238,9 @@ public:
     virtual bool begin_hud_cache(const FrameInfo& frame);
     virtual void end_hud_cache(const FrameInfo& frame);
     virtual void composite_hud_cache(const FrameInfo& frame);
-    // Snapshots opaque depth for translucent effects (resolving it in place when multisampled, copied at one
-    // sample), plus colour when visible water needs it, then resumes rendering. At most once per frame, inside the
-    // scene.
+    // Snapshots opaque depth for translucent effects (resolving it in place when multisampled, copied or read in place
+    // at one sample, or skipped where nothing reads it), plus colour when visible water needs it, then resumes
+    // rendering. At most once per frame, inside the scene.
     virtual void begin_translucent(const FrameInfo& frame, bool copy_color = true);
     // Whether what is drawn after the next begin_translucent writes depth (the grass; everything else there only
     // tests). Default true; used up by each begin_translucent, then true again.
@@ -394,6 +397,10 @@ public:
     // The triangles and pixels of each pass, a profiler's build only (render/pass_counters.h). For the parts of a
     // secondary buffer.
     PassCounters& pass_counters() { return pass_counters_; }
+    // /debug_framedump: the next frame begun writes its log to `folder`/frame.txt, after `header`, once the GPU is done
+    // with it (render/vulkan/frame_dump.h). frame_dump: for the renderers' own lines and counts.
+    virtual void dump_next_frame(std::filesystem::path folder, std::vector<std::string> header);
+    VulkanFrameDump& frame_dump() { return frame_dump_; }
     std::span<const GpuSection> gpu_sections() const { return gpu_sections_; }
     // How long the frames wait for the GPU and for the display as they begin, and how the swapchain presents.
     const FrameWaits& frame_waits() const { return frame_waits_; }
@@ -481,10 +488,13 @@ public:
     std::optional<PointShadowTexels> take_point_shadow_read();
     // The shadow map as the scene shaders sample it: binding 0, a sampler2DArrayShadow (fragment stage); binding 1
     // the scene's colour and binding 2 its depth as begin_translucent copied them (sampler2D, read in this frame
-    // only after begin_translucent); binding 3 the shadow map's depths themselves (sampler2DArray, nearest: the water
-    // map's); binding 4 the point shadow map's faces (sampler2DArrayShadow).
+    // only after begin_translucent; depth_ itself in place where that is taken); binding 3 the shadow map's depths
+    // themselves (sampler2DArray, nearest: the water map's); binding 4 the point shadow map's faces
+    // (sampler2DArrayShadow).
     VkDescriptorSetLayout shadow_set_layout() const { return shadow_set_layout_; }
-    VkDescriptorSet shadow_set() const { return shadow_sets_[temporal_slot()]; }
+    VkDescriptorSet shadow_set() const {
+        return depth_in_place_ && shadow_in_place_set_ ? shadow_in_place_set_ : shadow_sets_[temporal_slot()];
+    }
     VkDescriptorSetLayout zone_scene_layout() const { return zone_scene_layout_; }
     VkDescriptorSet lamp_grid(const FrameInfo& frame) const { return frame.lamp_grid ? frame.lamp_grid : empty_grid_; }
     virtual FrameOutcome end_frame(const FrameInfo& frame);
@@ -575,6 +585,10 @@ public:
     void screenshot_generated(bool on) { screenshot_generated_ = on; }
     // The swapchain's images can be read back (screenshots).
     bool can_screenshot() const { return screenshots_supported_; }
+    // Display::stream_frame. Kept separate from the screenshot path, which includes the HUD.
+    virtual bool stream_supported(int max_height = 720) const;
+    virtual bool stream_frame(const FrameInfo& frame, bool capture, std::uint64_t epoch, const StreamConsumer& consume,
+                              int max_height = 720);
     // The GPU and its driver, for bug reports: "AMD Radeon RX 7900 XTX (radv, Mesa 25.2.1), Vulkan 1.4.321".
     const std::string& gpu_description() const { return gpu_description_; }
     // The GPU's name alone ("AMD Radeon RX 7900 XTX").
@@ -697,8 +711,21 @@ private:
                           std::string comment, FrameSink sink);
     void finish_readback(Readback& shot, bool save) noexcept;
     void drain_screenshots() noexcept;
+    struct StreamReadback {
+        StreamSlot slot;
+        Extent size{};
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+        const std::byte* mapped = nullptr;
+        VkImage scaled = VK_NULL_HANDLE; // transfer only, made when the swapchain exceeds the output limit
+        VmaAllocation scaled_allocation = VK_NULL_HANDLE;
+    };
+    Extent stream_output_size(int max_height) const;
+    void release_stream(StreamReadback& stream);
+    void copy_stream(const FrameInfo& frame, StreamReadback& stream);
     struct Frame {
         Readback readback;
+        StreamReadback stream;
         SceneSplits splits;
         VkCommandPool pool = VK_NULL_HANDLE;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -722,6 +749,8 @@ private:
     // False, with nothing let go and resize_pending_ left set, while the surface has no size to make one at
     // (render/swapchain_size.h surface_extent_empty): the frame is skipped.
     bool recreate_swapchain();
+    // Waits for the frame fences of the frames in flight before a resize, without waiting for the whole device.
+    bool wait_resize_frames();
     void create_frames();
     void release_old_swapchains();
     void consume_acquires(std::uint32_t slot, bool generated);
@@ -765,7 +794,8 @@ private:
         far_rest_frames_ = 0;
     }
     VkDescriptorSet draw_far_history(const FrameInfo& frame, const glm::mat4& view, const glm::mat4& proj,
-                                     const AoView& ao_view, glm::vec2 depth_terms, bool ao, float fog_clear);
+                                     const AoView& ao_view, glm::vec2 depth_terms, bool ao, float fog_clear,
+                                     bool skip);
     void create_shadow_resources();
     bool shadow_request_applied_ = false;
     // The sun's shadow map is needed in the zone in play; true until a zone says otherwise, as it always was.
@@ -804,7 +834,7 @@ private:
     void create_far_depth();
     bool resolve_far_depth(VkCommandBuffer cmd);
     bool copy_opaque_scene(const FrameInfo& frame, bool copy_color, const char* timing_section, bool last,
-                           const DepthPass& pass = {});
+                           const DepthPass& pass = {}, bool depth_in_place = false);
     bool scene_last_ = false; // the open scene rendering is the last (begin_scene_rendering's `last`)
     bool scene_secondary_ = false; // set_scene_secondary
     bool scene_color_resolved_ = false; // the open or just ended scene rendering's colour is in scene_resolved_
@@ -812,6 +842,7 @@ private:
     bool late_depth_ = true;       // expect_late_depth's, for the next begin_translucent
     bool scene_split_ = false;     // this frame split the scene (begin_translucent)
     bool scene_late_depth_ = true; // whether that split expects depth writes after it
+    bool depth_in_place_ = false;  // this frame split the scene with depth_ read in place (begin_translucent)
 
     platform::VulkanWindowView window_;
     VkContextIO io_;
@@ -847,6 +878,8 @@ private:
     SceneResizeDebounce scene_resize_; // when a new scene_rect_ size makes them again
     VkExtent2D scene_extent_{}; // the scene targets' size: view_extent_ at the render scale
     bool upscaling() const { return scene_extent_.width != view_extent_.width || scene_extent_.height != view_extent_.height; }
+    // Fast upscale (SceneOptions::fast_upscale, display.upscaler "fast"): Fsr1 below 100% with the bilinear last pass.
+    bool fast_upscale() const { return scene_options_.fast_upscale && scene_options_.upscaler == Upscaler::Fsr1; }
     VkRect2D scene_area() const;
     std::uint32_t min_image_count_ = 2;
     bool headless_surface_ = false; // create_instance: the window asked for VK_EXT_headless_surface
@@ -859,19 +892,31 @@ private:
     struct PresentFence {
         VkFence handle{};
         bool pending = false;
+        bool may_stall = false;
     };
     bool surface_maintenance_ext_ = false;
     bool surface_maintenance_khr_ = false;
     bool present_fences_enabled_ = false;
     std::vector<PresentFence> present_fences_;
-    void destroy_present_fences(std::vector<PresentFence>& fences);
-    void collect_old_swapchains();
+    // Unsignalled presentation fences replaced by a fresh one on reuse; they travel with the swapchain on retirement
+    // and keep whether the failed reuse was an OUT_OF_DATE (may_stall) fence.
+    std::vector<PresentFence> older_present_fences_;
     struct RetiredSwapchain {
         VkSwapchainKHR chain = VK_NULL_HANDLE;
         std::vector<VkSemaphore> semaphores;
         std::vector<PresentFence> fences;
+        std::vector<PresentFence> older_fences;
     };
+    // Final teardown (after the device is idle or lost): waits without limit for ordinary pending presentation
+    // fences, logging once after 2 s; skips the wait for may_stall fences and destroys every handle anyway.
+    // During play this runs only through release_retired_swapchain, after polling showed every fence signalled.
+    void destroy_present_fences(std::vector<PresentFence>& fences);
+    // Older presentation fences (same PresentFence shape with may_stall preserved): poll non-blocking during play.
+    bool poll_older_fences(std::vector<PresentFence>& fences);
+    void release_retired_swapchain(RetiredSwapchain& old);
+    void collect_old_swapchains();
     std::vector<RetiredSwapchain> old_swapchains_;
+    std::vector<RetiredSwapchain> quarantined_swapchains_;
     PresentationProgress presentation_;
     ReplacementGate replacement_gate_;
     SuboptimalSurface suboptimal_;
@@ -900,6 +945,10 @@ private:
     // shaders; `push` is the pipeline's push constants.
     void draw_into(VkCommandBuffer cmd, const Image& target, VkExtent2D extent, VkPipeline pipeline,
                    VkPipelineLayout layout, VkDescriptorSet set, const void* push, std::uint32_t push_size);
+    // The calm distance's history pass with its depth attachment (shaders/far_history.frag, render/far_skip.h): the
+    // pixels nearer than `depth_value` fail its test and stay cleared (0, 0, 0, 0); `depth` is read and sampled.
+    void draw_far_history_skip(VkCommandBuffer cmd, const Image& target, const Image& depth, VkDescriptorSet set,
+                               const void* push, std::uint32_t push_size, float depth_value);
     // The same into several targets of one size at once (the pipeline's colour attachments, in order).
     static constexpr std::size_t kMaxDrawTargets = 4;
     void draw_into(VkCommandBuffer cmd, std::span<const Image* const> targets, VkExtent2D extent, VkPipeline pipeline,
@@ -943,7 +992,8 @@ private:
     std::optional<glm::vec4> mood_;
     glm::uvec4 zone_post_effects_{0};
     // With a render scale below 1 (upscaling()): the post pass's picture at the scene's size, and FSR 1's upscale of it
-    // at the view's, which fsr_rcas.frag sharpens into the swapchain.
+    // at the view's, which fsr_rcas.frag sharpens into the swapchain. Fast's upscaled_ is at the scene's size (RCAS
+    // there), then upscale_bilinear.frag brings it to the swapchain.
     Image upscale_source_;
     Image upscaled_;
     // The temporal upscaler (SceneOptions::upscaler Taa): temporal_prep.frag's colour (the scene with its AO) and
@@ -1029,6 +1079,7 @@ private:
     std::uint64_t uploaded_bytes_ = 0;
     bool gpu_clock_ = false; // the extension is on: a profiler's build only
     [[no_unique_address]] PassCounters pass_counters_;
+    VulkanFrameDump frame_dump_;
     PassLabel pass_label_; // gpu_pass's open label
     // Ends gpu_pass's label at the mark `name` (nullptr: the frame's end); a label that does not match its mark is
     // logged once, to keep the capture's groups the timer's rows.
@@ -1052,15 +1103,18 @@ private:
         glm::mat4 proj{1.0f};
     };
     // The calm distance beside SMAA (far_steady_): its pass's sets (scene, AO, depth, the other picture twice, the
-    // edge's fog) and the post sets that read each of its pictures, from a pool of their own; the post pass into
-    // smaa_color_ and the edge fog's upsample that leaves the alpha.
+    // edge's fog), the pass's sets with the depth read-only (far_skip), and the post sets that read each of its
+    // pictures, from a pool of their own; the post pass into smaa_color_ and the edge fog's upsample that leaves the
+    // alpha.
     bool far_steady_failed_ = false; // could not be made: not tried again
     VkDescriptorSetLayout far_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool far_pool_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, 2> far_history_sets_{};
+    std::array<VkDescriptorSet, 2> far_skip_sets_{};
     std::array<VkDescriptorSet, 2> far_post_sets_{};
     VkPipelineLayout far_layout_ = VK_NULL_HANDLE;
     VkPipeline far_history_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline far_skip_pipeline_ = VK_NULL_HANDLE;
     VkPipeline post_steady_pipeline_ = VK_NULL_HANDLE;
     VkPipeline zone_fog_up_steady_pipeline_ = VK_NULL_HANDLE;
     std::array<Image, 2> far_history_{};  // written in turn, each pass reading the other
@@ -1145,11 +1199,15 @@ private:
     std::unique_ptr<BloomCompute> bloom_compute_; // on a GPU with tile memory (tile_part::kMergedPasses)
     std::uint32_t post_frame_ = 0; // the dither's frame index
     // FSR 1 (upscaling()): post.frag into upscale_source_, fsr_easu.frag up into upscaled_, fsr_rcas.frag into the
-    // swapchain; the two read through the AO's set layout.
+    // swapchain; the two read through the AO's set layout. Fast (fast_upscale()): upscaled_ is the scene's size,
+    // fsr_rcas.frag sharpens into it when sharpness is above 0, and upscale_bilinear.frag brings it (or
+    // upscale_source_) to the swapchain.
     VkPipeline post_upscale_pipeline_ = VK_NULL_HANDLE;
     VkPipelineLayout upscale_layout_ = VK_NULL_HANDLE;
     VkPipeline easu_pipeline_ = VK_NULL_HANDLE;
     VkPipeline rcas_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline upscale_bilinear_pipeline_ = VK_NULL_HANDLE;
+    VkPipeline fast_rcas_pipeline_ = VK_NULL_HANDLE;
     VkDescriptorSet easu_set_ = VK_NULL_HANDLE;
     VkDescriptorSet rcas_set_ = VK_NULL_HANDLE;
     // The temporal upscaler: temporal_prep.frag reads the post set (the scene, the AO, the depth) into lit_ and
@@ -1232,6 +1290,8 @@ private:
     VkDescriptorSetLayout shadow_set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool shadow_pool_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, kFramesInFlight> shadow_sets_{};
+    // Samples depth_ in place where depth_in_place_ holds; made only without tile memory, at one sample's layout.
+    VkDescriptorSet shadow_in_place_set_ = VK_NULL_HANDLE;
     void write_shadow_images(std::span<VkWriteDescriptorSet> writes);
     VkDescriptorSetLayout zone_scene_layout_ = VK_NULL_HANDLE;
     VkDescriptorSet empty_grid_ = VK_NULL_HANDLE;
@@ -1287,6 +1347,8 @@ private:
     std::array<char, 64> last_marker_{};
     void remember_marker(std::string_view name);
     bool screenshots_supported_ = false; // the swapchain was made with TRANSFER_SRC
+    int stream_height_ = -1;
+    std::optional<VkFilter> stream_filter_; // no blits in this format: only native-sized readbacks
     std::filesystem::path screenshot_path_;
     ScreenshotMode screenshot_mode_ = ScreenshotMode::File;
     std::uint32_t screenshot_max_width_ = 0;

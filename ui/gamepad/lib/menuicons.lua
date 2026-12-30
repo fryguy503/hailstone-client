@@ -227,6 +227,10 @@ local ICONS = {
     book()
     star(0.15, 0.02, 0.38)
   end,
+  mouse = function()
+    rect(-0.62, -0.92, 0.62, 0.92, 0.62)
+    line(0, -0.55, 0, -0.12)
+  end,
   aa = function() star(0, 0.05, 0.9) end,
   buffs = function()
     circle(0, 0, 0.85)
@@ -438,18 +442,19 @@ local ICONS = {
 local BY_TEXT = {
   ["Compass"] = "compass", ["Find"] = "find", ["Navigation"] = "map",
   ["Group Status"] = "group", ["Guild"] = "guild", ["Raid"] = "raid", ["Friends/Ignore"] = "friends",
-  ["Players"] = "players",
+  ["Players"] = "players", ["Recent Teammates"] = "group",
   ["Combat Abilities"] = "swords", ["Target"] = "target", ["Extended Target"] = "xtarget",
   ["Bandolier"] = "bandolier", ["Actions"] = "bolt",
   ["Alarm"] = "alarm",
   ["Expeditions"] = "expedition", ["Quest Journal"] = "journal", ["Quests"] = "quests",
   ["Player Information"] = "card", ["Pet"] = "pet", ["Spell Gems"] = "gem", ["Spell Book"] = "spellbook",
+  ["Click Casting"] = "mouse",
   ["Change Appearance"] = "person",
   ["Alternate Advancement"] = "aa", ["Buffs"] = "buffs", ["Short Duration Buffs"] = "shortbuffs",
   ["Leadership"] = "leadership", ["Skills"] = "skills", ["Blocked Buffs"] = "blocked",
   ["Blocked Pet Buffs"] = "blockedpet", ["Auras"] = "auras", ["Character"] = "character",
   ["Inventory"] = "inventory", ["Advanced Inventory"] = "advinventory", ["Options"] = "options", ["Camp & Quit"] = "camp",
-  ["Layout Profiles"] = "hotkeys",
+  ["Layout Profiles"] = "hotkeys", ["Keybinding Diagnostics"] = "hotkeys", ["Game Help"] = "help",
   ["Network Bar"] = "network",
   ["Report a Bug"] = "bug", ["Web Browser"] = "globe", ["Lua Scripts"] = "script", ["Box Set"] = "boxset", ["Ability Book"] = "abilitybook", ["Aggro Meter"] = "aggro",
   ["Help"] = "help", ["Everquest Help"] = "help", ["Mail"] = "mail", ["Mercenaries"] = "mercenary",

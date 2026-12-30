@@ -515,6 +515,10 @@ void ImGuiLayer::init(const ImGuiLayerDesc& desc) {
     window_.set_event_listener([this](const SDL_Event& ev) {
         if (!offered_to_takers(ev)) ImGui_ImplSDL3_ProcessEvent(&ev);
         switch (ev.type) {
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            // The backend publishes the invalid mouse position only on its next NewFrame.
+            if (cursor_overlay_) window_changed_ = true;
+            break;
         case SDL_EVENT_WINDOW_RESIZED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
@@ -736,7 +740,7 @@ detail::InputRefresh ImGuiLayer::input_refresh(bool mouse_look, detail::InputRea
     const auto& pad = window_.pad_pointer();
     const auto& fast = window_.fast_pointer();
     const ImVec2 pointer = pad.active ? ImVec2(pad.x, pad.y) : ImVec2(fast.x, fast.y);
-    if (g.IO.MouseDrawCursor != (pad.active || fast.active) ||
+    if (g.IO.MouseDrawCursor != (!cursor_overlay_ && (pad.active || fast.active)) ||
         ((pad.active || fast.active) && (pointer.x != g.IO.MousePos.x || pointer.y != g.IO.MousePos.y)) ||
         (pad.active && (pad.wheel != 0.0f || pad.left != pointer_left_ || pad.right != pointer_right_)))
         return InputRefresh::Full;
@@ -768,6 +772,8 @@ void ImGuiLayer::new_frame() {
     }
     if (vulkan_) vulkan_->backend->new_frame(vulkan_->vk);
     apply_pad_navigation();
+    // SDL decides whether to hide its pointer here. feed_pad_pointer then tells ImGui whether to draw one.
+    if (cursor_overlay_) ImGui::GetIO().MouseDrawCursor = true;
     ImGui_ImplSDL3_NewFrame();
     feed_pad_pointer();
     if (mouse_locked_) {
@@ -840,7 +846,7 @@ void ImGuiLayer::feed_pad_pointer() {
     const platform::Window::FastPointer& fast = window_.fast_pointer();
     // ImGui draws the pointer itself (the backend hides the system's), so it shows where the pad put it, or the
     // window's own cursor (Window::set_pointer_speed) is.
-    io.MouseDrawCursor = p.active || fast.active;
+    io.MouseDrawCursor = !cursor_overlay_ && (p.active || fast.active);
     if (fast.active && !p.active) {
         io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
         io.AddMousePosEvent(fast.x, fast.y);

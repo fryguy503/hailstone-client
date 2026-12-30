@@ -1,0 +1,123 @@
+#version 450
+
+// Skipping hidden grass (render/lawn_cull.h): which of the lawn's squares can show, tested
+// against the depth of everything opaque drawn before the grass in this same frame, so nothing appears late as the
+// camera moves. Three jobs (pc.job.x): 0 the farthest depth of each 8 x 8 pixels, 1 the farthest of each 8 x 8 of
+// those, 2 one draw's squares: those that can show are packed, in the draw's own range, into the buffer it reads, and
+// counted into its command.
+//
+// No barriers inside: each invocation is a tile, or a square.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// Reverse Z, 0 where nothing is drawn. The Direct3D 12 module's is conventional (HAILSTONE_CONVENTIONAL_DEPTH), turned
+// round as it is read (exact near 1, where the far things are). Multisampled there (HAILSTONE_MSAA_DEPTH): each pixel's
+// farthest sample. Vulkan gives its farthest sample as a plain image (VkContext::after_zone_depth).
+#ifdef HAILSTONE_MSAA_DEPTH
+layout(binding = 0) uniform sampler2DMS depth_map;
+#else
+layout(binding = 0) uniform sampler2D depth_map;
+#endif
+layout(std430, binding = 1) buffer Tiles { float tiles[]; };                // the fine ones, then the coarse
+layout(std430, binding = 2) readonly buffer Plants { uint plants[]; };      // render::FloraPlant, kWords each
+layout(std430, binding = 3) writeonly buffer Kept { uint kept[]; };
+layout(std430, binding = 4) buffer Commands { uint commands[]; };           // render::LawnCommand, kCommandWords each
+layout(push_constant) uniform Push { // render::LawnCullPush
+    mat4 view_proj;
+    uvec4 grid; // xy the picture in pixels, zw the fine tiles each way
+    uvec4 job;  // x the job, y the draw's first square, z how many, w its command
+    vec4 rule;  // x a blade's widest over its square's side, y the depth's samples, zw reverse depth = z + w / distance
+} pc;
+
+const uint kWords = 10u, kCommandWords = 5u;
+
+float farthest_at(ivec2 pixel) {
+#ifdef HAILSTONE_MSAA_DEPTH
+    float found = 1.0;
+    int samples = int(pc.rule.y);
+    for (int s = 0; s < samples; ++s) {
+        float d = texelFetch(depth_map, pixel, s).r;
+#ifdef HAILSTONE_CONVENTIONAL_DEPTH
+        d = 1.0 - d;
+#endif
+        found = min(found, d);
+    }
+    return found;
+#else
+    float d = texelFetch(depth_map, pixel, 0).r;
+#ifdef HAILSTONE_CONVENTIONAL_DEPTH
+    d = 1.0 - d;
+#endif
+    return d;
+#endif
+}
+
+void reduce(uvec2 tile, bool fine) {
+    uvec2 size = fine ? pc.grid.xy : pc.grid.zw;
+    uvec2 count = (size + 7u) >> 3u;
+    if (tile.x >= count.x || tile.y >= count.y) return;
+    uvec2 from = tile << 3u;
+    uvec2 to = min(from + 8u, size);
+    float found = 1.0;
+    for (uint y = from.y; y < to.y; ++y)
+        for (uint x = from.x; x < to.x; ++x)
+            found = min(found, fine ? farthest_at(ivec2(x, y)) : tiles[y * size.x + x]);
+    uint base = fine ? 0u : pc.grid.z * pc.grid.w;
+    tiles[base + tile.y * count.x + tile.x] = found;
+}
+
+float plant(uint at, uint word) { return uintBitsToFloat(plants[at * kWords + word]); }
+
+bool shows(uint at) {
+    vec3 centre = vec3(plant(at, 0u), plant(at, 1u), plant(at, 2u));
+    // render::lawn_patch_bounds, line for line.
+    float side = plant(at, 4u);
+    float tall = 1.1 * 1.08 * plant(at, 5u);
+    float wide = 1.2 * pc.rule.x * side;
+    float across = 0.5 * side + tall + wide + 0.1;
+    float up = 0.5 * side * (abs(plant(at, 6u)) + abs(plant(at, 7u))) + tall + wide + 0.1;
+    vec2 lo = vec2(1e30), hi = vec2(-1e30);
+    float nearest = 1e30;
+    for (uint i = 0u; i < 8u; ++i) {
+        vec3 corner = centre + vec3((i & 1u) != 0u ? across : -across, (i & 2u) != 0u ? across : -across,
+                                    (i & 4u) != 0u ? up : -up);
+        vec4 clip = pc.view_proj * vec4(corner, 1.0);
+        nearest = min(nearest, clip.w);
+        vec2 place = clip.xy / max(clip.w, 0.01);
+        lo = min(lo, place);
+        hi = max(hi, place);
+    }
+    // Round the camera, or almost: no proof. The slack is the rounding of a zone's far coordinates.
+    nearest = nearest * 0.998 - 0.05;
+    if (nearest < 0.1) return true;
+    float depth = pc.rule.z + pc.rule.w / nearest;
+    // The pixels it can touch and one more round them, rows from the top.
+    vec2 size = vec2(pc.grid.xy);
+    vec2 a = clamp((vec2(lo.x, -hi.y) * 0.5 + 0.5) * size - 1.0, vec2(0.0), size - 1.0);
+    vec2 b = clamp((vec2(hi.x, -lo.y) * 0.5 + 0.5) * size + 1.0, vec2(0.0), size - 1.0);
+    uvec2 first = uvec2(a) >> 3u, last = uvec2(b) >> 3u;
+    uint base = 0u, stride = pc.grid.z;
+    if (last.x - first.x > 7u || last.y - first.y > 7u) {
+        first >>= 3u;
+        last >>= 3u;
+        base = pc.grid.z * pc.grid.w;
+        stride = (pc.grid.z + 7u) >> 3u;
+        if (last.x - first.x > 7u || last.y - first.y > 7u) return true;
+    }
+    float found = 1.0;
+    for (uint y = first.y; y <= last.y && found > depth; ++y)
+        for (uint x = first.x; x <= last.x; ++x) found = min(found, tiles[base + y * stride + x]);
+    return found <= depth;
+}
+
+void main() {
+    if (pc.job.x < 2u) {
+        reduce(gl_GlobalInvocationID.xy, pc.job.x == 0u);
+        return;
+    }
+    uint n = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    if (n >= pc.job.z || !shows(pc.job.y + n)) return;
+    uint slot = atomicAdd(commands[pc.job.w * kCommandWords + 1u], 1u);
+    for (uint k = 0u; k < kWords; ++k)
+        kept[(pc.job.y + slot) * kWords + k] = plants[(pc.job.y + n) * kWords + k];
+}

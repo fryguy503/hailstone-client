@@ -159,6 +159,7 @@ struct LayerRequest {
 struct LayerResult {
     std::unique_ptr<game::MapView> parsed;
     bool complete;
+    bool native;
 };
 
 std::optional<std::string> read_layer(const fs::path& path) {
@@ -173,22 +174,34 @@ std::optional<std::string> read_layer(const fs::path& path) {
 }
 
 // Called only by the reader. No ImGui or font access here.
-bool read_layers(core::FileWriter& writer, const LayerRequest& request, game::MapView& out) {
+bool read_layers(core::FileWriter& writer, const LayerRequest& request, game::MapView& out, bool& native) {
     const auto& roots = request.roots;
     const auto& zone = request.zone;
     const auto& skin = request.skin;
     // A first save may still be creating the directory. Settle before deciding which source owns all four files.
     if (!roots.own.empty() && !game::map_layer_file_name(zone, 0).empty()) {
         // find_map_files falls back to Default even when a pack is selected.
-        for (int layer = 0; layer < 4; ++layer) {
-            const auto name = game::map_layer_file_name(zone, layer);
+        for (int layer = -1; layer < 4; ++layer) {
+            const auto name = layer < 0 ? zone + ".hsmap" : game::map_layer_file_name(zone, layer);
             if (!skin.empty()) writer.settle(roots.own / skin / name);
             writer.settle(roots.own / name);
         }
     }
     const auto files = game::find_map_files(roots.folders(), zone, skin);
     bool complete = true;
-    out.load([&](int layer) -> std::optional<std::string> {
+    native = files.native.has_value();
+    if (files.native) {
+        // Binary records may contain CR LF. Never normalize them as text layers.
+        constexpr std::size_t max_bytes = 18 * 1024 * 1024;
+        std::error_code ec;
+        const auto size = fs::file_size(*files.native, ec);
+        auto bytes = !ec && size <= max_bytes ? read_file_head(*files.native, static_cast<std::size_t>(size) + 1)
+                                               : std::nullopt;
+        if (!bytes || bytes->size() != size || !game::read_native_map(*bytes, out)) {
+            log::warn("map: could not read native map for {} from the {} maps", zone, game::map_source_name(files.source));
+            return false;
+        }
+    } else out.load([&](int layer) -> std::optional<std::string> {
         const auto& f = files.layers[static_cast<std::size_t>(layer)];
         if (!f) return std::nullopt; // optional layer absent in this pack
         auto text = read_layer(*f);
@@ -278,9 +291,41 @@ struct MapKeep; // the spawns' marks a view keeps between two looks (below, map_
 // The views with marks of their own; the first two are also MapState::pick_views' entries.
 enum MapViewIndex : std::size_t { kZoneMapView = 0, kMinimapView = 1, kMapWindowView = 2, kMapViews = 3 };
 
+// Hailstone's breadcrumb trail. The map window samples the player's feet even while closed.
+// The views only read this history, so opening the map cannot double the sampling rate.
+struct BreadcrumbTrail {
+    using Clock = std::chrono::steady_clock;
+    static constexpr auto lifetime = std::chrono::seconds(30);
+    static constexpr auto interval = std::chrono::milliseconds(100);
+    struct Point {
+        glm::vec3 pos;
+        Clock::time_point time;
+    };
+    bool enabled = false;
+    std::array<Point, lifetime / interval> points{};
+    std::size_t next = 0, count = 0;
+
+    void clear() { count = 0; }
+    const Point& newest(std::size_t i) const { return points[(next + points.size() - 1 - i) % points.size()]; }
+
+    void sample(glm::vec3 pos) {
+        const auto now = ScopedMapClockForTest::read();
+        while (count && now - newest(count - 1).time >= lifetime) --count;
+        if (count) {
+            const auto& last = newest(0);
+            const glm::vec2 delta = glm::vec2(pos - last.pos);
+            if (now - last.time < interval || glm::dot(delta, delta) < 4.0f * 4.0f) return;
+        }
+        points[next] = {pos, now};
+        next = (next + 1) % points.size();
+        count = std::min(count + 1, points.size());
+    }
+};
+
 struct MapState {
     core::FileWriter& files = ScopedMapFilesForTest::current();
     game::MapView view;
+    BreadcrumbTrail trail;
     std::optional<MapLineBounds> minimap_bounds;
     std::uint64_t minimap_line_revision = 0;
     std::vector<const game::MapLine*> minimap_lines;
@@ -299,6 +344,7 @@ struct MapState {
     std::shared_ptr<const LayerRequest> request;
     std::future<LayerResult> layers;
     std::uint64_t layer_generation = 0;
+    bool native_map = false;
     bool layers_ready = false; // never save or edit a placeholder or an incomplete read
     bool can_edit() const { return layers_ready && !zone.empty(); }
     // The settings file, and where map edits are written: the server's maps folder (UiHost::maps_dir), else maps/
@@ -439,6 +485,14 @@ struct MapState {
         if (!can_edit() || user_maps().empty() || game::map_layer_file_name(zone, 0).empty()) return false;
         // Hailstone: saved on the file thread (core/file_writer.h), each file whole (a crash never leaves half a
         // layer), a layer that did not change not written again; a failure is logged there.
+        if (native_map) {
+            auto bytes = game::write_native_map(view);
+            if (!bytes) {
+                say(h, "Could not save this map. Check the map size, positions and labels.");
+                return false;
+            }
+            return files.replace(user_maps() / (zone + ".hsmap"), std::move(*bytes));
+        }
         for (int layer = 0; layer < 4; ++layer)
             files.replace(user_maps() / game::map_layer_file_name(zone, layer), view.layer_text(layer));
         (void)h;
@@ -526,8 +580,9 @@ struct MapState {
             previous = {}; // retire a completed but never displayed result off the frame thread as well
             parsed->clear();
             auto active = weak.lock();
-            const bool complete = active && read_layers(writer, *active, *parsed);
-            return LayerResult{std::move(parsed), complete};
+            bool native = false;
+            const bool complete = active && read_layers(writer, *active, *parsed, native);
+            return LayerResult{std::move(parsed), complete, native};
         });
     }
 
@@ -548,6 +603,7 @@ struct MapState {
                 view.set_zone_extents(static_cast<int>(parsed->min_x), static_cast<int>(parsed->max_x),
                                       static_cast<int>(parsed->min_y), static_cast<int>(parsed->max_y));
             view.relayout = true;
+            native_map = result.native;
             layers_ready = result.complete;
             if (search_shown) run_search();
             core::ui_revision::bump(core::ui_revision::Source::Ui);
@@ -750,6 +806,7 @@ struct MapState {
         put_bool("AutoZHide", view.auto_z_hide);
         put_int("AutoZAbove", view.auto_z_above);
         put_int("AutoZBelow", view.auto_z_below);
+        put_bool("BreadcrumbTrail", trail.enabled);
     }
 
     // CMapViewWnd::LoadIniInfo @0x6c9aa0 (each key's default is the current value).
@@ -780,6 +837,8 @@ struct MapState {
         view.max_z = parse_int(ini->get(s, "HeightHigh"), view.max_z);
         view.auto_z = parse_bool(ini->get(s, "AutoZ"), view.auto_z);
         view.auto_z_hide = parse_bool(ini->get(s, "AutoZHide"), false);
+        trail.enabled = parse_bool(ini->get(s, "BreadcrumbTrail"), false);
+        trail.clear();
         // AutoZRange: the single range of earlier versions, the default for both sides.
         const int range = parse_int(ini->get(s, "AutoZRange"), view.auto_z_above);
         view.auto_z_above = std::clamp(parse_int(ini->get(s, "AutoZAbove"), range), 1, game::MapView::kAutoZMaxRange);
@@ -880,6 +939,15 @@ public:
         MapState& s = *s_;
         ++frames_;
         s.poll_skins();
+        if (s.trail.enabled) {
+            if (!h.in_game || !h.feet_valid || h.zone_short_name.empty() ||
+                (h.map_filters && h.map_filters->vanilla_mode())) {
+                s.trail.clear();
+            } else {
+                if (h.zone_short_name != s.player_zone || h.zone_entry != s.player_zone_entry) s.trail.clear();
+                s.trail.sample(*s.player_map(h));
+            }
+        }
         if (!h.in_game) return;
         const std::string& zone = h.zone_short_name;
         if (zone.empty()) return;
@@ -1954,6 +2022,50 @@ float scale_arg(lua_State* L, int i) {
     return std::isfinite(scale) && scale >= 0.05 && scale <= 100.0 ? static_cast<float>(scale) : 1.0f;
 }
 
+// Work back from the player, spacing the dots in pixels so zooming out never turns them into a solid line.
+void draw_breadcrumbs(const MapState& s, glm::vec3 me, ImDrawList* dl, const auto& project, float circle = 0.0f) {
+    const auto& trail = s.trail;
+    if (!trail.count || !s.view.current_zone) return;
+    const auto now = ScopedMapClockForTest::read();
+    const ImVec2 lo = dl->GetClipRectMin(), hi = dl->GetClipRectMax();
+    const ImVec2 center = project(me.x, me.y);
+    const bool mini = circle > 0.0f;
+    const float gap = mini ? 8.0f : 10.0f;
+    ImVec2 last = center;
+    glm::vec2 previous(me);
+    float walked = 0.0f;
+    bool visible = false;
+    for (std::size_t i = 0; i < trail.count; ++i) {
+        const auto& point = trail.newest(i);
+        const auto age = now - point.time;
+        if (age >= BreadcrumbTrail::lifetime) break;
+        const auto& p = point.pos;
+        walked += glm::distance(previous, glm::vec2(p));
+        previous = glm::vec2(p);
+        if (!s.view.passes_height_filter(p.z, p.z, me.z)) continue;
+        const ImVec2 q = project(p.x, p.y);
+        if (q.x < lo.x || q.x >= hi.x || q.y < lo.y || q.y >= hi.y) continue;
+        const float dx = q.x - last.x, dy = q.y - last.y;
+        if (dx * dx + dy * dy < gap * gap) continue;
+        // Distance makes even a short run legible. Time fades the trail away while standing still.
+        float alpha = 1.0f - std::chrono::duration<float>(age).count() / BreadcrumbTrail::lifetime.count();
+        alpha *= std::max(0.08f, 1.0f - walked / 460.0f) * s.view.z_fade(p.z, me.z);
+        if (mini) {
+            const float edge = circle - std::hypot(q.x - center.x, q.y - center.y);
+            if (edge < 6.0f) continue;
+            alpha *= std::min(1.0f, edge / 29.0f);
+        }
+        if (alpha <= 0.0f) continue;
+        last = q;
+        const float radius = (mini ? 3.6f : 4.0f) * (0.64f + 0.36f * alpha);
+        dl->AddCircleFilled(q, radius + 1.2f, faded(IM_COL32(14, 52, 79, 245), alpha));
+        dl->AddCircleFilled(q, radius, faded(IM_COL32(102, 214, 255, 255), alpha));
+        dl->AddCircleFilled(q, radius * 0.62f, faded(IM_COL32(196, 242, 255, 180), alpha));
+        visible = true;
+    }
+    if (visible) ui::lua::paint::note_redraw_in(BreadcrumbTrail::interval);
+}
+
 // hs.DrawMap(x0, y0, x1, y1 [, hovered [, scale]])   -- draws the map into that screen rectangle of the current
 // window as MapViewMap::Draw draws it; scale: screen pixels per original pixel (the window's), default 1
 int DrawMap(lua_State* L) {
@@ -2119,6 +2231,10 @@ int DrawMap(lua_State* L) {
         bool lit = &l == s.hover_line || (edit && v.is_marked(&l)) || (lasso && in_lasso(a) && in_lasso(b));
         line(a.x, a.y, b.x, b.y, lit ? color(kHighlight) : faded(color(l.color), v.z_fade(l.start.z, l.end.z, feet)));
     }
+    if (me) draw_breadcrumbs(s, *me, dl, [&](float x, float y) {
+        const auto p = T(x, y);
+        return S(p.x, p.y);
+    });
     // The line being walked.
     if (v.line_active && me) {
         glm::vec2 a = T(v.current_point.x, v.current_point.y), b = T(me->x, me->y);
@@ -2401,6 +2517,7 @@ void draw_zone_view(MapState& s, UiHost& h, const ZoneView& zv) {
     const bool select_label = center || (edit_labels && zv.select_label && in_clip(mouse));
     if (select_label) v.marked_label = nullptr;
     if (vanilla) return;
+    draw_breadcrumbs(s, *me, dl, [&](float x, float y) { return at(zv.P(x, y)); }, r);
     // Gamepad selects a saved label with labels on, a line with them off.
     // Only search on a press. Keep successive line marks for Join Lines.
     if (center) {
@@ -2646,7 +2763,15 @@ int DrawMinimap(lua_State* L) {
     zv.reach_from = glm::vec2(me->x, me->y);
     zv.pick_view = kMinimapView;
     zv.mapping = {glm::vec2(cx, cy), glm::vec2(me->x, me->y), k, sn, cs};
+    // The native map draws with packed colours. Apply the window's opacity to just those vertices,
+    // preserving Auto Z and breadcrumb fades. Lua overlays already use the style alpha.
+    auto& vertices = ImGui::GetWindowDrawList()->VtxBuffer;
+    const int first = vertices.Size;
     draw_zone_view(s, h, zv);
+    const float opacity = std::clamp(ImGui::GetStyle().Alpha, 0.0f, 1.0f);
+    if (opacity < 1.0f) {
+        for (int i = first; i < vertices.Size; ++i) vertices[i].col = faded(vertices[i].col, opacity);
+    }
     MapOverlayView overlay;
     overlay.minimap = true;
     overlay.x0 = cx - r; overlay.y0 = cy - r; overlay.x1 = cx + r; overlay.y1 = cy + r;
@@ -3056,6 +3181,20 @@ int MapAutoZHide(lua_State* L) {
         s.store_ini();
     }
     lua_pushboolean(L, s.view.auto_z_hide);
+    return 1;
+}
+
+// on = hs.MapBreadcrumbTrail([on])   -- show the last 30 seconds of travel on both maps (default off).
+int MapBreadcrumbTrail(lua_State* L) {
+    MapState& s = *state_of(L);
+    const bool enabled = lua_toboolean(L, 1) != 0;
+    if (!lua_isnoneornil(L, 1) && enabled != s.trail.enabled) {
+        s.trail.enabled = enabled;
+        if (!enabled) s.trail.clear();
+        ui::lua::paint::note(ui::lua::paint::kEffect, "MapBreadcrumbTrail changed");
+        s.store_ini();
+    }
+    lua_pushboolean(L, s.trail.enabled);
     return 1;
 }
 
@@ -3659,7 +3798,8 @@ void register_map_api(lua_State* L, UiHost& host, std::vector<std::unique_ptr<St
                                    {"MapMouseUp", MapMouseUp},   {"MapPanReset", MapPanReset}, {"MapRightClick", MapRightClick},
                                    {"DrawMinimap", DrawMinimap}, {"DrawZoneMap", DrawZoneMap},
                                    {"FindMapLocation", FindMapLocation}, {"DrawAtlas", DrawAtlas}, {"FindPathShown", FindPathShown}, {"EndFind", EndFind}, {"ZoneName", ZoneName},
-                                   {"MapAutoZ", MapAutoZ}, {"MapAutoZHide", MapAutoZHide}, {"MapPolicy", MapPolicy}, {"MapVanilla", MapVanilla}, {"GameTime", GameTime},
+                                   {"MapAutoZ", MapAutoZ}, {"MapAutoZHide", MapAutoZHide}, {"MapBreadcrumbTrail", MapBreadcrumbTrail},
+                                   {"MapPolicy", MapPolicy}, {"MapVanilla", MapVanilla}, {"GameTime", GameTime},
                                    {"AtlasIndex", AtlasIndex}, {"AtlasPageData", AtlasPageData}, {"AtlasTexture", AtlasTexture},
                                    {"ZoneLinks", ZoneLinks}, {"ZoneRoute", ZoneRoute}, {"ZoneExits", ZoneExits},
                                    {"ZoneExitWalk", ZoneExitWalk}, {"ShowZoneMap", ShowZoneMap}, {"MapZoneShown", MapZoneShown},

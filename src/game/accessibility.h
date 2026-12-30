@@ -9,10 +9,12 @@
 //   min_text_size   no UI text smaller than this many points at 100 % display scale (ui/text_floor.h); 0 off
 //   screen_effects  how strongly the full-screen effects show, percent: the lightning's flash, OP_CameraEffect's
 //                   shake and drunkenness' field-of-view warp (100 as the game has them, 0 none)
+//   find_cursor     replaces the pointer and enables its locator shortcut. Size and outline are dormant until then.
 
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include <glm/vec3.hpp>
@@ -23,28 +25,42 @@ namespace hailstone::game {
 
 enum class Con : std::uint8_t;
 
-enum class ColourVision : int { Off = 0, Deuteranopia = 1, Protanopia = 2, Tritanopia = 3 };
-inline constexpr int kColourVisionModes = 4;
+enum class ColourVision : int { Off = 0, Deuteranopia = 1, Protanopia = 2, Tritanopia = 3, HighContrast = 4 };
+inline constexpr int kColourVisionModes = 5;
 
 inline constexpr int kMinTextSizeOff = 0;
 inline constexpr int kMinTextSizeLow = 10, kMinTextSizeHigh = 24; // points; anything above 0 is held to this range
 inline constexpr int kScreenEffectsFull = 100;
+inline constexpr int kCursorSizeLow = 100, kCursorSizeHigh = 300;
+inline constexpr int kCursorHotkeyDefault = 0x60000026; // KeyCombo: Ctrl+Shift+L
+bool valid_cursor_hotkey(int binding);
+std::string cursor_hotkey_label(int binding);
 
 struct Accessibility {
     ColourVision colour_vision = ColourVision::Off;
     bool con_labels = false;
     int min_text_size = kMinTextSizeOff;
     int screen_effects = kScreenEffectsFull;
+    // Preset contents. None takes effect until the player enables Color Vision.
+    bool vision_chat = true;
+    bool vision_ring = true;
+    bool vision_patterns = true;
+    bool vision_symbols = true;
+    bool find_cursor = false;
+    int cursor_size = 150; // percent of the pointer at the current display scale
+    bool cursor_outline = true;
+    int cursor_hotkey = kCursorHotkeyDefault;
 };
 
-// hailstone.ini accessibility.colour_vision (off, deuteranopia, protanopia, tritanopia), accessibility.con_labels,
+// hailstone.ini accessibility.colour_vision (off, deuteranopia, protanopia, tritanopia, high_contrast), accessibility.con_labels,
 // accessibility.min_text_size, accessibility.screen_effects; a value out of range is brought into it, an unknown
 // mode name is off.
 Accessibility load_accessibility(const Config& config);
 void store_accessibility(const Accessibility& a, Config& config);
 
-// The options (hs.Option / hs.SetOption): colour_vision (0..3, option_choices "colour_vision" names them),
-// con_labels, min_text_size, screen_effects. nullopt / false for another name; a value set out of range is clamped.
+// The options (hs.Option / hs.SetOption): colour_vision (option_choices "colour_vision" names the modes),
+// vision_*, con_labels, min_text_size, screen_effects, find_cursor, cursor_size, cursor_outline and cursor_hotkey.
+// nullopt / false for another name. Values are clamped.
 std::optional<int> accessibility_option(const Accessibility& a, std::string_view name);
 bool set_accessibility_option(Accessibility& a, std::string_view name, int value);
 

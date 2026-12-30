@@ -3201,6 +3201,115 @@ TEST_CASE("mock server: camping sits, sends OP_Camp and ends when the zone drops
     CHECK(conn.link_death()->camp_kind == 0);
 }
 
+TEST_CASE("mock server: a camp warning waits before sitting, saving or starting Fast Camp") {
+    Rig rig;
+    auto& conn = rig.conn;
+    auto& server = rig.server;
+    REQUIRE(rig.to_zone());
+    conn.set_fast_camp(true);
+    std::vector<std::uint32_t> requests;
+    conn.set_camp_warning_handler([&](std::uint32_t kind) {
+        requests.push_back(kind);
+        return true;
+    });
+    conn.send_command("/camp server", CommandSource::Player);
+    REQUIRE(requests == std::vector<std::uint32_t>{2});
+    REQUIRE(conn.state() == ConnectionState::InZone);
+    CHECK_FALSE(conn.sitting());
+    CHECK_FALSE(has_line(rig.chat(), "CAMPING"));
+    conn.say("Still here"); // reliable marker after any packets the camp would have sent
+    REQUIRE(rig.until([&] { return MockEqServer::count(server.zone_log, Op::ChannelMessage) == 1; }));
+    CHECK(MockEqServer::count(server.zone_log, Op::SpawnAppearance) == 0);
+    CHECK(MockEqServer::count(server.zone_log, Op::Save) == 0);
+    CHECK(server.camp_requests == 0);
+    CHECK(server.logouts == 0);
+
+    SUBCASE("confirm once with the original destination") {
+        conn.confirm_camp(requests.front());
+        REQUIRE(conn.state() == ConnectionState::Camping);
+        conn.confirm_camp(requests.front()); // a repeated answer cannot cancel the camp
+        REQUIRE(conn.state() == ConnectionState::Camping);
+        CHECK(requests.size() == 1);
+        REQUIRE(rig.until_state(ConnectionState::Disconnected));
+        CHECK(server.camp_requests == 1);
+        CHECK(server.logouts == 1);
+        CHECK(in_order(server.zone_log, {Op::SpawnAppearance, Op::Save, Op::Camp, Op::Logout}));
+        REQUIRE(conn.camped_out());
+        CHECK(*conn.camped_out() == 2);
+    }
+    SUBCASE("an unanswered warning does not change the destination after link death") {
+        server.zone.send_disconnect();
+        REQUIRE(rig.until_state(ConnectionState::Disconnected));
+        REQUIRE(conn.link_death());
+        CHECK(conn.link_death()->camp_kind == 0);
+    }
+    SUBCASE("confirmation rechecks command eligibility") {
+        conn.send_command("/safelock test");
+        REQUIRE(conn.interface_locked());
+        conn.confirm_camp(requests.front());
+        CHECK(conn.state() == ConnectionState::InZone);
+        CHECK_FALSE(conn.sitting());
+    }
+}
+
+TEST_CASE("mock server: automated camp commands never wait for a player in a windowed client") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    conn.set_fast_camp(true);
+    int prompts = 0;
+    conn.set_camp_warning_handler([&](std::uint32_t) {
+        ++prompts;
+        return true;
+    });
+    std::uint32_t destination = 0;
+    SUBCASE("a script or plugin sends a command through the ordinary command interpreter") {
+        conn.send_command("/camp");
+    }
+    SUBCASE("a queued social runs later with no plugin caller") {
+        Config config;
+        app::ActionsUi actions(config, rig.dir.path() / "hailstone.ini");
+        actions.hot_buttons().social(0).lines[0] = "/camp desktop";
+        actions.press_social(0);
+        conn.set_game_steps(std::vector<std::int64_t>{101});
+        actions.update(conn, nullptr, {});
+        conn.set_game_steps(std::nullopt);
+        destination = 1;
+    }
+    SUBCASE("a launcher exit proceeds even with a previous player request unanswered") {
+        conn.send_command("/camp server", CommandSource::Player);
+        REQUIRE(conn.state() == ConnectionState::InZone);
+        REQUIRE(prompts == 1);
+        prompts = 0;
+        conn.camp_command("desktop");
+        destination = 1;
+    }
+    CHECK(prompts == 0);
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    REQUIRE(rig.until_state(ConnectionState::Disconnected));
+    REQUIRE(conn.camped_out());
+    CHECK(*conn.camped_out() == destination);
+    CHECK(rig.server.camp_requests == 1);
+}
+
+TEST_CASE("mock server: a camp without a warning starts normally and a second /camp bypasses the warning") {
+    Rig rig;
+    REQUIRE(rig.to_zone());
+    auto& conn = rig.conn;
+    int calls = 0;
+    conn.set_camp_warning_handler([&](std::uint32_t kind) {
+        ++calls;
+        return kind != 0;
+    });
+    conn.camp(); // hot button
+    REQUIRE(conn.state() == ConnectionState::Camping);
+    CHECK(calls == 1);
+    conn.send_command("/camp desktop", CommandSource::Player);
+    CHECK(conn.state() == ConnectionState::InZone);
+    CHECK(calls == 1);
+    CHECK(has_line(rig.chat(), "[12290]"));
+}
+
 TEST_CASE("mock server: inventory and utility actions work during the camp countdown until logout") {
     Rig rig;
     REQUIRE(rig.to_zone());

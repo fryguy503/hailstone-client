@@ -80,14 +80,22 @@ std::optional<std::uint32_t> parse_ring_rgb(std::string_view text) {
 
 std::string format_ring_rgb(std::uint32_t rgb) { return std::format("{:06x}", rgb & 0xffffffu); }
 
-TargetRingStyle apply_ring_colors(const TargetRingStyle& ini, int section, const TargetRingColors& colors) {
+TargetRingStyle apply_ring_colors(const TargetRingStyle& ini, int section, const TargetRingColors& colors,
+                                  const Accessibility& aids) {
     TargetRingStyle out = ini;
-    if (section >= 0 && section < kTargetRingConSections)
-        if (auto rgb = colors.rgb[static_cast<std::size_t>(section)]) {
+    if (section >= 0 && section < kTargetRingConSections) {
+        auto rgb = colors.rgb[static_cast<std::size_t>(section)];
+        if (aids.colour_vision != ColourVision::Off) {
+            // The con sections run in Con order starting at Gray (1), after None.
+            if (aids.vision_ring) rgb = con_rgb(static_cast<Con>(section + 1), aids.colour_vision);
+            if (aids.vision_patterns) out.pattern = section + 1;
+        }
+        if (rgb) {
             out.red = static_cast<std::uint8_t>((*rgb >> 16) & 0xff);
             out.green = static_cast<std::uint8_t>((*rgb >> 8) & 0xff);
             out.blue = static_cast<std::uint8_t>(*rgb & 0xff);
         }
+    }
     int opacity = std::clamp(colors.opacity, kTargetRingOpacityMin, kTargetRingOpacityMax);
     out.alpha = static_cast<std::uint8_t>(std::min(255, (static_cast<int>(ini.alpha) * opacity + 50) / 100));
     return out;

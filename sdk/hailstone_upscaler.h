@@ -187,9 +187,10 @@ typedef struct HailstoneUpscaler {
                                uint32_t* count, void* features);
     /* The device is made, with what device_requirements asked for. 0: it failed. */
     int (*create)(void* host, const HailstoneUpscalerDevice* device);
-    /* The render (input) and view (output) sizes, before the first evaluate and whenever either changes; the device
-     * is idle. The render size is the player's render scale of the view's (display.render_scale, 33 % to 100 % on
-     * each side); the next evaluate starts a new history. 0: it cannot upscale between these sizes. */
+    /* The render (input) and view (output) sizes, before the first evaluate and whenever either changes; no frame
+     * using the old resources is in flight, though the device need not be idle (uploads can still run). The render
+     * size is the player's render scale of the view's (display.render_scale, 33 % to 100 % on each side); the next
+     * evaluate starts a new history. 0: it cannot upscale between these sizes. */
     int (*resize)(void* host, uint32_t render_width, uint32_t render_height, uint32_t view_width,
                   uint32_t view_height);
     /* Records this frame's upscale into frame->command_buffer. It may bind its own pipelines, descriptor sets and

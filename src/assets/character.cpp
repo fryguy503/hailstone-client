@@ -34,6 +34,7 @@
 #include "assets/mesh_tangents.h"
 #include "assets/wld_particles.h"
 #include "core/game_dir.h"
+#include "core/native_world.h"
 #include "core/ini_file.h"
 #include "core/msvc_atoi.h"
 #include "core/log.h"
@@ -1288,7 +1289,7 @@ CharacterLibrary CharacterLibrary::load(const GameDir& game, std::string_view zo
     std::vector<int> levels = levels_of(list, global_archive_levels(game));
     auto globals = std::make_shared<const CharacterArchiveIndex>(std::move(list), std::move(levels));
     CharacterLibrary lib(globals, std::move(zone_list));
-    lib.set_eqg_store(std::make_shared<EqgCharacterStore>(game));
+    lib.set_eqg_store(std::make_shared<EqgCharacterStore>(game, uses_native_world(game, zone)));
     lib.set_appearance_data(load_appearance_data(game));
     lib.shared_items_ = std::make_shared<SharedCharacterCache>();
     lib.set_model_archive_store(std::make_shared<ModelArchiveStore>(
@@ -1402,8 +1403,14 @@ std::shared_ptr<const CharacterLibrary> CharacterArchiveCache::make_library(cons
         eqg_->next_zone(); // after the shared cache has released its cold model references
     }
     lib->set_mutex(mutex_);
-    lib->set_shared_cache(shared_);
-    lib->set_eqg_store(eqg_);
+    // A code can identify a different creature on either side of a zone line.
+    // Keep native models and their atlases out of the shared stock caches.
+    if (uses_native_world(game, zone)) {
+        lib->set_eqg_store(std::make_shared<EqgCharacterStore>(game, true));
+    } else {
+        lib->set_shared_cache(shared_);
+        lib->set_eqg_store(eqg_);
+    }
     lib->set_model_archive_store(own_);
     lib->set_appearance_data(appearance_);
     log::info("character archives: zone index ({}): {} ms", zone,
@@ -1505,6 +1512,7 @@ std::optional<std::vector<std::byte>> CharacterLibrary::read_file(std::string_vi
         std::shared_ptr<const PfsArchive> archive;
         {
             Lock lock(*mutex_);
+            if (const auto it = eqg_->atlases_.find(lower(name)); it != eqg_->atlases_.end()) return it->second;
             archive = eqg_->file_archive(name, item_archive);
         }
         if (archive) {
@@ -1554,7 +1562,9 @@ std::shared_ptr<const CharacterModel> CharacterLibrary::model(std::string_view c
     std::optional<CharacterLookups> rec;
     if (shared_ || CharacterLookups::active()) rec.emplace();
     std::shared_ptr<const CharacterModel> m;
-    if (actors().contains(code)) {
+    if (eqg_ && eqg_->native_world_ && code.find_first_of("/\\:") == std::string::npos && eqg_->game_.exists(lower(code) + ".glb"))
+        m = eqg_->model(code);
+    if (!m && actors().contains(code)) {
         try {
             // Not made const, so /debug_anipack reload may lay the packs' files into it again in place
             // (assets::merge_pack_reload); it is handed out as const.

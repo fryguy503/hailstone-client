@@ -2,9 +2,12 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <cstdlib>
 
 #include "app/lua_ui_menu.h"
 #include "core/frame_sections.h"
+#include "game/accessibility.h"
+#include "game/chat_speech.h"
 #include "platform/window.h"
 #include "ui/text_floor.h"
 #include "ui_pack_session.h"
@@ -51,7 +54,8 @@ TEST_CASE("UI packs: F11 shows a compact, configurable Network Bar at the charac
         auto* lua = session.lua.state();
         auto run = [lua](const char* script) {
             const auto rc = luaL_dostring(lua, script);
-            INFO((rc == LUA_OK ? "" : lua_tostring(lua, -1)));
+            INFO(std::string_view(script));
+            INFO(std::string_view(rc == LUA_OK ? "" : lua_tostring(lua, -1)));
             REQUIRE(rc == LUA_OK);
         };
         run(R"lua(
@@ -181,6 +185,7 @@ TEST_CASE("UI packs: F11 shows a compact, configurable Network Bar at the charac
             clearNetworkDraws()
             ui.DrawText = function(x, y, r, g, b, a, text, ...)
                 networkText[text] = true
+                networkAlpha = ui.GetStyleAlpha()
                 if text:find('No reply', 1, true) then warningGreen = g end
                 if checkNetworkTextFit then
                     assert(networkTextFits(x, y, text, ...), 'Large text must fit the bar: ' .. text)
@@ -281,12 +286,63 @@ TEST_CASE("UI packs: F11 shows a compact, configurable Network Bar at the charac
             assert(traceLines == 0, 'History cannot retain the old session')
             assert(ui.FlushSettings())
         )lua");
+        if (pack == "modern") {
+            REQUIRE(session.lua.set_setting("hud.idleFade.fade", "1"));
+            REQUIRE(session.lua.set_setting("hud.idleFade.fadeDelay", "0"));
+            REQUIRE(session.lua.set_setting("hud.idleFade.fadeDuration", "0"));
+            REQUIRE(session.lua.set_setting("hud.idleFade.fadeOpacity", "25"));
+            run("ping, fps, sample = 45, 90, 1");
+            silence(0);
+            run("assert(networkAlpha == .25 and networkDrawContains('45 ms'))");
+            run("ping, fps, sample = 240, 30, 2");
+            silence(0);
+            run("assert(networkAlpha == .25 and networkDrawContains('240 ms'), 'Metric churn woke the bar')");
+            silence(10000);
+            run("assert(networkAlpha == 1 and networkDrawContains('No reply 10s'))");
+            silence(11000);
+            run("assert(networkAlpha == .25 and networkDrawContains('No reply 11s'), 'Countdown woke the bar')");
+            silence(0);
+            run("assert(networkAlpha == 1 and networkDrawContains('240 ms'), 'Recovery did not wake the bar')");
+
+            // Exercise the menu shared with the minimap, including the old hover-only option.
+            run(R"lua(
+                local c = dofile('lib/idle_fade.lua').frame('NetworkBarWindow')
+                local begin, finish, item, hovered = ui.BeginMenu, ui.EndMenu, ui.MenuItem, ui.IsItemHovered
+                local slider, check, width, separator = ui.SliderInt, ui.Checkbox, ui.SetNextItemWidth, ui.Separator
+                ui.BeginMenu = function(title) return title == 'Idle fading' end
+                ui.EndMenu = function() end
+                ui.IsItemHovered = function() return false end
+                ui.SetNextItemWidth, ui.Separator = ui.EndMenu, ui.EndMenu
+                local function choose(mode)
+                    ui.MenuItem = function(label) return label == mode end
+                    c:read():menu()
+                end
+                choose('Window Fades')
+                assert(c:read().legacy)
+                choose('Use global')
+                assert(not c:read().legacy and c.fadeMode == 'Use global')
+                choose('Custom')
+                ui.SliderInt = function(label) return label == 'Idle opacity (%)' and 50 or 0, true end
+                ui.Checkbox = function(label, v) return false, label == 'Show on change' end
+                choose(nil)
+                assert(c:read().fadeMode == 'Custom' and c.fadeHover and not c.fadeChange)
+                ui.BeginMenu, ui.EndMenu, ui.MenuItem, ui.IsItemHovered = begin, finish, item, hovered
+                ui.SliderInt, ui.Checkbox, ui.SetNextItemWidth, ui.Separator = slider, check, width, separator
+            )lua");
+            silence(10000);
+            run("assert(networkAlpha == .5, 'Custom settings ignored')");
+            REQUIRE(session.lua.set_setting("hud.idleFade.NetworkBarWindow", "Off"));
+            silence(11000);
+            run("assert(networkAlpha == 1 and ui.FlushSettings())");
+        }
         session.lua.set_character_settings(dir / "other-character-ui.txt");
         CHECK(session.lua.setting("hud.networkBar.style").empty());
         CHECK(session.lua.setting("hud.scale.NetworkBarWindow").empty());
+        CHECK(session.lua.setting("hud.idleFade.NetworkBarWindow").empty());
         session.lua.set_character_settings(character);
         CHECK(session.lua.setting("hud.networkBar.style") == "history");
         CHECK(session.lua.setting("hud.scale.NetworkBarWindow") == "1.5");
+        if (pack == "modern") CHECK(session.lua.setting("hud.idleFade.NetworkBarWindow") == "Off");
 
         const auto layout_file = session.api.layout_file();
         REQUIRE(session.api.save_layout());
@@ -1608,6 +1664,216 @@ TEST_CASE("UI packs (modern): the Options window offers textures and upscalers u
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("UI packs (modern): the Options window's Upscaler lists Fast where Vulkan can run it") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_fast_upscale_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+    {
+        Session s(dir, "modern");
+        std::map<std::string, int, std::less<>> options{{"upscaler", 0}, {"fast_upscale", 1}, {"render_scale", 100},
+                                                         {"sharpness", 10}};
+        s.host.find_option = [&](std::string_view o) -> std::optional<int> {
+            auto it = options.find(o);
+            return it == options.end() ? std::nullopt : std::optional<int>(it->second);
+        };
+        s.host.set_option = [&](std::string_view o, int v) {
+            if (auto it = options.find(o); it != options.end()) it->second = v;
+        };
+        s.host.option_choices = [](std::string_view o) {
+            return o == "upscaler_providers" ? std::vector<std::string>{"XeSS"} : std::vector<std::string>{};
+        };
+        lua_State* L = s.lua.state();
+        REQUIRE(s.lua.set_setting("options.section", "Graphics"));
+        REQUIRE(luaL_dostring(L, R"lua(
+            previews, selectables, labels, notes, texts, pick, fakeOpen = {}, {}, {}, {}, {}, nil, false
+            local beginCombo, endCombo, selectable, wrapped, disabled = ui.BeginCombo, ui.EndCombo, ui.Selectable,
+                ui.TextWrapped, ui.TextDisabled
+            local upscalerOpen = false
+            ui.BeginCombo = function(id, preview, ...)
+                if id == "##upscaler" then
+                    previews[#previews + 1] = preview
+                    if fakeOpen then upscalerOpen = true return true end
+                    return beginCombo(id, preview, ...)
+                end
+                return beginCombo(id, preview, ...)
+            end
+            ui.EndCombo = function(...)
+                if upscalerOpen then upscalerOpen = false return end
+                return endCombo(...)
+            end
+            ui.Selectable = function(label, ...)
+                if upscalerOpen then
+                    selectables[#selectables + 1] = label
+                    if pick and label == pick then pick = nil return true end
+                    return false
+                end
+                return selectable(label, ...)
+            end
+            ui.TextWrapped = function(label, ...) labels[#labels + 1] = label return wrapped(label, ...) end
+            ui.TextDisabled = function(label, ...) notes[#notes + 1] = label return disabled(label, ...) end
+            ui.Text = function(label) texts[#texts + 1] = label end
+            ui.BeginTooltip = function() return true end
+            ui.EndTooltip = function() end
+            ui.PushTextWrapPos = function() end
+            ui.PopTextWrapPos = function() end
+            ui.IsItemHovered = function() return true end
+            local header = ui.CollapsingHeader
+            ui.CollapsingHeader = function(label, ...)
+                if label == "Advanced rendering" then header(label, ...) return true end
+                return header(label, ...)
+            end
+            hs.ShowWindow("OptionsWindow", true)
+        )lua") == LUA_OK);
+        s.frames(3);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        REQUIRE(luaL_dostring(L, "assert(previews[#previews] == 'Off', tostring(previews[#previews]))") == LUA_OK);
+        // The tooltip has a paragraph for each choice, Fast between Off and AMD FSR 1.
+        REQUIRE(luaL_dostring(L, R"lua(
+            local fast, base = false, false
+            for _, t in ipairs(texts) do
+                if t:find("\n\nFast: Fastest but least pretty upscale. For very low end computers.\n\nAMD FSR 1: ", 1, true) then fast = true end
+                if t:find("Off: Draws the 3D world at full size with no upscaling", 1, true) then base = true end
+            end
+            assert(fast and base)
+        )lua") == LUA_OK);
+        // Fast is second, between Off and AMD FSR 1; the add-on keeps its value 4.
+        REQUIRE(luaL_dostring(L, "selectables, fakeOpen = {}, true") == LUA_OK);
+        s.frames(1);
+        REQUIRE(luaL_dostring(L, R"lua(
+            assert(table.concat(selectables, "|") ==
+                "Off##1|Fast##2|AMD FSR 1##3|Temporal (TAA)##4|AMD FSR 3.1##5|XeSS##6", table.concat(selectables, "|"))
+        )lua") == LUA_OK);
+        REQUIRE(luaL_dostring(L, "pick = 'Fast##2'") == LUA_OK);
+        s.frames(1);
+        CHECK(options["upscaler"] == -1);
+        REQUIRE(luaL_dostring(L, "fakeOpen = false") == LUA_OK);
+        s.frames(2);
+        REQUIRE(luaL_dostring(L, "assert(previews[#previews] == 'Fast', tostring(previews[#previews]))") == LUA_OK);
+        // Fast at 100%: no sharpening row; below 100%: one.
+        REQUIRE(luaL_dostring(L, "labels = {}") == LUA_OK);
+        s.frames(1);
+        REQUIRE(luaL_dostring(L, R"lua(
+            for _, l in ipairs(labels) do assert(l ~= "Upscale Sharpening") end
+        )lua") == LUA_OK);
+        options["render_scale"] = 50;
+        REQUIRE(luaL_dostring(L, "labels = {}") == LUA_OK);
+        s.frames(2);
+        REQUIRE(luaL_dostring(L, R"lua(
+            local yes = false
+            for _, l in ipairs(labels) do if l == "Upscale Sharpening" then yes = true end end
+            assert(yes)
+        )lua") == LUA_OK);
+        // Currently running: -1 names Fast; an unknown value is an add-on.
+        options["upscaler"] = 1;
+        options["active_upscaler"] = -1;
+        REQUIRE(luaL_dostring(L, "notes = {}") == LUA_OK);
+        s.frames(2);
+        REQUIRE(luaL_dostring(L, R"lua(
+            local yes = false
+            for _, n in ipairs(notes) do if n == "Currently running Fast" then yes = true end end
+            assert(yes)
+        )lua") == LUA_OK);
+        options["active_upscaler"] = 99;
+        REQUIRE(luaL_dostring(L, "notes = {}") == LUA_OK);
+        s.frames(2);
+        REQUIRE(luaL_dostring(L, R"lua(
+            local yes = false
+            for _, n in ipairs(notes) do if n == "Currently running an add-on" then yes = true end end
+            assert(yes)
+        )lua") == LUA_OK);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
+TEST_CASE("UI packs (modern): the Options window's Upscaler leaves Fast out where it cannot run") {
+    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
+    hailstone::test::ScratchDir dir_scratch("ui_pack_no_fast_upscale_test");
+    fs::path dir = dir_scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(src, dir / "modern", fs::copy_options::recursive);
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // 1.92: the atlas is built by NewFrame
+    {
+        Session s(dir, "modern");
+        std::map<std::string, int, std::less<>> options{{"upscaler", 0}, {"render_scale", 100}};
+        s.host.find_option = [&](std::string_view o) -> std::optional<int> {
+            auto it = options.find(o);
+            return it == options.end() ? std::nullopt : std::optional<int>(it->second);
+        };
+        s.host.set_option = [&](std::string_view o, int v) {
+            if (auto it = options.find(o); it != options.end()) it->second = v;
+        };
+        s.host.option_choices = [](std::string_view o) {
+            return o == "upscaler_providers" ? std::vector<std::string>{"XeSS"} : std::vector<std::string>{};
+        };
+        lua_State* L = s.lua.state();
+        REQUIRE(s.lua.set_setting("options.section", "Graphics"));
+        REQUIRE(luaL_dostring(L, R"lua(
+            previews, selectables, texts, pick, fakeOpen = {}, {}, {}, nil, false
+            local beginCombo, endCombo, selectable = ui.BeginCombo, ui.EndCombo, ui.Selectable
+            local upscalerOpen = false
+            ui.BeginCombo = function(id, preview, ...)
+                if id == "##upscaler" then
+                    previews[#previews + 1] = preview
+                    if fakeOpen then upscalerOpen = true return true end
+                    return beginCombo(id, preview, ...)
+                end
+                return beginCombo(id, preview, ...)
+            end
+            ui.EndCombo = function(...)
+                if upscalerOpen then upscalerOpen = false return end
+                return endCombo(...)
+            end
+            ui.Selectable = function(label, ...)
+                if upscalerOpen then
+                    selectables[#selectables + 1] = label
+                    if pick and label == pick then pick = nil return true end
+                    return false
+                end
+                return selectable(label, ...)
+            end
+            ui.Text = function(label) texts[#texts + 1] = label end
+            ui.BeginTooltip = function() return true end
+            ui.EndTooltip = function() end
+            ui.PushTextWrapPos = function() end
+            ui.PopTextWrapPos = function() end
+            ui.IsItemHovered = function() return true end
+            local header = ui.CollapsingHeader
+            ui.CollapsingHeader = function(label, ...)
+                if label == "Advanced rendering" then header(label, ...) return true end
+                return header(label, ...)
+            end
+            hs.ShowWindow("OptionsWindow", true)
+        )lua") == LUA_OK);
+        s.frames(3);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+        REQUIRE(luaL_dostring(L, "selectables, fakeOpen = {}, true") == LUA_OK);
+        s.frames(1);
+        REQUIRE(luaL_dostring(L, R"lua(
+            assert(table.concat(selectables, "|") ==
+                "Off##1|AMD FSR 1##2|Temporal (TAA)##3|AMD FSR 3.1##4|XeSS##5", table.concat(selectables, "|"))
+            for _, t in ipairs(texts) do
+                assert(not t:find("Fast: Fastest", 1, true))
+            end
+        )lua") == LUA_OK);
+        REQUIRE(luaL_dostring(L, "pick = 'AMD FSR 1##2'") == LUA_OK);
+        s.frames(1);
+        CHECK(options["upscaler"] == 1);
+        REQUIRE(luaL_dostring(L, "fakeOpen = false") == LUA_OK);
+        s.frames(2);
+        REQUIRE(luaL_dostring(L, "assert(previews[#previews] == 'AMD FSR 1', tostring(previews[#previews]))") == LUA_OK);
+        CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+    }
+    ImGui::DestroyContext(ctx);
+}
+
 TEST_CASE("UI packs (modern): the Options window's Animation Pack picks one pack, under Advanced rendering") {
     fs::path src = fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern";
     hailstone::test::ScratchDir dir_scratch("ui_pack_animation_pack_test");
@@ -1940,6 +2206,242 @@ TEST_CASE("UI packs: Options Colors opens the class picker and resets the palett
     }
 }
 
+TEST_CASE("UI packs (modern): Interface edits group indicators and search finds settings across views") {
+    test::ScratchDir scratch("ui_pack_group_indicator_options");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern",
+             fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    std::map<std::string_view, int> settings{
+        {"group_indicators", 0}, {"group_indicator_all", 0}, {"group_indicator_placement", 0},
+        {"group_indicator_shape", 0}, {"group_indicator_size", 100}, {"group_indicator_inset", 10},
+        {"group_indicator_background", 1}, {"group_indicator_name", 1}, {"group_indicator_compact", 0},
+        {"group_indicator_rear", 1}, {"group_indicator_health", 0}, {"group_indicator_distance", 0},
+        {"group_indicator_elevation", 1}, {"group_indicator_numbers", 1}, {"group_indicator_height", 4},
+        {"group_indicator_opacity", 80}, {"group_indicator_fade", 0}, {"group_indicator_fade_span", 100},
+        {"group_indicator_fade_min", 25}, {"group_indicator_color_level", 0x112233},
+        {"group_indicator_color_text", 0x224466}, {"target_ring_color_0", 0x808080}};
+    Session s(dir, "modern");
+    s.host.find_option = [&](std::string_view name) -> std::optional<int> {
+        if (auto it = settings.find(name); it != settings.end()) return it->second;
+        return std::nullopt;
+    };
+    s.host.set_option = [&](std::string_view name, int value) {
+        if (auto it = settings.find(name); it != settings.end()) it->second = value;
+    };
+    auto* L = s.lua.state();
+    REQUIRE(s.lua.set_setting("options.section", "Interface"));
+    // Record real mouse targets. Sliders are clicked at their upper limit.
+    REQUIRE(luaL_dostring(L, R"lua(
+        points = {}
+        local input = ui.InputTextWithHint
+        ui.InputTextWithHint = function(label, ...)
+            local v, changed = input(label, ...)
+            if label == "##optionssearch" then
+                interfaceHeadings, interfaceTables, labels = 0, 0, {}
+                if query then return query, true end
+            end
+            return v, changed
+        end
+        local heading, beginTable, wrapped = ui.SeparatorText, ui.BeginTable, ui.TextWrapped
+        ui.SeparatorText = function(label, ...)
+            if label == "Interface" then interfaceHeadings = interfaceHeadings + 1 end
+            return heading(label, ...)
+        end
+        ui.BeginTable = function(id, ...)
+            if id == "##Interface" then interfaceTables = interfaceTables + 1 end
+            return beginTable(id, ...)
+        end
+        ui.TextWrapped = function(label, ...)
+            if labels then labels[label] = true end
+            return wrapped(label, ...)
+        end
+        for _, key in ipairs({"Button", "Checkbox", "SliderInt", "BeginCombo", "Selectable"}) do
+            local draw = ui[key]
+            ui[key] = function(label, ...)
+                local a, b = draw(label, ...)
+                if label:find("##group_indicator", 1, true) or label == "Labels" or label == "Colors"
+                    or label == "Left only##4" or label == "Triangle##3" then
+                    local x0, y0, x1, y1 = ui.GetItemRect()
+                    points[label] = { key == "SliderInt" and x1 - 3 or (x0 + x1) / 2, (y0 + y1) / 2 }
+                end
+                return a, b
+            end
+        end
+        hs.ShowWindow("OptionsWindow", true)
+    )lua") == LUA_OK);
+    s.display_size = {1600, 1500};
+    s.frames(3);
+    ImGui::SetWindowPos("Options##hailstone", {410, 40});
+    ImGui::SetWindowSize("Options##hailstone", {780, 1350});
+    s.frames(3);
+    // Layout and interaction settings share one heading and one ImGui table.
+    REQUIRE(luaL_dostring(L, R"lua(
+        assert(interfaceHeadings == 1 and interfaceTables == 1)
+        assert(labels["Settings Profiles"] and labels["Menu Size"] and labels["Inventory Slot Size"])
+    )lua") == LUA_OK);
+    auto click = [&](const char* label) {
+        INFO(label);
+        lua_getglobal(L, "points");
+        lua_getfield(L, -1, label);
+        REQUIRE(lua_istable(L, -1));
+        lua_rawgeti(L, -1, 1);
+        lua_rawgeti(L, -2, 2);
+        io.AddMousePosEvent(static_cast<float>(lua_tonumber(L, -2)), static_cast<float>(lua_tonumber(L, -1)));
+        lua_pop(L, 4);
+        s.frames(1);
+        io.AddMouseButtonEvent(0, true);
+        s.frames(1);
+        io.AddMouseButtonEvent(0, false);
+        s.frames(3);
+    };
+    REQUIRE(luaL_dostring(L, "assert(points['##group_indicator_view'] == nil)") == LUA_OK);
+    CHECK(settings.at("group_indicators") == 0);
+    click("##group_indicators");
+    REQUIRE(settings.at("group_indicators") == 1);
+    click("##group_indicator_all");
+    click("##group_indicator_placement");
+    click("Left only##4");
+    click("##group_indicator_shape");
+    click("Triangle##3");
+    click("##group_indicator_size");
+    click("##group_indicator_inset");
+    CHECK(settings.at("group_indicator_all") == 1);
+    CHECK(settings.at("group_indicator_placement") == 3);
+    CHECK(settings.at("group_indicator_shape") == 2);
+    CHECK(settings.at("group_indicator_size") == 180);
+    CHECK(settings.at("group_indicator_inset") == 80);
+    click("##group_indicator_view");
+    click("Labels");
+    click("##group_indicator_numbers");
+    click("##group_indicator_compact");
+    click("##group_indicator_height");
+    CHECK(settings.at("group_indicator_numbers") == 0);
+    CHECK(settings.at("group_indicator_compact") == 1);
+    CHECK(settings.at("group_indicator_height") == 30);
+    click("##group_indicator_view");
+    click("Colors");
+    click("##group_indicator_color_text");
+    REQUIRE(s.api.shown("ColorPickerWnd"));
+    REQUIRE(s.host.color_pick);
+    CHECK(s.host.color_pick->rgb == 0x224466u);
+    s.api.show("ColorPickerWnd", false);
+    s.frames(3);
+    click("Default Colors##group_indicators");
+    CHECK(settings.at("group_indicator_color_text") == -1);
+    CHECK(settings.at("group_indicator_color_level") == -1);
+    CHECK(settings.at("target_ring_color_0") == 0x808080);
+
+    REQUIRE(luaL_dostring(L, "points = {}; query = 'offscreen group indicators'") == LUA_OK);
+    s.frames(3);
+    click("##group_indicators");
+    CHECK(settings.at("group_indicators") == 0);
+    REQUIRE(luaL_dostring(L, "points = {}; query = 'group indicator fade'") == LUA_OK);
+    s.frames(3);
+    click("##group_indicator_fade_span");
+    click("##group_indicator_fade_min");
+    CHECK(settings.at("group_indicator_fade_span") == 1000);
+    CHECK(settings.at("group_indicator_fade_min") == 100);
+    CHECK(settings.at("group_indicators") == 0);
+    REQUIRE(luaL_dostring(L, "query = 'interface'") == LUA_OK);
+    s.frames(3);
+    REQUIRE(luaL_dostring(L, R"lua(
+        assert(interfaceHeadings == 1 and interfaceTables == 1)
+        assert(labels["Settings Profiles"] and labels["Menu Size"])
+    )lua") == LUA_OK);
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
+TEST_CASE("UI packs (modern): global idle fading follows auto attack and a held slider keeps both fade modes visible") {
+    test::ScratchDir scratch("idle_fade_controls");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern", fs::copy_options::recursive);
+    std::ofstream(dir / "modern" / "fade_slider.lua") << R"lua(
+        local hud, Fade = dofile("lib/hud.lua"), dofile("lib/idle_fade.lua")
+        local opts = { size = function() return 200, 80 end, place = function() return 100, 100 end,
+                       locked = function() return true end }
+        local function slider(x, y)
+            ui.SetCursorScreenPos(x + 10, y + 10)
+            ui.SetNextItemWidth(170)
+            ui.SliderInt("##volume", 50, 0, 100)
+            held, alpha = ui.IsItemActive(), ui.GetStyleAlpha()
+        end
+        ui.window("Test slider", function()
+            opts.idleFade = Fade.resolve()
+            hud.Window(nil, "Mixer", opts, slider)
+        end)
+    )lua";
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(), ImGui::DestroyContext);
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.AddMousePosEvent(1, 1);
+    Session s(dir, "modern");
+    s.lua.set_character_settings(dir / "character.txt");
+    s.lua.set_entry_scripts({"fade_slider.lua"});
+    s.host.layout_setting = [&](std::string_view key) { return s.lua.setting(key); };
+    auto run = [&](const char* code) { return s.lua.run_for_test("", code); };
+    s.frames(3);
+    REQUIRE(run("return alpha == 1") == "true");
+    CHECK_FALSE(s.host.global_idle_fade().boolean("idle_fade"));
+    REQUIRE(s.lua.set_setting("hud.idleFade.fade", "1"));
+    REQUIRE(s.lua.set_setting("hud.idleFade.fadeCombat", "1"));
+    REQUIRE(s.lua.set_setting("hud.idleFade.fadeDelay", "100"));
+    REQUIRE(s.lua.set_setting("hud.idleFade.fadeDuration", "0"));
+    REQUIRE(s.lua.set_setting("hud.idleFade.fadeOpacity", "0"));
+    const auto& native = s.host.global_idle_fade();
+    CHECK(native.boolean("idle_fade"));
+    CHECK(native.boolean("fade_combat"));
+    CHECK(native.boolean("fade_hover"));
+    CHECK(native.boolean("fade_change"));
+    CHECK(native.number("fade_delay") == 100);
+    CHECK(native.number("fade_duration") == 0);
+    CHECK(native.number("fade_opacity") == 0);
+    s.frames(20);
+    CHECK(run("return alpha < .002") == "true");
+    s.conn.set_auto_attack(true);
+    s.frames(20);
+    CHECK(run("local c = hs.UI.hotbars.Context() return c.autoAttack and not c.combat and alpha == 1") == "true");
+    s.conn.set_auto_attack(false);
+    s.frames(20);
+    CHECK(run("return alpha < .002") == "true");
+    s.conn.set_auto_fire(true);
+    s.frames(20);
+    CHECK(run("local c = hs.UI.hotbars.Context() return c.autoFire and not c.autoAttack and not c.combat and alpha == 1") == "true");
+    s.conn.set_auto_fire(false);
+    s.frames(3);
+    CHECK(run("return not hs.UI.hotbars.Context().autoFire and alpha == 1") == "true");
+    s.frames(10);
+    CHECK(run("return alpha < .002") == "true");
+
+    for (const bool legacy : {false, true}) {
+        if (legacy) {
+            REQUIRE(run("hs.SetUiIni('Main', 'GlobalFadeDelay', '100') "
+                        "hs.SetUiIni('Main', 'GlobalFadeToAlpha', '128') return ui.SetSetting('hud.fades.Mixer', '1')") == "true");
+            s.frames(45);
+            CHECK(run("return math.abs(alpha - .5) < .01") == "true");
+        }
+        io.AddMousePosEvent(145, 118);
+        s.frames(45);
+        io.AddMouseButtonEvent(0, true);
+        s.frames(50);
+        CHECK(run("return held and alpha == 1") == "true");
+        io.AddMouseButtonEvent(0, false);
+        s.frames(2);
+        io.AddMousePosEvent(1, 1);
+        s.frames(50);
+        CHECK(run(legacy ? "return math.abs(alpha - .5) < .01" : "return alpha < .002") == "true");
+    }
+    REQUIRE(s.lua.set_setting("hud.idleFade.fadeDelay", ""));
+    CHECK(s.host.global_idle_fade().number("fade_delay") == 3000);
+    CHECK(s.lua.load_status().errors.empty());
+}
+
 TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and respects addon contributions to name plates") {
     for (const char* pack : {"modern", "gamepad"}) {
         INFO(std::string(pack));
@@ -2026,6 +2528,14 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                 end
                 ui.SliderInt = function(label, value, low, high, fmt)
                     local newValue, changed = slider(label, value, low, high, fmt)
+                    if label == "##hud.idleFade.fadeOpacity" then opacityText = fmt end
+                    if label == "##hud.idleFade.fadeDelay" then delayText = fmt end
+                    if label == "##hud.idleFade.fadeDuration" then durationText = fmt end
+                    if label == "##camera_fade_minimum" then
+                        assert(low == 5 and high == 80)
+                        local _, y0, x1, y1 = ui.GetItemRect()
+                        widgets["Minimum opacity"] = { x1 - 3, (y0 + y1) / 2 }
+                    end
                     if label == "##ui_refresh_fps" then
                         local x0, y0, x1, y1 = ui.GetItemRect()
                         widgets["refresh minimum"] = { x0 + 3, (y0 + y1) / 2 }
@@ -2041,12 +2551,15 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                 ui.BeginCombo = function(label, ...)
                     local open = combo(label, ...)
                     if label == "##find_trail_style" then record("combo") end
+                    if label == "##streamer_resolution" then record("Stream resolution") end
                     return open
                 end
                 ui.Selectable = function(label, ...)
                     local clicked = selectable(label, ...)
                     local name = label:match("^Rainbow trail##") and "rainbow"
                         or label:match("^Gold line %(default%)##") and "navigation"
+                        or label == "1080p##2" and "1080p"
+                        or label == "Native##3" and "Native"
                         or label:match("^Interface##options%-page$") and "Interface"
                     if name then record(name) end
                     return clicked
@@ -2054,6 +2567,12 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                 ui.Checkbox = function(label, ...)
                     local value, changed = checkbox(label, ...)
                     if label == "##show_invis_undead" then record("Bracket Invis vs. Undead")
+                    elseif label == "##hud.idleFade.fade" then record("Idle fading")
+                    elseif label == "##hud.idleFade.fadeCombat" then record("Fade combat")
+                    elseif label == "##camera_fade_enabled" then record("Camera obstruction fading")
+                    elseif label == "##camera_fade_allies" then record("Fade group and raid members")
+                    elseif label == "##streamer_mode" then record("Stream window")
+                    elseif label == "##streamer_vitals" then record("Stream vitals")
                     elseif label == "##tab_target_through_walls" then record("Target through walls and doors")
                     elseif label == "##ray_light" then record("Ray lighting")
                     elseif label == "##tab_target_offscreen" then record("Target off-screen") end
@@ -2069,7 +2588,11 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
                     end
                     local key = notices[label] or buttons[label]
                     if label == "Ray-traced indirect lighting (Apply)" then key = "Ray lighting" end
+                    if label == "Streamer mode (Vulkan only)" then key = "Stream window" end
+                    if label == "Show vitals on stream" then key = "Stream vitals" end
                     if key or label == "Display" or label == "Interface" or label == "Find trail" or label == "Bracket Invis vs. Undead"
+                        or label == "Camera" or label == "Camera obstruction fading"
+                        or label == "Fade group and raid members" or label == "Minimum opacity"
                         or label == "UI Refresh Rate"
                         or label == "Target through walls and doors" or label == "Target off-screen" then
                         local x, y = ...
@@ -2220,6 +2743,21 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
 
             settings["ui_refresh_fps"] = 30;
             if (std::string_view(pack) == "modern") {
+                REQUIRE(luaL_dostring(L, "optionSearch = 'idle fading'") == LUA_OK);
+                s.frames(3);
+                CHECK(s.lua.setting("hud.idleFade.fade").empty());
+                click(point("Idle fading"));
+                CHECK(s.lua.setting("hud.idleFade.fade") == "1");
+                CHECK(luaL_dostring(L, "assert(opacityText == '20 %' and delayText == '3000 ms' and durationText == '500 ms')") == LUA_OK);
+                REQUIRE(s.lua.set_setting("hud.idleFade.fadeOpacity", "0"));
+                REQUIRE(s.lua.set_setting("hud.idleFade.fadeDelay", "4500"));
+                REQUIRE(s.lua.set_setting("hud.idleFade.fadeDuration", "250"));
+                s.frames(2);
+                CHECK(luaL_dostring(L, "assert(opacityText == '0 %' and delayText == '4500 ms' and durationText == '250 ms')") == LUA_OK);
+                click(point("Fade combat"));
+                CHECK(s.lua.setting("hud.idleFade.fadeCombat") == "1");
+                click(point("Idle fading"));
+                CHECK(s.lua.setting("hud.idleFade.fade") == "0");
                 REQUIRE(luaL_dostring(L, "optionSearch = 'ui refresh rate'") == LUA_OK);
                 s.frames(3);
                 REQUIRE(luaL_dostring(L, "assert(refreshText == '30 FPS')") == LUA_OK);
@@ -2248,6 +2786,43 @@ TEST_CASE("UI packs: Options changes the Find trail style, Tab targeting and res
             CHECK(settings.at("ray_light") == 1);
             click(point("Ray lighting"));
             CHECK(changes["ray_light"] == std::vector<int>{1, 0});
+            settings["streamer_supported"] = 1;
+            settings["streamer_mode"] = 0;
+            settings["streamer_vitals"] = 1;
+            settings["streamer_fps"] = 1;
+            settings["streamer_resolution"] = 0;
+            if (modern) REQUIRE(luaL_dostring(L, "optionSearch = 'streamer mode'") == LUA_OK);
+            s.frames(3);
+            click(point("Stream window"));
+            CHECK(settings.at("streamer_mode") == 1);
+            click(point("Stream vitals"));
+            CHECK(settings.at("streamer_vitals") == 0);
+            if (modern) {
+                click(point("Stream resolution"));
+                click(point("1080p"));
+                click(point("Stream resolution"));
+                click(point("Native"));
+                CHECK(changes["streamer_resolution"] == std::vector<int>{1, 2});
+            }
+            click(point("Stream window"));
+            CHECK(changes["streamer_mode"] == std::vector<int>{1, 0});
+
+            settings["camera_fade_enabled"] = 1;
+            settings["camera_fade_allies"] = 0;
+            settings["camera_fade_minimum"] = 15;
+            if (modern) {
+                REQUIRE(luaL_dostring(L, "optionSearch = 'camera obstruction fading'") == LUA_OK);
+                s.frames(3);
+            } else {
+                click(point("Camera"));
+            }
+            click(point("Fade group and raid members"));
+            CHECK(settings.at("camera_fade_allies") == 1);
+            click(point("Minimum opacity"));
+            CHECK(settings.at("camera_fade_minimum") == (modern ? 80 : 20));
+            click(point("Camera obstruction fading"));
+            CHECK(settings.at("camera_fade_enabled") == 0);
+            CHECK(settings.at("camera_fade_allies") == 1);
             CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
         }
     }
@@ -2889,6 +3464,445 @@ return tostring(fillOnRow('BuffWindow', '295fbd', buffRects[2])
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Find my cursor: Modern restores its own Accessibility tab and shares settings with login") {
+    test::ScratchDir scratch("ui_pack_find_cursor");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern",
+             fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(),
+                                                                      ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    auto options = game::load_accessibility(Config{});
+    Session s(dir, "modern");
+    int capture = 0, renewals = 0;
+    std::string hotkey = "Alt+F7";
+    s.host.find_option = [&](std::string_view name) -> std::optional<int> {
+        if (name == "cursor_hotkey_capture") return capture;
+        return game::accessibility_option(options, name);
+    };
+    s.host.option_choices = [&](std::string_view name) {
+        return name == "cursor_hotkey" ? std::vector<std::string>{hotkey} : std::vector<std::string>{};
+    };
+    s.host.set_option = [&](std::string_view name, int value) {
+        if (name == "cursor_hotkey_capture" && value == 2) ++renewals;
+        else if (name == "cursor_hotkey_capture") capture = value;
+        else if (name == "cursor_hotkey" && value == 0) hotkey = "Ctrl+Shift+L";
+        else game::set_accessibility_option(options, name, value);
+    };
+    REQUIRE(s.lua.set_setting("options.section", "Cursor"));
+    auto* L = s.lua.state();
+    REQUIRE(luaL_dostring(L, R"lua(
+        local checkbox, slider, button, text = ui.Checkbox, ui.SliderInt, ui.Button, ui.TextWrapped
+        seenText = {}
+        ui.TextWrapped = function(label, ...)
+            seenText[label] = true
+            return text(label, ...)
+        end
+        ui.Button = function(label, ...)
+            local clicked = button(label, ...)
+            if label == press then press = nil return true end
+            if press and label:match("##(.+)$") == press then press = nil return true end
+            return clicked
+        end
+        ui.Checkbox = function(label, ...)
+            local value, changed = checkbox(label, ...)
+            if toggle and label:match("##(.+)$") == toggle then toggle = nil return not value, true end
+            return value, changed
+        end
+        ui.SliderInt = function(label, ...)
+            local value, changed = slider(label, ...)
+            if label == "##cursor_size" then
+                seenSize = value
+                if resize then resize = nil return 225, true end
+            end
+            return value, changed
+        end
+        hs.ShowWindow("OptionsWindow", true)
+    )lua") == LUA_OK);
+    s.frames(3);
+    REQUIRE(luaL_dostring(L, "assert(seenText['Find My Cursor'] and not seenText['Con Labels'] and seenSize == nil);"
+                             "press = 'General##options-access'") == LUA_OK);
+    s.frames(2);
+    CHECK(s.lua.setting("options.section") == "Accessibility");
+    REQUIRE(luaL_dostring(L, "seenText = {}") == LUA_OK);
+    s.frames(1);
+    REQUIRE(luaL_dostring(L, "assert(seenText['Con Labels'] and not seenText['Find My Cursor']);"
+                             "press = 'Cursor##options-access'") == LUA_OK);
+    s.frames(2);
+    CHECK(s.lua.setting("options.section") == "Cursor");
+    REQUIRE(luaL_dostring(L, "assert(seenText['Find My Cursor']); toggle = 'find_cursor'") == LUA_OK);
+    s.frames(2);
+    REQUIRE(game::accessibility_option(options, "find_cursor") == 1);
+    REQUIRE(luaL_dostring(L, "assert(seenSize == 150); resize = true; toggle = 'cursor_outline'") == LUA_OK);
+    s.frames(2);
+    CHECK(game::accessibility_option(options, "cursor_size") == 225);
+    CHECK(game::accessibility_option(options, "cursor_outline") == 0);
+    REQUIRE(luaL_dostring(L, "assert(seenText['Alt+F7']); press = 'cursor_hotkey_capture'") == LUA_OK);
+    s.frames(2);
+    REQUIRE(capture == 1);
+    CHECK(renewals > 0);
+    capture = 2;
+    s.frames(2);
+    REQUIRE(luaL_dostring(L, "assert(seenText['Key unavailable. Try another or press Esc.']);"
+                             "press = 'cursor_hotkey_capture'") == LUA_OK);
+    s.frames(2);
+    CHECK(capture == 0);
+    CHECK(hotkey == "Alt+F7");
+
+    s.api.show("OptionsWindow", false);
+    s.host.in_game = s.host.ui_ready = false;
+    REQUIRE(luaL_dostring(L, "hs.InGame = function() return false end; hs.UI.session.InGame = hs.InGame;"
+                           "ui.SetSetting('test.login', 'settings'); seenSize = nil; toggle = 'cursor_outline';"
+                           "seenText = {}") == LUA_OK);
+    ui::LoginView login;
+    login.game_folders = {{"/games/rof2", false, true}};
+    s.host.login = &login;
+    s.frames(3);
+    CHECK(game::accessibility_option(options, "cursor_outline") == 1);
+    REQUIRE(luaL_dostring(L, "assert(seenText['Alt+F7']); press = 'cursor_hotkey_capture'") == LUA_OK);
+    renewals = 0;
+    s.frames(2);
+    REQUIRE(capture == 1);
+    CHECK(renewals > 0);
+    capture = 0;
+    hotkey = "Shift+F8";
+    s.frames(2);
+    REQUIRE(luaL_dostring(L, "assert(seenText['Shift+F8']); press = 'cursor_hotkey_reset'") == LUA_OK);
+    s.frames(2);
+    CHECK(hotkey == "Ctrl+Shift+L");
+    REQUIRE(luaL_dostring(L, "assert(seenSize == 225); toggle = 'find_cursor'") == LUA_OK);
+    s.frames(2);
+    CHECK(game::accessibility_option(options, "find_cursor") == 0);
+    CHECK(game::accessibility_option(options, "cursor_size") == 225);
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
+TEST_CASE("UI packs (modern): Accessibility opens Color Vision without enabling it") {
+    test::ScratchDir scratch("ui_pack_colour_vision");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern",
+             fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(),
+                                                                      ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    using Mode = game::ColourVision;
+    auto options = game::load_accessibility(Config{});
+    int writes = 0;
+    Session s(dir, "modern");
+    s.host.find_option = [&](std::string_view name) { return game::accessibility_option(options, name); };
+    s.host.set_option = [&](std::string_view name, int value) {
+        if (game::set_accessibility_option(options, name, value)) ++writes;
+    };
+    REQUIRE(s.lua.set_setting("options.section", "ColourVision"));
+    auto* L = s.lua.state();
+    auto run = [&](const char* code) {
+        const auto rc = luaL_dostring(L, code);
+        INFO((rc == LUA_OK ? "" : lua_tostring(L, -1)));
+        REQUIRE(rc == LUA_OK);
+    };
+    // Draw the shipped controls, supplying one activation at a time independent of the panel's scroll position.
+    run(R"lua(
+        local button, checkbox, selectable = ui.Button, ui.Checkbox, ui.Selectable
+        local function activate(label)
+            if press and label:gsub("##.*$", "") == press then press = nil return true end
+        end
+        ui.Selectable = function(label, selected, ...)
+            if label == "Accessibility##options-page" then onAccessibility = selected end
+            return selectable(label, selected, ...)
+        end
+        ui.Button = function(label, ...)
+            local clicked = button(label, ...)
+            return activate(label) or clicked
+        end
+        ui.Checkbox = function(label, value, ...)
+            if label:find("Enable Color Vision", 1, true) then enabled = value end
+            if label == "##con_labels" then sawGeneral = true end
+            local current, changed = checkbox(label, value, ...)
+            if activate(label) then return not value, true end
+            return current, changed
+        end
+        hs.ShowWindow("OptionsWindow", true)
+    )lua");
+    auto press = [&](const char* label) {
+        CAPTURE(label);
+        lua_pushstring(L, label);
+        lua_setglobal(L, "press");
+        s.frames(2);
+        run("assert(press == nil)");
+    };
+    s.frames(3);
+    run("assert(onAccessibility and enabled == false and not sawGeneral)");
+    press("General");
+    CHECK(s.lua.setting("options.section") == "Accessibility");
+    run("assert(sawGeneral); enabled = nil");
+    press("Color Vision");
+    CHECK(s.lua.setting("options.section") == "ColourVision");
+    // Comparing the sample and choosing a preset while off must not change any setting.
+    press("Original");
+    press("Grayscale");
+    press("Tritanopia");
+    run("assert(enabled == false)");
+    CHECK(writes == 0);
+    CHECK(options.colour_vision == Mode::Off);
+
+    press("Enable Color Vision");
+    run("assert(enabled)");
+    CHECK(options.colour_vision == Mode::Tritanopia);
+    for (const auto& [label, mode] : {std::pair{"Protanopia", Mode::Protanopia},
+                                      std::pair{"Tritanopia", Mode::Tritanopia},
+                                      std::pair{"High contrast", Mode::HighContrast},
+                                      std::pair{"Deuteranopia", Mode::Deuteranopia}}) {
+        press(label);
+        CHECK(options.colour_vision == mode);
+    }
+    press("Chat colors");
+    CHECK_FALSE(options.vision_chat);
+    CHECK(options.vision_ring);
+    press("Target ring colors");
+    CHECK_FALSE(options.vision_ring);
+    press("Ring and bar patterns");
+    CHECK_FALSE(options.vision_patterns);
+    CHECK(options.vision_symbols);
+    press("Channel and status symbols");
+    CHECK_FALSE(options.vision_symbols);
+    CHECK(options.colour_vision == Mode::Deuteranopia);
+    press("Enable Color Vision");
+    CHECK(options.colour_vision == Mode::Off);
+    run("assert(enabled == false)");
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
+TEST_CASE("UI packs (modern): Accessibility edits speech rules and tests a voice without enabling chat") {
+    test::ScratchDir scratch("ui_pack_chat_speech");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern",
+             fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> ctx(ImGui::CreateContext(),
+                                                                      ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    game::ChatSpeech rules;
+    std::vector<std::string> voices;
+    int tests = 0, stops = 0;
+    Session s(dir, "modern");
+    s.host.find_option = [&](std::string_view key) -> std::optional<int> {
+        if (key == "speech_voice") return rules.voice_index(voices);
+        return rules.option(key);
+    };
+    s.host.option_choices = [&](std::string_view key) {
+        return key == "speech_voice" ? voices : rules.choices(key);
+    };
+    s.host.set_option = [&](std::string_view key, int value) {
+        if (key == "speech_test" && value) ++tests;
+        else if (key == "speech_stop" && value) ++stops;
+        else rules.set(key, value);
+    };
+    s.host.speech_text = [&](std::string_view key) { return rules.text(key); };
+    s.host.set_speech_text = [&](std::string_view key, std::string_view value) { rules.set_text(key, value); };
+    REQUIRE(s.lua.set_setting("options.section", "ChatSpeech"));
+    s.lua.set_entry_scripts({"options.lua"});
+    auto* L = s.lua.state();
+    auto run = [&](const char* script) {
+        const auto rc = luaL_dostring(L, script);
+        INFO((rc == LUA_OK ? "" : lua_tostring(L, -1)));
+        REQUIRE(rc == LUA_OK);
+    };
+    s.api.show("OptionsWindow", true);
+    // Keep the filter editor on screen, and activate one shipped control per frame.
+    run(R"lua(
+        local size, select, text = ui.SetNextWindowSize, ui.Selectable, ui.TextWrapped
+        local button, checkbox, combo, input = ui.Button, ui.Checkbox, ui.BeginCombo, ui.InputTextWithHint
+        ui.SetNextWindowSize = function(w, h, cond) size(w, 740, cond) end
+        ui.Selectable = function(label, selected, ...)
+            if label == "Accessibility##options-page" then onAccessibility = selected end
+            return select(label, selected, ...)
+        end
+        ui.TextWrapped = function(label, ...)
+            if label == "No local voice available" then unavailable = true end
+            return text(label, ...)
+        end
+        ui.BeginCombo = function(label, value, ...)
+            if label == "##speech_voice" then voice = value end
+            if label == "##speech_preset" then preset = value end
+            return combo(label, value, ...)
+        end
+        ui.Button = function(label, ...)
+            local hit = button(label, ...)
+            if label == "Chat text-to-speech##options-access" then sawSpeechTab = true end
+            if label == buttonPress then buttonPress = nil return true end
+            return hit
+        end
+        ui.Checkbox = function(label, value, ...)
+            local current, changed = checkbox(label, value, ...)
+            if label == "##speech_enabled" and enable then enable = nil return not value, true end
+            return current, changed
+        end
+        ui.InputTextWithHint = function(label, ...)
+            local current, changed = input(label, ...)
+            if label == "##speech_tell_names" and names then names = nil return "Lyra, Bram", true end
+            return current, changed
+        end
+    )lua");
+    s.frames(3);
+    run("assert(onAccessibility and unavailable and preset == 'Raid focus')");
+    CHECK_FALSE(rules.enabled);
+    voices.emplace_back("Local fixture");
+    run("buttonPress = 'Test voice'");
+    s.frames(2);
+    CHECK(tests == 1);
+    run("assert(voice == 'Local fixture'); buttonPress = 'Stop##speech'");
+    s.frames(2);
+    CHECK(stops == 1);
+    CHECK_FALSE(rules.enabled);
+    run("hs.UI.settings.SetOption('speech_tell', 4); names = true");
+    s.frames(2);
+    run("assert(preset == 'Custom' and not names)");
+    CHECK(rules.text("speech_tell_names") == "Lyra, Bram");
+    CHECK_FALSE(rules.enabled);
+    run("enable = true");
+    s.frames(2);
+    CHECK(rules.enabled);
+    run("buttonPress = 'General##options-access'");
+    s.frames(2);
+    CHECK(s.lua.setting("options.section") == "Accessibility");
+    run("buttonPress = 'Chat text-to-speech##options-access'");
+    s.frames(2);
+    CHECK(s.lua.setting("options.section") == "ChatSpeech");
+    s.host.trusted_ui = false;
+    run(R"lua(
+        local settings = hs.UI.settings
+        settings.SetOption("speech_enabled", 0)
+        settings.SetOption("speech_test", 1)
+        settings.SetSpeechText("speech_tell_names", "Someone else")
+        assert(settings.SpeechText("speech_tell_names") == nil)
+    )lua");
+    CHECK(tests == 1);
+    CHECK(rules.enabled);
+    CHECK(rules.text("speech_tell_names") == "Lyra, Bram");
+    s.host.trusted_ui = true;
+    s.host.find_option = {}; // No speech service in a headless box.
+    run("assert(sawSpeechTab); sawSpeechTab = false");
+    s.frames(2);
+    run("assert(not sawSpeechTab)");
+    CHECK(s.lua.setting("options.section") == "Accessibility");
+    CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
+}
+
+TEST_CASE("UI packs: chat speech Options costs on the closed HUD and in the editor") {
+    const bool benchmark = std::getenv("HAILSTONE_CHAT_SPEECH_BENCH") != nullptr;
+    namespace sections = core::frame_sections;
+    for (const std::string pack : {"modern", "gamepad"}) {
+        CAPTURE(pack);
+        test::ScratchDir scratch("ui_pack_speech_costs");
+        const auto dir = scratch.path();
+        fs::create_directories(dir / "game");
+        fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / pack, dir / pack,
+                 fs::copy_options::recursive);
+        std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(),
+                                                                               ImGui::DestroyContext);
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        game::ChatSpeech rules;
+        int voice_reads = 0, index_reads = 0;
+        std::vector<std::string> voices;
+        const auto load = [&](Session& page) {
+            page.host.find_option = [&](std::string_view key) -> std::optional<int> {
+                if (key != "speech_voice") return rules.option(key);
+                ++index_reads;
+                return voices.empty() ? -2 : rules.voice_index(voices);
+            };
+            page.host.option_choices = [&](std::string_view key) {
+                if (key != "speech_voice") return rules.choices(key);
+                ++voice_reads;
+                return voices;
+            };
+            page.host.speech_text = [&](std::string_view key) { return rules.text(key); };
+            REQUIRE(page.lua.set_setting("options.section", pack == "modern" ? "ChatSpeech" : "Interface"));
+            page.lua.set_entry_scripts({"options.lua"});
+            page.api.show("OptionsWindow", false);
+            page.frames(3);
+            REQUIRE(voice_reads == 0);
+            REQUIRE(index_reads == 0);
+        };
+        const auto open = [&](Session& page) {
+            page.api.show("OptionsWindow", true);
+            if (pack != "gamepad") return;
+            // Expand the real settings row once. Restore the uninstrumented controls before warm-up.
+            REQUIRE(luaL_dostring(page.lua.state(), R"lua(
+                local push, button, target = ui.PushID, ui.InvisibleButton
+                ui.PushID = function(id, ...)
+                    target = id == "speech-settings"
+                    return push(id, ...)
+                end
+                ui.InvisibleButton = function(id, ...)
+                    local hit = button(id, ...)
+                    if target and id == "##row" then
+                        ui.PushID, ui.InvisibleButton = push, button
+                        return true
+                    end
+                    return hit
+                end
+            )lua") == LUA_OK);
+        };
+        {
+            Session first(dir, pack);
+            load(first);
+            open(first);
+            first.frames(6);
+            REQUIRE(voice_reads == 1); // Start discovery only once, even while it takes several frames.
+            for (int i = 0; i < 256; ++i) voices.push_back("Local voice " + std::to_string(i));
+            rules.voice = voices.back();
+            first.frames(6);
+            REQUIRE(voice_reads == 2); // Copy the published list only on the transition to ready.
+            first.api.show("OptionsWindow", false);
+            first.frames(2);
+            first.api.show("OptionsWindow", true);
+            first.frames(3);
+            REQUIRE(voice_reads == 2);
+            REQUIRE(first.lua.load_status().errors.empty());
+        }
+        // A replacement pack gets a fresh Lua state. Its worker already has all the voices.
+        voice_reads = index_reads = 0;
+        Session s(dir, pack);
+        load(s);
+        const auto measure = [&](const std::string& label, bool editing) {
+            if (!benchmark) return;
+            constexpr int frames = 60;
+            constexpr std::string_view name = "Lua window Options";
+            s.frames(30);
+            sections::take();
+            sections::take_bytes();
+            voice_reads = index_reads = 0;
+            for (int i = 0; i < frames; ++i) {
+                if (editing) rules.set("speech_preset", i % 2);
+                s.frames(1);
+            }
+            double ms = 0;
+            std::size_t bytes = 0;
+            for (const auto& [key, cost] : sections::take()) if (key == name) ms += cost;
+            for (const auto& [key, cost] : sections::take_bytes()) if (key == name) bytes += cost;
+            REQUIRE(s.lua.load_status().errors.empty());
+            REQUIRE(voice_reads == 0);
+            REQUIRE(index_reads == (s.api.shown("OptionsWindow") ? frames : 0));
+            MESSAGE(pack << " Options " << label << " " << bytes / frames << " B/frame, " << ms * 1000 / frames
+                         << " us/frame");
+        };
+        measure("closed", false);
+        open(s);
+        s.frames(5);
+        REQUIRE(voice_reads == 1);
+        REQUIRE(index_reads > 1);
+        REQUIRE(s.lua.load_status().errors.empty());
+        measure("Raid focus", false);
+        measure("changing presets", true);
+    }
+}
+
 TEST_CASE("UI packs (modern): Options global search edits settings and finds native editor rows") {
     test::ScratchDir scratch("ui_pack_options_search");
     const fs::path dir = scratch.path();
@@ -2909,11 +3923,17 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
     Session s(dir, "modern");
     s.host.actions = &actions;
     std::vector<int> volume_writes;
+    int shoulder_offset = 25;
+    int temporary_item_warning = 1;
     s.host.find_option = [&](std::string_view name) -> std::optional<int> {
+        if (name == "shoulder_offset") return shoulder_offset;
+        if (name == "temporary_item_warning") return temporary_item_warning;
         return name == "master" && !volume_writes.empty() ? volume_writes.back() : 0;
     };
     s.host.set_option = [&](std::string_view name, int value) {
         if (name == "master") volume_writes.push_back(value);
+        if (name == "shoulder_offset") shoulder_offset = value;
+        if (name == "temporary_item_warning") temporary_item_warning = value;
     };
     REQUIRE(s.lua.set_setting("options.section", "Graphics"));
     lua_State* L = s.lua.state();
@@ -2938,7 +3958,7 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
         end
         ui.Text = function(label, ...)
             labels[label] = true
-            if label == "Fixture Inventory Panel" then keyCells = 0 end
+            if label == "Fixture Inventory Panel" or label == "Ping wheel" then keyCells = 0 end
             return text(label, ...)
         end
         ui.TextWrapped = function(label, ...)
@@ -2955,10 +3975,24 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
                 writeVolume = false
                 return 53, true
             end
+            if writeShoulder and label == "##shoulder_offset" then
+                local _, low, high = ...
+                assert(low == 0 and high == 40)
+                writeShoulder = false
+                return 0, true
+            end
             return value, changed
         end
         ui.Button = function(label, ...)
             local pressed = button(label, ...)
+            if resetShoulder and label == "Default##shoulder_offset" then
+                resetShoulder = false
+                return true
+            end
+            if openDiagnostics and label == "Diagnostics (" .. hs.UI.settings.KeyDiagnosticCount() .. ")" then
+                openDiagnostics = false
+                return true
+            end
             if label:find(" → ", 1, true) then
                 local x0, y0, x1, y1 = ui.GetItemRect()
                 routePoints[(label:gsub("##.*$", ""))] = { (x0 + x1) / 2, (y0 + y1) / 2 }
@@ -2966,6 +4000,10 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
             return pressed
         end
         ui.Checkbox = function(label, ...)
+            if toggleWarning and label == "##temporary_item_warning" then
+                toggleWarning = false
+                return not check(label, ...), true
+            end
             if label == "##show_invis_undead" or label == "##show_buff_timer" or label == "##use_tell_windows"
                 or label == "Hide chat lines by text##textfilters" then oldControls[label] = true end
             return check(label, ...)
@@ -3005,6 +4043,7 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
     run(R"lua(
         assert(nav["Graphics & Display##options-page"])
         assert(nav["Audio##options-page"])
+        assert(nav["Pings##options-page"])
         assert(nav["Addons##options-page"])
         assert(not labels["Master Volume"])
         assert(keyFilter() == "Movement")
@@ -3018,6 +4057,22 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
         assert(not labels["Field of View"])
     )lua");
     CHECK(volume_writes == std::vector<int>{53});
+    run("toggleWarning = true");
+    search("temporary item warning");
+    run(R"lua(assert(headings["Items"] and labels["Temporary Item Warning"]))lua");
+    CHECK(temporary_item_warning == 0);
+    run("toggleWarning = true");
+    s.frames(2);
+    CHECK(temporary_item_warning == 1);
+    search("find my cursor");
+    run(R"lua(assert(headings["Cursor"] and labels["Find My Cursor"] and not labels["Con Labels"]))lua");
+    run("writeShoulder = true");
+    search("shoulder offset");
+    run(R"lua(assert(labels["Shoulder Offset"] and headings["View"]))lua");
+    CHECK(shoulder_offset == 0);
+    run("resetShoulder = true");
+    s.frames(2);
+    CHECK(shoulder_offset == 25);
     search("wood elf");
     run(R"lua(assert(labels["Wood Elf Male"] and labels["Wood Elf Female"]))lua");
     search("new models");
@@ -3048,7 +4103,13 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
         assert(keyFilter() == "All")
     )lua");
     CHECK(actions.key_capture() == std::pair{command, 1});
-    actions.cancel_key_capture();
+    run("openDiagnostics = true");
+    search("keybinding diagnostics");
+    CHECK(s.api.shown("KeyDiagnosticsWindow"));
+    CHECK_FALSE(s.api.shown("OptionsWindow"));
+    CHECK(actions.key_capture().first == -1);
+    s.api.show("KeyDiagnosticsWindow", false);
+    s.api.show("OptionsWindow", true);
     search("fixture language filter");
     run(R"lua(assert(labels["Fixture Language Filter"]))lua");
     search("zzqqxx");
@@ -3063,6 +4124,19 @@ TEST_CASE("UI packs (modern): Options global search edits settings and finds nat
         assert(keyFilter() == "Movement")
     )lua");
 
+    // The dedicated Pings list edits the same binding without disturbing the Controls filter.
+    run("captureAlternate = true");
+    s.api.set_tab_page("OptionsWindow", "OPTW_OptionsSubwindows", 100);
+    s.frames(3);
+    CHECK(s.lua.setting("options.section") == "Pings");
+    run(R"lua(
+        assert(labels["Enable pings"] and labels["Send to"] and labels["Mute ping sounds"])
+        assert(labels["Hide quick controls"] and labels["Wheel radius"])
+        assert(labels["Ping wheel"] and keyFilter() == "Movement")
+        assert(hs.UI.windows.ListInfo("OptionsWindow", "PingAssignmentList") == 7)
+    )lua");
+    CHECK(actions.key_capture() == std::pair{static_cast<int>(game::KeyCommand::PING_WHEEL), 1});
+    actions.cancel_key_capture();
     // /filter asks the stock adapter to open its chat subpage even if Options is already open.
     s.api.set_tab_page("OptionsWindow", "OPTW_OptionsSubwindows", 4);
     s.frames(3);

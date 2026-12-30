@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include "app/client_app_internal.h"
+#include "app/chat_speech_routing.h"
 #include "app/connection_frontend.h"
 #include "app/zone_entry.h"
 #include "app/lua_ui.h"
@@ -240,6 +241,12 @@ void ClientApp::login_action(ui::LoginAction action) {
     case ui::LoginAction::BoxAccountNew:
         box_add_account();
         break;
+    case ui::LoginAction::BoxMqPick:
+        box_mq_pick();
+        break;
+    case ui::LoginAction::BoxMqImport:
+        box_mq_import();
+        break;
     case ui::LoginAction::PlayCharacter:
         play_character();
         break;
@@ -323,6 +330,9 @@ void ClientApp::login_action(ui::LoginAction action) {
     case ui::LoginAction::AddonReviewPending:
     case ui::LoginAction::AddonDismissPending:
     case ui::LoginAction::AddonKeep:
+    case ui::LoginAction::AddonCfgAsk:
+    case ui::LoginAction::AddonCfgAdd:
+    case ui::LoginAction::AddonCfgNo:
     case ui::LoginAction::AddonRevoke:
     case ui::LoginAction::AddonAskAgain:
     case ui::LoginAction::AddonSuggestLook:
@@ -686,6 +696,8 @@ void ClientApp::make_effect_renderers() {
 }
 
 void ClientApp::back_to_login(std::string message, bool is_error) {
+    speech_output_.stop();
+    chat_speech_.clear();
     if (showing_box()) hide_box(); // (the box's copy let go of as a box's, nothing of its character written)
     if (!is_error && screen_ == Screen::Characters && conn_) conn_->quit_character_select();
     // A new login's character list cannot confirm a creation that timed out on the previous connection.
@@ -761,6 +773,8 @@ void ClientApp::back_to_login(std::string message, bool is_error) {
 }
 
 void ClientApp::leave_character() {
+    speech_output_.stop();
+    chat_speech_.clear();
     // Nobody goes to the zone announced any more.
     models_ahead_.request_stop();
     characters_.drop_prepared();
@@ -768,10 +782,12 @@ void ClientApp::leave_character() {
     // The character's UI settings are saved and let go: the next login's character writes its own, never these.
     if (actions_ui_) {
         actions_ui_->save_character(); // its hot buttons' last changes (ActionsUi::save_if_due)
+        actions_ui_->cancel_diagnostic_capture();
         actions_ui_->discard_hotbar_bindings();
         actions_ui_->hot_buttons().reset_pages();
     }
     layout_for_.clear(); // Even the same character gets a new connection and needs its window visibility restored.
+    close_settings_profiles(true);
     ui_character_dir_.clear();
     ui_host_.nameplate_settings.open({});
     native_nameplates_.reset();
@@ -1029,6 +1045,15 @@ void ClientApp::start_game(const net::WorldTicket& ticket) {
     conn_ = std::make_unique<net::GameConnection>(game_, copts);
     conn_->set_addon_ucs_settings(server_profile_.addon_ucs);
     ui_host_.conn = conn_.get(); // the last connection is gone
+    // Test drivers can simulate real clicks and window closes. A headless box never installs this handler.
+    if (!opts_.bench_frames && !input_script_ && opts_.auto_keys.empty()) {
+        conn_->set_camp_warning_handler([this](std::uint32_t kind) {
+            // Plugins can activate the same UI controls as a player. Queued input has lost its caller by now.
+            if (automated_input_ || !plugin::caller_name().empty()) return false;
+            return camp_prompt_.request(conn_->inventory(), kind, config_.get_bool("game.temporary_item_warning", true),
+                                        conn_->bank_live() ? nullptr : &conn_->bank_seen(), conn_->bank_view_revision());
+        });
+    }
     conn_->set_trader_stall_probe([this] {
         if (screen_ != Screen::InGame || !player_ready_ || !collision_ || !world_objects_ ||
             conn_->eye_id() || local_body_movement_ || riding_id_ || movement_.standing_on()) return false;
@@ -1127,7 +1152,7 @@ void ClientApp::camp_finished(std::uint32_t kind) {
     start_game(ticket);
 }
 
-void ClientApp::window_close_request() {
+void ClientApp::window_close_request(bool automated) {
     // HandleWindowCloseRequest: GameState 1 or 2 (character select, creation) sets the quit flag (0xdd2664 = 1)
     // for WinMain; any other state is Cmd_camp(pinstLocalPlayer, "desktop"), whose first four letters are eqstr
     // 13258's "desk". The login and server screens are eqmain.dll's front end. The loading screens and the
@@ -1150,12 +1175,25 @@ void ClientApp::window_close_request() {
         }
         log::info("window close request on a loading screen: held until the next screen");
         close_pending_ = true;
+        close_automated_ = automated;
         return;
     }
     if (screen_ == Screen::InGame && conn_ && !link_death_since_) {
         log::info("window close request in game: /camp desktop");
-        conn_->camp_command("desktop");
-        close_camp_.camped(); // a zone change that ends this camp camps again (app/close_camp.h)
+        if (automated) {
+            camp_prompt_.dismiss();
+            conn_->camp_command("desktop");
+        } else if (!camp_prompt_.open()) {
+            conn_->camp_command("desktop", net::CommandSource::Player);
+        }
+        if (camp_prompt_.open()) {
+            camp_prompt_.mark_window_close();
+            close_camp_.prompted();
+            // A taskbar close can arrive while background drawing is paused.
+            if (window_.minimized() || !window_.focused()) window_.raise_focused();
+        } else {
+            close_camp_.camped(automated);
+        }
         return;
     }
     if ((screen_ == Screen::Characters || screen_ == Screen::Create) && conn_) conn_->quit_character_select();
@@ -1477,6 +1515,16 @@ void ClientApp::update_connection() {
         // A box shown in the zone the last box's left loaded: kept (step 3d), not loaded again.
         if (showing_box() && zone_ && *z == loaded_zone_name_) reuse_zone_for_box();
         else load_zone(*z);
+        flora_reload_ = false; // grown by it already
+    } else if (flora_reload_ && conn_->state() == S::InZone && screen_ == Screen::InGame && player_ready_ &&
+               !zone_settling()) {
+        // A new Slope Limit: the same zone again behind the loading screen, as recover_device loads it.
+        flora_reload_ = false;
+        if (zone_) {
+            const std::string name = loaded_zone_name_; // unload_zone clears it
+            load_zone(name, true);
+            if (!display_.device_lost()) begin_zone_settle();
+        }
     }
     // Called off after all: the player stands in a zone, or is back at the characters.
     if (conn_->state() == S::InZone || conn_->state() == S::CharacterSelect)
@@ -1512,6 +1560,12 @@ void ClientApp::update_connection() {
         if (automation_ &&
             automation_->chat_text_filters().hides_game_line(c->text, c->from_code, c->unfiltered, !c->group.empty()))
             continue;
+        if (chat_speech_.enabled && chat_speech_.volume && !showing_box() && screen_ == Screen::InGame &&
+            speech_output_.available()) {
+            if (auto message = incoming_chat_speech(*c, *conn_)) {
+                if (auto spoken = chat_speech_.read(*message, Clock::now())) speak_chat(std::move(*spoken));
+            }
+        }
         if (c->speech.speaker) receive_chat_bubble(*c);
         if (c->group.empty())
             game_view_.chat.add(chat_channel(c->kind), std::move(c->text), c->rgb, c->color, std::move(c->peer),

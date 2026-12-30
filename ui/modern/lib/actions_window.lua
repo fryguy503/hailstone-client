@@ -21,6 +21,7 @@ function Actions.Grid(win, list, kind, settings, s, colors)
   grid.h = settings.height > 0 and settings.height or base.h
   grid.gap, grid.borders, grid.scale, grid.colors = settings.gap, settings.borders, s, colors
   tiles.Grid(win, list, grid)
+  return grid.shown
 end
 
 function Actions.CombatHeading(colors)

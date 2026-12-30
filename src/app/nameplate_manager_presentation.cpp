@@ -262,7 +262,7 @@ bool PresentationEngine::visible(const game::NameplateCanvasCandidate& actor, co
     const auto hp = percent(actor.context.hp_percent);
     const auto distance = std::isfinite(actor.context.distance) ? actor.context.distance : 0.0;
     const auto target = actor.context.target;
-    return settings.boolean(kind.visibility_key) && distance <= settings.number("max_distance") &&
+    return settings.boolean(kind.visibility_key) && (target || distance <= settings.number("max_distance")) &&
            (target || !settings.boolean("target_only")) && (combat || !settings.boolean("combat_only")) &&
            (target || !settings.boolean("injured_only") || !hp || *hp < 100);
 }

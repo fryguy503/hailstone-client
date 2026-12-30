@@ -65,6 +65,18 @@ TEST_CASE("plate overlap: coverage is the largest single nearer box, input posit
     CHECK(b[1].y0 == 0);
 }
 
+TEST_CASE("plate overlap: a plate faded out of sight fades none behind it") {
+    // Both ways of comparing: a few names, and the grid a crowd uses.
+    for (const int others : {0, 60}) {
+        CAPTURE(others);
+        std::vector<PlateBox> b = {box(0, 0, 100), box(0, 0, 10)};
+        for (int i = 0; i < others; ++i) b.push_back(box(1000.0f + 300.0f * static_cast<float>(i), 0, 50));
+        CHECK(plate_target_alpha(b)[0] == doctest::Approx(0.1f));
+        b[1].covers = false;
+        CHECK(plate_target_alpha(b)[0] == 1.0f);
+    }
+}
+
 TEST_CASE("plate overlap: fading is smooth and independent of frame subdivision") {
     PlateFade a, b;
     CHECK(a.step(7, 0.1f, 0) == doctest::Approx(0.1f));

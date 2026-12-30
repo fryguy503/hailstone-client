@@ -252,6 +252,31 @@ TEST_CASE("EQ menu: Hailstone's layout") {
     CHECK(std::find(character.begin(), character.end(), "Auras") == character.end());
 }
 
+TEST_CASE("EQ menu: Keybinding Diagnostics keeps the Help command and respects a server's existing Help submenu") {
+    app::CascadeMenu menu;
+    const app::CascadeWindowAvailability available{.key_diagnostics = true};
+    menu.load_text(app::CascadeMenu::hailstone_layout(), 0, 0, {}, available);
+    menu.set_plugin_entries({"Extra"});
+    const auto top = menu.row_texts(0);
+    REQUIRE(top.size() >= 3);
+    CHECK(top[top.size() - 3] == "Help >");
+    menu.toggle({0, 0, 50, 20}, 1920, 1080);
+    menu.hover(0, static_cast<int>(top.size()) - 3, 1920, 1080);
+    CHECK(menu.click(1, 0) == static_cast<int>(game::KeyCommand::TOGGLE_HELPWIN));
+
+    menu.set_plugin_entries({});
+    menu.load_text("0^3\n0^4^-1^Manual^TOGGLE_HELPWIN\n0^5^1^Help\n", 0, 0, {}, available);
+    CHECK(menu.menu_count() == 2);
+    CHECK(menu.row_texts(1) == std::vector<std::string>{"Manual", "Keybinding Diagnostics"});
+    menu.toggle({0, 0, 50, 20}, 1920, 1080);
+    menu.hover(0, 0, 1920, 1080);
+    CHECK(menu.click(1, 1) == app::kMenuKeyDiagnostics);
+
+    // Even without a Help presenter, diagnostics is still reachable.
+    menu.load_text("", 0, 0, {}, available);
+    CHECK(menu.row_texts(1) == std::vector<std::string>{"Keybinding Diagnostics"});
+}
+
 // The game folder's CascadeMenu.txt does not lay the menu out (a live client's differs from RoF2's); a server's,
 // in its assets folder, does.
 TEST_CASE("EQ menu: Hailstone's layout over the game folder's file, a server's file over both") {

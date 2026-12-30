@@ -203,6 +203,79 @@ TEST_CASE("UI keys: Tab with nothing typed in stays the game's; in an edit box i
     CHECK(second_active);
 }
 
+TEST_CASE("Beacon keys: quick chords, real wheel releases and keyboard capture") {
+    test::ScratchDir dir("beacon_keyboard");
+    Config config;
+    app::ActionsUi actions(config, dir.path() / "hailstone.ini");
+    platform::InputState input;
+    const int wheel = static_cast<int>(game::KeyCommand::PING_WHEEL);
+    CHECK_FALSE(game::is_ping_command(499)); // the last chat slot
+    CHECK_FALSE(game::is_ping_command(game::kKeySlots));
+    CHECK(game::command_by_key_name("ping_wheel") == wheel);
+    CHECK_FALSE(actions.keymap().binding(static_cast<int>(game::KeyCommand::TOGGLE_PETITION), 0).bound());
+    input.key_events = {{0x22, true, false}, {0x22, true, true}, {0x22, false, false}}; // G with a repeat
+    auto events = actions.process_keys(input, true);
+    REQUIRE(events.size() == 2);
+    CHECK(events.front().command == wheel);
+    CHECK(events.front().down);
+    CHECK(events.back().command == wheel);
+    CHECK_FALSE(events.back().down);
+    CHECK(events.front().key.code == 0x22);
+    CHECK_FALSE(events.back().cancelled);
+    CHECK(actions.process_keys(input, false).empty());
+    input.key_events = {{0x22, true, false}};
+    REQUIRE(actions.process_keys(input, true).size() == 1);
+    input.key_events.clear();
+    events = actions.process_keys(input, false); // a chat edit took the keyboard mid-gesture
+    REQUIRE(events.size() == 1);
+    CHECK(events.front().command == wheel);
+    CHECK_FALSE(events.front().down);
+    CHECK(events.front().cancelled);
+
+    for (int i = 0; i < 6; ++i) {
+        CAPTURE(i);
+        const auto code = static_cast<std::uint8_t>(0x02 + i);
+        input.key_events = {{0x1d, true, false}, {0x2a, true, false}, {code, true, false},
+                            {0x2a, false, false}, {0x1d, false, false}, {code, false, false}};
+        events = actions.process_keys(input, true);
+        REQUIRE(events.size() == 2);
+        const auto& press = events.front();
+        CHECK(press.command == wheel + i + 1);
+        CHECK(press.down);
+        CHECK(press.key == game::KeyCombo{code, true, true});
+        CHECK_FALSE(events.back().down);
+        CHECK(events.back().command == press.command);
+        CHECK(game::is_ping_command(press.command));
+        CHECK(game::command_category(press.command) == 0x2);
+    }
+}
+
+TEST_CASE("Beacon keys: saved bindings take priority over new defaults, explicit sharing survives reload") {
+    Config config;
+    config.set_int("KEYMAPPING_INVENTORY_2", 0x22);
+    config.set_int("KEYMAPPING_HOT1_2_1", 0x60000002);
+    constexpr int wheel = static_cast<int>(game::KeyCommand::PING_WHEEL);
+    constexpr int alert = static_cast<int>(game::KeyCommand::PING_ALERT);
+    game::KeyMap map;
+    map.load(config);
+    CHECK_FALSE(map.binding(wheel, 0).bound());
+    CHECK_FALSE(map.binding(alert, 0).bound());
+    CHECK(map.binding(static_cast<int>(game::KeyCommand::INVENTORY), 1).code == 0x22);
+    REQUIRE(map.bind(wheel, 0, {0x22}));
+    REQUIRE(map.bind(wheel, 1, {0x57, false, true}));
+    CHECK(std::ranges::binary_search(map.shared_combos(), 0x22));
+    map.save(config);
+    game::KeyMap restored;
+    restored.load(config);
+    CHECK(restored.binding(wheel, 0) == map.binding(wheel, 0));
+    CHECK(restored.binding(wheel, 1) == map.binding(wheel, 1));
+    CHECK_FALSE(restored.binding(alert, 0).bound());
+    restored.reset_defaults(false);
+    CHECK(restored.binding(wheel, 0).code == 0x22);
+    CHECK_FALSE(restored.binding(wheel, 1).bound());
+    CHECK(restored.binding(alert, 0).to_int() == 0x60000002);
+}
+
 TEST_CASE("UI visibility key: F10 remains available during keyboard capture without starting game actions") {
     test::ScratchDir dir("ui_visibility_key");
     Config config;
@@ -293,6 +366,96 @@ TEST_CASE("UI visibility key: Options capture, both remapped banks and reset per
     REQUIRE(defaults.load(path));
     CHECK_FALSE(defaults.get("KEYMAPPING_FULLSCREEN_1"));
     CHECK_FALSE(defaults.get("KEYMAPPING_FULLSCREEN_2"));
+}
+
+TEST_CASE("Keybinding diagnostics: a chord consumes the whole frame and leaves the live key map untouched") {
+    test::ScratchDir dir("diagnostic_binding_press");
+    Config config;
+    app::ActionsUi actions(config, dir.path() / "hailstone.ini");
+    const auto before = actions.keymap();
+    platform::InputState input;
+    input.key_events = {{0x11, true, false}};
+    REQUIRE_FALSE(actions.process_keys(input, true).empty());
+    REQUIRE(actions.keymap().held(game::KeyCommand::FORWARD));
+    REQUIRE(actions.begin_diagnostic_capture());
+    CHECK_FALSE(actions.take_diagnostic_capture());
+    // A held command is released even if chat had the keyboard. Ignore repeats and modifiers by themselves.
+    input.key_events = {{0x11, true, true}, {0x36, true, false}, {0x36, false, false}};
+    const auto releases = actions.process_keys(input, false);
+    CHECK_FALSE(releases.empty());
+    CHECK(std::ranges::none_of(releases, [](const auto& event) { return event.down; }));
+    CHECK_FALSE(actions.keymap().held(game::KeyCommand::FORWARD));
+    CHECK_FALSE(actions.take_diagnostic_capture());
+
+    // The end-of-frame snapshot has all modifiers up, including the right Ctrl and Alt of this quick tap.
+    input.key_events = {{0x36, true, false}, {0x9d, true, false}, {0xb8, true, false}, {0x20, true, false},
+                        {0x20, false, false}, {0xb8, false, false}, {0x9d, false, false}, {0x36, false, false},
+                        {0x44, true, false}, {0x11, true, false}};
+    CHECK(actions.process_keys(input, true).empty());
+    CHECK(actions.take_diagnostic_capture() == game::KeyCombo{0x20, true, true, true});
+    CHECK_FALSE(actions.take_diagnostic_capture());
+    CHECK(actions.diagnostic_capture_active());
+    // A reserved binding is returned for the editor to explain, and the next key can be tried immediately.
+    input.key_events = {{0x1c, true, false}};
+    CHECK(actions.process_keys(input, false).empty());
+    CHECK(actions.take_diagnostic_capture() == game::KeyCombo{0x1c});
+    input.key_events = {{0x44, true, false}}; // F10 must not hide the UI
+    CHECK(actions.process_keys(input, false).empty());
+    CHECK(actions.take_diagnostic_capture() == game::KeyCombo{0x44});
+    input.key_down[0x1d] = true;
+    input.key_events = {{0x01, true, false}};
+    CHECK(actions.process_keys(input, true).empty());
+    CHECK(actions.take_diagnostic_capture() == game::KeyCombo{0x01});
+    actions.cancel_diagnostic_capture();
+    CHECK_FALSE(actions.diagnostic_capture_active());
+    CHECK(actions.keymap().same_bindings(before));
+}
+
+TEST_CASE("Keybinding diagnostics: capture is exclusive and ends on focus loss, reload or an absent editor") {
+    test::ScratchDir dir("diagnostic_binding_lifetime");
+    Config config;
+    app::ActionsUi actions(config, dir.path() / "hailstone.ini");
+    platform::InputState input;
+    input.key_events = {{0x11, true, false}};
+    REQUIRE(actions.begin_diagnostic_capture());
+    CHECK_FALSE(actions.begin_diagnostic_capture());
+    input.focused = false;
+    CHECK(actions.process_keys(input, true).empty());
+    CHECK_FALSE(actions.diagnostic_capture_active());
+    CHECK_FALSE(actions.take_diagnostic_capture());
+    input.focused = true;
+    REQUIRE(actions.begin_diagnostic_capture());
+    CHECK(actions.process_keys(input, true).empty());
+    CHECK(actions.process_keys(input, true).empty()); // the window failed to poll
+    CHECK_FALSE(actions.diagnostic_capture_active());
+    CHECK_FALSE(actions.take_diagnostic_capture());
+    CHECK_FALSE(actions.process_keys(input, true).empty());
+    REQUIRE(actions.begin_diagnostic_capture());
+    actions.reload_keymap();
+    CHECK_FALSE(actions.diagnostic_capture_active());
+    REQUIRE(actions.begin_diagnostic_capture());
+    actions.enter_zone(dir.path() / "hotbuttons.ini");
+    CHECK_FALSE(actions.diagnostic_capture_active());
+
+    REQUIRE(actions.begin_diagnostic_capture());
+    const int forward = static_cast<int>(game::KeyCommand::FORWARD);
+    actions.capture_key(forward, 1);
+    CHECK_FALSE(actions.diagnostic_capture_active());
+    CHECK_FALSE(actions.begin_diagnostic_capture());
+    CHECK(actions.key_capture().first == forward);
+    actions.cancel_key_capture();
+    REQUIRE(actions.begin_diagnostic_capture());
+    actions.open_hotbar_bindings();
+    CHECK_FALSE(actions.diagnostic_capture_active());
+    CHECK_FALSE(actions.begin_diagnostic_capture());
+    CHECK(actions.hotbar_binding_capture());
+    actions.finish_hotbar_bindings(false);
+    REQUIRE(actions.begin_diagnostic_capture());
+    actions.set_read_only(true); // display showing a box
+    CHECK_FALSE(actions.diagnostic_capture_active());
+    CHECK_FALSE(actions.begin_diagnostic_capture());
+    app::ActionsUi box(config, dir.path() / "box.ini", false);
+    CHECK_FALSE(box.begin_diagnostic_capture());
 }
 
 TEST_CASE("Hotbar Manager: moving a chord stages every conflict until Apply and preserves unrelated live edits") {

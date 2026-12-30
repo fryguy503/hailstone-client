@@ -1,4 +1,5 @@
 #include "audio/zone_emitters.h"
+#include "core/float_chars.h"
 
 #include <algorithm>
 #include <cctype>
@@ -54,6 +55,49 @@ float classic_level_gain(std::int32_t level, std::uint8_t kind) {
         return static_cast<float>(std::pow(10.0, static_cast<double>(neg) / 2000.0));
     }
     return kind == 0 ? 0.2f : 1.0f;
+}
+
+ZoneSoundSet emitters_from_native(std::string_view text, const std::function<bool(const std::string&)>& exists,
+                                  const std::string& label) {
+    ZoneSoundSet out;
+    auto take = [](std::string_view& row, char separator) {
+        const auto end = row.find(separator);
+        auto field = row.substr(0, end);
+        row.remove_prefix(end == row.npos ? row.size() : end + 1);
+        if (separator == '\n' && field.ends_with('\r')) field.remove_suffix(1);
+        return field;
+    };
+    if (text.size() > 1024 * 1024 || take(text, '\n') != "HSAUDIO 1") return out;
+    auto number = [&take](std::string_view& row, float& value) {
+        const auto field = take(row, '\t');
+        if (field.empty() || field.size() > 32) return false;
+        const auto* end = field.data() + field.size();
+        const auto result = float_from_chars(field.data(), end, value);
+        return result.ec == std::errc{} && result.ptr == end && std::isfinite(value) && std::abs(value) <= 1000000.0f;
+    };
+    for (std::size_t i = 1; !text.empty() && i <= 4096; ++i) {
+        auto row = take(text, '\n');
+        const auto file = take(row, '\t');
+        if (file.size() <= 4 || file.size() > 64 || !file.ends_with(".wav") ||
+            file.substr(0, file.size() - 4).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != file.npos)
+            continue;
+        Emitter e;
+        e.min_distance = 14.0f;
+        if (!number(row, e.position.x) || !number(row, e.position.y) || !number(row, e.position.z) ||
+            !number(row, e.range) || e.range <= e.min_distance || e.range > 10000.0f ||
+            row.size() != 1 || row[0] < '0' || row[0] > '2') continue;
+        e.wave = file;
+        if (!exists(e.wave)) continue;
+        e.max_distance = e.range;
+        e.period = row[0] - '0';
+        e.gain = 0.48f;
+        e.fade_in_ms = 700;
+        e.fade_out_ms = 1200;
+        e.pool = 4;
+        e.source = label_of(label, i);
+        out.emitters.push_back(std::move(e));
+    }
+    return out;
 }
 
 ZoneSoundSet emitters_from_emt(const std::vector<assets::EmtRow>& rows,

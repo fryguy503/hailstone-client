@@ -15,7 +15,7 @@ void ClientApp::update_mouse_look() {
         std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start_time_).count());
     // CDisplay::cameraType: this client's camera behind the player stands for the wheel-follow camera (6), its
     // first person for camera 0.
-    const bool camera6 = camera_type_ == game::kCameraWheelFollow;
+    const bool camera6 = game::is_wheel_camera(camera_type_);
     const game::MouseLookOptions options{conn_->client_option(game::ClientOption::MouseLook),
                                          conn_->client_option(game::ClientOption::MouseTurnZoom)};
     left_click_.reset();
@@ -51,6 +51,13 @@ void ClientApp::update_mouse_look() {
     const bool placement_right_release = right_released && std::exchange(world_placement_right_held_, false);
     mouse_left_held_ = in.left_button;
     mouse_right_held_ = in.right_button;
+    if (pings_.active() && ping_mouse(left_pressed, right_pressed)) {
+        if (right_pressed) world_placement_right_held_ = in.right_button;
+        plate_gesture_.clear();
+        left_click_pending_.reset();
+        iso_hold_ = false;
+        return;
+    }
     // A press in a window lets a plugin the player cancelled aim again (its own button, say); a plugin re-arming on
     // its own cannot keep the world's clicks (WorldPlacementHost::player_cancel). update_player runs before draw_ui,
     // so the window's own handler in this frame may already start one.
@@ -59,7 +66,8 @@ void ClientApp::update_mouse_look() {
         if (right_pressed) world_placement_right_held_ = in.right_button;
         if (!world_placement_input_allowed()) {
             automation_->world_placement_cancel();
-        } else if (in.was_pressed(platform::Key::Escape) || (right_pressed && !ui_.wants_mouse())) {
+        } else if ((in.was_pressed(platform::Key::Escape) && !camp_prompt_.open() && !actions_ui_->diagnostic_capture_active()) ||
+                   (right_pressed && !ui_.wants_mouse())) {
             automation_->world_placement_player_cancel();
         } else {
             automation_->world_placement_update(world_placement_point_at(in.mouse_x, in.mouse_y),
@@ -193,7 +201,7 @@ void ClientApp::update_mouse_look() {
 }
 
 void ClientApp::tilt_view(float delta) {
-    if (camera_type_ == game::kCameraWheelFollow) {
+    if (game::is_wheel_camera(camera_type_)) {
         wheel_follow_pitch_offset_ = std::clamp(pitch_ + wheel_follow_pitch_offset_ + delta, -1.5f, 1.5f) - pitch_;
     } else {
         pitch_ = std::clamp(pitch_ + delta, -1.5f, 1.5f);
@@ -447,7 +455,7 @@ void ClientApp::update_player(float dt) {
             floor_offset_ = local_body_height_;
             yaw_ = local_body_yaw_;
             pitch_ = local_body_pitch_;
-            wheel_follow_pitch_offset_ = camera_type_ == game::kCameraWheelFollow ? local_body_wheel_pitch_offset_ : 0.0f;
+            wheel_follow_pitch_offset_ = game::is_wheel_camera(camera_type_) ? local_body_wheel_pitch_offset_ : 0.0f;
         }
         driven_eye_ = conn_->eye_id();
         if (auto eye = conn_->world().spawns.find(driven_eye_); driven_eye_ && eye != conn_->world().spawns.end()) {
@@ -554,9 +562,7 @@ void ClientApp::update_player(float dt) {
         }
     }
     if (conn_ && conn_->player_status().owner_status == 0 && unconscious_camera_) {
-        game::CameraSelection s{camera_type_, camera_distance_, pad_camera_distance_};
-        game::restore_camera(s, *unconscious_camera_, max_camera_distance_);
-        apply_camera_selection(s);
+        set_camera_type(*unconscious_camera_);
         unconscious_camera_.reset();
     }
     if (conn_ && conn_->drunkenness_updates() != drunkenness_updates_) {
@@ -571,8 +577,10 @@ void ClientApp::update_player(float dt) {
     // Behind the loading screen (zone_settle_) the keys and the pad do not reach the world.
     bool keys = !ui_.wants_keyboard() && !zone_settling();
     const auto& in = window_.input();
-    const bool placement_escape = in.was_pressed(platform::Key::Escape) && automation_ &&
-                                  automation_->world_placement_aiming();
+    // Escape answers the camp question before it can cancel placement or reach the world keys.
+    const bool placement_escape = in.was_pressed(platform::Key::Escape) && !actions_ui_->diagnostic_capture_active() &&
+                                  (pings_.active() || (automation_ && automation_->world_placement_aiming()));
+    const bool consume_escape = placement_escape || (camp_prompt_.open() && in.was_pressed(platform::Key::Escape));
     update_mouse_look();
 
     // The original's movement commands (default keys: CMD_FORWARD W, CMD_BACK
@@ -587,12 +595,12 @@ void ClientApp::update_player(float dt) {
     drive_pick_test(mk);
     // The key map's commands (KeypressHandler::HandleKeyDown / HandleKeyUp): movement is held while its key is
     // down; the rest acts once (key_command).
-    if (placement_escape) {
+    if (consume_escape) {
         auto input = in;
         std::erase_if(input.key_events, [](const auto& event) { return event.down && event.code == 0x01; });
-        key_events_ = actions_ui_->process_keys(input, keys);
+        key_events_ = actions_ui_->process_keys(input, keys, ui_.wants_mouse());
     } else {
-        key_events_ = actions_ui_->process_keys(in, keys);
+        key_events_ = actions_ui_->process_keys(in, keys, ui_.wants_mouse());
     }
     const std::size_t player_keys = key_events_.size(); // the player's own, before the scripts' and the gamepad's
     // /keypress from scripts and plugins: this frame's presses, then a tap's release on the next.
@@ -682,15 +690,16 @@ void ClientApp::update_player(float dt) {
         for (const auto& e : key_events_) route_box_key(e, false, refused, acted);
         if (refused) refuse_box_input();
         box_world_click();
-    } else if (keys) {
-        update_combat_input();
     } else {
-        // A window has the keyboard (typing in the chat): the scripts' /keypress and the pad are not the keyboard,
-        // their commands still act (a script's press would be lost otherwise: script_keys_ is not kept).
-        for (std::size_t i = 0; i < key_events_.size(); ++i)
-            if (i >= player_keys || key_events_[i].command == static_cast<int>(game::KeyCommand::FULLSCREEN))
-                key_command(key_events_[i]);
-        update_placement();
+        // A window taking the keyboard still leaves the scripts' /keypress and the pad to act.
+        for (std::size_t i = 0; i < key_events_.size(); ++i) {
+            if (!keys && i < player_keys && key_events_[i].command != static_cast<int>(game::KeyCommand::FULLSCREEN)) continue;
+            automated_input_ = i >= player_keys && i < pad_first;
+            key_command(key_events_[i]);
+        }
+        automated_input_ = false;
+        if (keys) update_combat_input();
+        else update_placement();
     }
     if (!showing_box()) { // (a shown box's clicks in the world and on items are not taken yet)
         update_item_input();
@@ -874,8 +883,8 @@ void ClientApp::update_player(float dt) {
         // player (6) with no look, so the turn keys turn and the buttons do not run.
         mk.mouse_look = mouse_look_.active && !iso();
         mk.both_buttons = mouse_look_.both_buttons && !iso();
-        mk.camera_index = iso() ? game::kCameraWheelFollow : camera_type_;
-        mk.wheel_follow_pitch_offset = camera_type_ == game::kCameraWheelFollow ? wheel_follow_pitch_offset_ : 0.0f;
+        mk.camera_index = iso() || game::is_shoulder_camera(camera_type_) ? game::kCameraWheelFollow : camera_type_;
+        mk.wheel_follow_pitch_offset = game::is_wheel_camera(camera_type_) ? wheel_follow_pitch_offset_ : 0.0f;
         if (camera_type_ > game::kCameraFirstPerson && camera_type_ < game::kCameraWheelFollow) {
             const game::UserCamera& f = cameras_[camera_type_].f;
             mk.camera = {f.height, f.pitch, f.distance, f.heading};
@@ -1088,20 +1097,31 @@ void ClientApp::update_player(float dt) {
 }
 
 void ClientApp::wheel_zoom(float wheel) {
+    if (wheel == 0.0f) return;
     // The wheel (CEverQuest::MouseWheelHandler) is __ProcessMouseEvents', which stops at a locked interface. It
     // zooms between first person and the camera behind the player; in the cameras 1..5 it does nothing.
     const bool wheel_zooms = !conn_->placement().active() && !ui_.wants_mouse() && mouse_wheel_zoom_ &&
                              !conn_->interface_locked();
     if (wheel_zooms && iso()) {
         game::iso_zoom(iso_camera_, wheel, iso_settings_);
-    } else if (wheel_zooms && (camera_type_ == game::kCameraFirstPerson || camera_type_ == game::kCameraWheelFollow)) {
-        const float distance = std::clamp(camera_distance_ - wheel * 4.0f, 0.0f, max_camera_distance_);
-        apply_camera_selection({distance > 0.0f ? game::kCameraWheelFollow : game::kCameraFirstPerson,
-                                distance, pad_camera_distance_});
+    } else if (wheel_zooms && (camera_type_ == game::kCameraFirstPerson || game::is_wheel_camera(camera_type_))) {
+        const float distance = game::wheel_zoom_target(camera_distance_, wheel, max_camera_distance_);
+        if (game::is_wheel_camera(camera_type_)) {
+            camera_selection_.set_zoom(distance); // place_camera glides there, and into first person at 0
+        } else if (distance > 0.0f) {
+            set_camera_type(game::kCameraWheelFollow);
+            camera_selection_.set_zoom(distance);
+            drawn_camera_distance_ = std::min(game::kWheelFirstPerson, distance);
+        }
     }
 }
 
 void ClientApp::place_camera(float dt, std::optional<float> body_yaw) {
+    if (game::is_wheel_camera(camera_type_)) {
+        drawn_camera_distance_ = game::ease_wheel_distance(drawn_camera_distance_, camera_distance_, dt);
+        if (camera_distance_ <= 0.0f && drawn_camera_distance_ <= game::kWheelFirstPerson)
+            set_camera_type(game::kCameraFirstPerson);
+    }
     // Drawn between the last two steps (core/step_clock.h): the camera is where the player was a share of a step ago
     // (1 - alpha of what the last step moved and turned); the mouse's turn since then is in yaw_ already. In
     // per-frame mode alpha is 1: where the step left it.
@@ -1111,20 +1131,22 @@ void ClientApp::place_camera(float dt, std::optional<float> body_yaw) {
     // the camera by a twelfth of a second, which showed most when strafing in the camera behind the player.
     conn_->set_player_drawn(feet_ + glm::vec3(0.0f, 0.0f, floor_offset_) - behind * step_move_,
                             game::yaw_to_heading(body_yaw.value_or(yaw_ - behind * step_turn_)));
-    const bool wheel_follow = camera_type_ == game::kCameraWheelFollow;
+    const bool wheel_follow = game::is_wheel_camera(camera_type_);
     camera_.yaw = yaw_ - behind * step_turn_ + (wheel_follow ? chase_heading_ : 0.0f);
     const float orbit_pitch = wheel_follow ? wheel_follow_pitch_offset_ : 0.0f;
     camera_.pitch = std::clamp(pitch_ - behind * step_pitch_ + orbit_pitch, -1.5f, 1.5f);
     const glm::vec3 eye = eye_position(camera_type_ == game::kCameraFirstPerson) -
                           (seated ? glm::vec3(0.0f) : behind * step_move_);
+    camera_focus_eye_ = eye;
     camera_.position = first_person_sit_position(dt).value_or(eye);
     if (iso()) {
         update_iso_camera(feet_ - behind * step_move_, dt);
     } else if (camera_type_ > game::kCameraFirstPerson && camera_type_ < game::kCameraWheelFollow) {
         update_game_camera(feet_ - behind * step_move_);
-    } else if (camera_distance_ > 0.0f) {
+    } else if (wheel_follow) {
         // Behind and above the player; stopped where scenery is in the way, as the cameras 1..5 are.
-        camera_.position = game::wheel_follow_position(eye, -camera_.forward(), camera_distance_, camera_sweep());
+        camera_.position = game::wheel_follow_position(eye, -camera_.forward(), drawn_camera_distance_, camera_sweep(),
+                                                      camera_type_, shoulder_offset_);
     }
     if (opts_.watch.starts_with("object:")) {
         // Testing: look at ground object N from --camera-distance.

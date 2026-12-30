@@ -4,6 +4,7 @@
 // machine share (assets.shared_memory, docs/layout.md "Shared archive memory"). Cache failures always leave the
 // normal file reader available. Native mappings and locks live in platform/shared_file.h.
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -38,6 +39,11 @@ public:
     struct Options {
         std::filesystem::path directory;
         std::uint64_t budget_bytes = std::uint64_t{1} << 30;
+        // How long acquire() waits for publish.lock (and item_locks' per-key lock) before falling back privately.
+        std::chrono::milliseconds wait_timeout{250};
+        // Take a per-content-hash OS lock (<hash>.lock) before waiting on publish.lock so concurrent producers of the
+        // same key serialize cleanly and waiters map the finished blob once released.
+        bool item_locks = false;
     };
     struct Stats {
         std::uint64_t mapped_bytes = 0; // live mapped backing in this cache instance; not measured physical residency

@@ -215,7 +215,14 @@ struct ZoneDraw {
     bool wrote_depth = false; // the material had at least one run in this frame's depth prepass
     bool skipped = false; // the pre-pass left out blocks of it this frame, for draw_depth_late
     glm::vec3 box_min{0.0f}, box_max{0.0f}; // round all of them: a draw wholly out of view tests no chunk
-    // A replacement model's level of detail (render/lod_bands.h): its chunks show only within its band
+    // Coarse bounds around consecutive tree placements. A visible group still checks
+    // each tree's own bounds and detail band. Ends are relative to first_chunk.
+    struct Grove {
+        glm::vec3 low, high;
+        std::uint32_t end;
+    };
+    std::vector<Grove> groves;
+    // A model's level of detail (render/lod_bands.h): its chunks show only within its band
     // (lod_shows).
     LodBand lod;
     // An instanced model's number + 1 (0: expanded geometry). A chunk uses all the draw's indices and

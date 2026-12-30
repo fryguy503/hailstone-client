@@ -13,22 +13,30 @@ namespace hailstone::app {
 
 class CloseCamp {
 public:
-    // The close request's /camp desktop was asked for.
-    void camped() { phase_ = Phase::Camping; }
+    // The player can be interrupted either before or after answering the temporary item warning.
+    void prompted() { phase_ = Phase::Prompt; automated_ = false; }
+    void camped(bool automated = false) { phase_ = Phase::Camping; automated_ = automated; }
+    bool automated() const { return automated_; }
     // Each frame: the connection's state, and whether the player is in the world and may act (the zone shown).
     // True when the close request is to be made again (a /camp desktop in the new zone).
-    bool update(net::ConnectionState state, bool in_world) {
+    bool update(net::ConnectionState state, bool in_world, bool prompt_open = false, bool zone_pending = false) {
         using S = net::ConnectionState;
         const bool zoning = state == S::Zoning || state == S::WorldConnecting || state == S::WorldAuth ||
                             state == S::EnteringWorld || state == S::ZoneConnecting || state == S::ZoneEntering;
         switch (phase_) {
         case Phase::None: return false;
+        case Phase::Prompt:
+            if (state == S::InZone && prompt_open && !zone_pending) return false;
+            // A zone request hides the question even before the server starts the zone change.
+            // Reissue the close after the move (or its refusal), checking the new inventory.
+            phase_ = zoning || (state == S::InZone && zone_pending) ? Phase::AfterZone : Phase::None;
+            return false;
         case Phase::Camping:
             if (state == S::Camping) return false;
             phase_ = zoning ? Phase::AfterZone : Phase::None; // in the zone again: the player ended the camp
             return false;
         case Phase::AfterZone:
-            if (zoning || (state == S::InZone && !in_world)) return false;
+            if (zoning || (state == S::InZone && (!in_world || zone_pending))) return false;
             phase_ = Phase::None;
             return state == S::InZone;
         }
@@ -39,8 +47,9 @@ public:
     void reset() { phase_ = Phase::None; }
 
 private:
-    enum class Phase { None, Camping, AfterZone };
+    enum class Phase { None, Prompt, Camping, AfterZone };
     Phase phase_ = Phase::None;
+    bool automated_ = false;
 };
 
 } // namespace hailstone::app

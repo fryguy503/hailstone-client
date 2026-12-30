@@ -153,6 +153,9 @@ public:
     // False with an empty problem while required native add-ons await consent or scripts start; a nonempty
     // problem identifies refusal/failure. The login's package check separately handles missing installations.
     bool required_addons_ready(std::string* problem = nullptr) const;
+    // One set of commands and input handlers, even when the original Beacon plugin runs.
+    void set_beacon_command(std::function<void(std::string_view)> command);
+    bool legacy_beacon_active() const;
     // The player's Retry for required add-ons that failed (NativePlugins/ScriptHost::retry_required_addons): the
     // number of plugins and scripts tried again.
     std::size_t retry_required_addons();
@@ -169,7 +172,9 @@ public:
     // A running script holds the Ability Book's autoskill off (hailstone.hold_autoskill); a stopped one's hold goes.
     bool autoskill_held();
     // Once a frame after the connection's update: the server's rules, OnPulse, the scripts.
-    void frame();
+    // With `display_only` (showing a headless box on the display), only map filter rules and target path update;
+    // plugins and scripts stay in the box.
+    void frame(bool display_only = false);
     // Inside the ImGui frame: the scripts' and plugins' windows, the server plugins' question when no UI pack window
     // stands in for it ("PluginConsent", hs.ReplaceWindow), and with `dev` the "Plugins & Lua" window.
     void imgui(bool dev);

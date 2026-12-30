@@ -304,7 +304,8 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
         std::erase_if(order, [](const OrderItem& item) { return item.emitter == kUnwritten; });
         keep_nearest_back_to_front(order, kMaxVertices / 6);
         const std::uint32_t needed = static_cast<std::uint32_t>(
-            std::min(order.size() * 6 + (motes ? std::size_t{kMoteCells * 6} : 0), std::size_t{kMaxVertices}));
+            std::min(order.size() * 6 + (motes ? std::size_t{kMoteCells * 6} : 0) + s.glows.size() * 6,
+                     std::size_t{kMaxVertices}));
         if (needed == 0) return 0;
         out = room(needed);
         if (!out) return 0;
@@ -378,6 +379,23 @@ std::uint32_t ParticleStreamBuilder::build(const ParticleStreamScene& s, const g
                 if (quad(out + count, mote, s.texture_base | kParticleMoteBit | kParticleAdditiveBit, glm::uvec2(1), 0, false, glm::vec4(tint, 0.25f),
                          glm::vec4(1.0f), 0, 0.0f)) count += 6;
             }
+        }
+        // What a pixel covers a unit away: a glow is drawn no narrower than kNightGlowPixels of them.
+        const float across = glm::length(glm::vec3(view_proj[0][1], view_proj[1][1], view_proj[2][1]));
+        const float pixel = across > 0.0f ? 2.0f * modern->screen.w / across : 0.0f;
+        for (const auto& g : s.glows) {
+            if (count + 6 > needed) break;
+            const float least = kNightGlowPixels * pixel * glm::dot(g.position - eye, forward);
+            game::Particle dot;
+            dot.position = g.position;
+            dot.width = dot.height = std::max(g.size, least);
+            if (!particle_in_view(frustum, dot.position, dot.width, dot.height, 1.0f)) continue;
+            dot.color.a = g.alpha * g.size / dot.width;
+            const ParticleHaze h = haze_at(*modern, dot.position);
+            if (quad(out + count, dot, s.texture_base | kParticleMoteBit | kParticleAdditiveBit, glm::uvec2(1), 0,
+                     false, glm::vec4(g.light * h.absorb, std::max(dot.width * 0.25f, 0.25f)),
+                     glm::vec4(h.color, h.through), 0, 0.0f))
+                count += 6;
         }
         if (count > 0) batches.push_back({0, count, -1});
     } else {

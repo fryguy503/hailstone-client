@@ -7,7 +7,7 @@ local Editor = {}
 local controls, cooldownStart, book, filtered
 local fullSize = false
 local customize, expanded, current, tab, search, starred = false, false, false, "Layout", "", false
-local tabs = { "Layout", "Names", "Appearance", "Colors", "Numbers", "Cooldowns", "Spells" }
+local tabs = { "Layout", "Names", "Appearance", "Colors", "Numbers", "Cooldowns", "Fading", "Spells" }
 local presets = {
   { "Classic", "One row, icons only" },
   { "Compact", "Two rows with timers" },
@@ -462,6 +462,7 @@ local function stockLegend(w, s)
 end
 
 local function showFields(w, s, v, tile)
+  if tab == "Fading" then return controls.fadeEditor(v, w, s, Settings.update) end
   if tab == "Layout" or tab == "Names" then quickChoices(w, s, v) end
   local keys = fields[tab]
   local count = tab == "Colors" and v.scheme ~= "Spell effect" and 6 or #keys

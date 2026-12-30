@@ -17,9 +17,10 @@ inline bool zone_visibility_supported(const DeviceCaps& caps, VkSampleCountFlagB
     return caps.indirect_count && samples == VK_SAMPLE_COUNT_1_BIT && count && count <= 1u << 20;
 }
 
-// Limit each group to sixteen 64-lane passes, even when one material covers most of a forest.
+// Each group's most chunks, even when one material covers most of a forest: four 64-lane passes.
+inline constexpr unsigned kVisibilityGroup = 256u;
 inline unsigned visibility_batch_limit(unsigned device_limit) {
-    return std::min(device_limit, 1024u);
+    return std::min(device_limit, kVisibilityGroup);
 }
 
 // Zero selects the fixed-command fallback. Vulkan guarantees at least 65535 workgroups in X.

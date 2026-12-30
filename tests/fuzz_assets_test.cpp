@@ -38,6 +38,7 @@
 #include "assets/wld_detail.h"
 #include "assets/xmi.h"
 #include "audio/pcm.h"
+#include "audio/zone_emitters.h"
 #include "core/byte_io.h"
 #include "core/game_dir.h"
 #include "core/ini_file.h"
@@ -776,6 +777,10 @@ TEST_CASE("fuzz: XMI, sound and effect tables, ini and tag text") {
     auto as_text = [](std::span<const std::byte> d) { return std::string(reinterpret_cast<const char*>(d.data()), d.size()); };
     sweep("character property sets", {text_bytes("9000^1\r\n9000^3\r\n0x2329^0x64\n")}, 0, 300,
           [&](std::span<const std::byte> d) { (void)game::CharacterPropertySets::parse(as_text(d)); });
+    sweep("native soundscape", {text_bytes("HSAUDIO 1\ncamp.wav\t1.2\t-31\t0\t105\t2\n")}, 0, 300,
+          [&](std::span<const std::byte> d) {
+              (void)audio::emitters_from_native(as_text(d), [](const std::string&) { return true; });
+          });
     sweep("sound text", {text_bytes("EMIT\nfoo bar\nbaz.wav\nLOOP\nloop1\n"), text_bytes("1^Alpha^\n2^Unknown^\n3^Gamma\n999999999999^x")}, 0, 300,
           [&](std::span<const std::byte> d) {
               (void)parse_sound_bank(as_text(d));

@@ -43,6 +43,12 @@ struct AddonFile {
     Sha256Digest sha256{};
 };
 
+// An InGame.cfg line Hailstone added for an add-on, and the file it is in, relative to the data folder.
+struct AddonCfgLine {
+    std::string line, file;
+    friend bool operator==(const AddonCfgLine&, const AddonCfgLine&) = default;
+};
+
 struct InstalledAddon {
     std::string name;
     AddonKind kind = AddonKind::Script;
@@ -64,6 +70,10 @@ struct InstalledAddon {
     // The player's switch for an add-on whose kind has none of its own (addon_managed): `off 1` in installed.txt.
     // Left out of an autoload script's and a hosted add-on's, whose switch is `enabled` (addon_enabled).
     bool switched_off = false;
+    // InGame.cfg lines (app/addon_cfg.h): those its manifest asks for, those the player has answered (yes or no: an
+    // update asks only about others), and where the ones Hailstone added are.
+    std::vector<std::string> ingame, ingame_asked;
+    std::vector<AddonCfgLine> ingame_added;
 };
 
 std::filesystem::path addons_dir(const std::filesystem::path& data_dir);
@@ -140,6 +150,9 @@ bool addon_enabled(const InstalledAddon& addon);
 // Sets the switch of the installed add-on `name` (any case) and writes installed.txt. False when there is none, or
 // installed.txt cannot be written.
 bool set_addon_enabled(const std::filesystem::path& data_dir, std::string_view name, bool enabled);
+// Records what the player answered about the add-on's InGame.cfg lines, and where they are now. False as above.
+bool set_addon_cfg(const std::filesystem::path& data_dir, std::string_view name, const std::vector<std::string>& asked,
+                   const std::vector<AddonCfgLine>& added);
 // The switch of a manual add-on (one in the player's own folders, group "manual"): addons/switched-off.txt holds the
 // ones switched off. `kind` is a script, plugin or upscaler. False when the file cannot be written.
 bool set_manual_addon_enabled(const std::filesystem::path& data_dir, AddonKind kind, std::string_view name, bool on);

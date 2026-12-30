@@ -56,6 +56,7 @@ struct CharacterFiles {
     std::filesystem::path address_book() const { return file("AddressBook.txt"); }
     std::filesystem::path ignore_list() const { return file("IgnoreList.txt"); }
     std::filesystem::path guild_notes() const { return file("GuildNotes.txt"); } // the guild window's personal notes
+    std::filesystem::path recent_teammates() const { return file("recent_teammates.ini"); }
     std::filesystem::path chat_ini() const { return file("chat.ini"); }
     std::filesystem::path options_ini() const { return file("options.ini"); }
     std::filesystem::path chat_history() const { return file("chat_history.txt"); } // Hailstone: the last chat lines

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "game/world_state.h"
+
 namespace hailstone::app {
 
 namespace {
@@ -31,6 +33,18 @@ bool posed(const SpawnPickSource& s, game::PickActor& actor, const glm::vec3& or
 }
 
 } // namespace
+
+game::PickCall world_pick_call(const game::WorldState& world, game::PickCallInput input) {
+    const auto* player = world.player();
+    const auto view = world.view_spawn_id();
+    input.have_local_player = player != nullptr;
+    input.view_actor_is_local = view == world.player_id;
+    input.view_actor_nonnull = world.spawns.contains(view);
+    input.have_mount = player && player->mount_id != 0;
+    // Even without a drawn model the spawn has a pick sphere.
+    input.mount_has_actor = input.have_mount && world.spawns.contains(player->mount_id);
+    return game::pick_call(input);
+}
 
 bool add_world_click_spawn(std::vector<game::PickActor>& actors, int& exclude, game::PickActor actor,
                            const SpawnPickSource& source, const game::PickSegment& seg, bool excluded_view) {

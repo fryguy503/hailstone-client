@@ -22,12 +22,13 @@ struct TargetRing {
     float radius = 2.0f;
     glm::vec4 color{1.0f};   // the section's colour (display sRGB) and alpha, 0..1
     float width = 0.15f;     // the band's half width, world units
-    float spin = 0.0f;       // the dashes' turn, radians
+    float spin = 0.0f;       // the dashes' turn, radians in [0, 2 pi)
     float facing = 0.0f;     // the target's yaw (game::heading_to_yaw)
     float pulse = 0.0f;      // 0..1
     float flash = 0.0f;      // the sweep on a new target, 1 .. 0
     float xray = 0.0f;       // how strongly the hidden part shows through, 0 none
     float glow = 0.7f;       // how far past the colour the core goes (game::target_ring_core_boost)
+    int pattern = 0;         // 0 plain, 1..7 Trivial to Deadly (game::TargetRingStyle)
 };
 
 // The frame's terms the decal needs.

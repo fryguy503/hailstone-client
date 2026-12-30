@@ -444,6 +444,7 @@ private:
     const game::CollisionMesh* collision_ = nullptr;
     std::unique_ptr<nav::ZoneNav> zone_;
     std::shared_ptr<const nav::InputGeometry> geo_;
+    std::vector<nav::LadderLink> ladder_links_; // kept after geo_ is released on cache hit
     const assets::ZoneRegions* regions_ = nullptr;
     std::filesystem::path cache_file_;
 };

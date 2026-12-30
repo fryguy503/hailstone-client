@@ -53,14 +53,6 @@ TEST_CASE("window_desc: another --window-size and no saved settings") {
     CHECK(app::window_desc(plain, nullptr).height == 720);
 }
 
-TEST_CASE("window_desc: a held first login frame starts hidden") {
-    const Config c = saved_window();
-    app::ClientOptions o;
-    CHECK_FALSE(app::window_desc(o, &c).hidden_until_shown);
-    CHECK(app::window_desc(o, &c, true).hidden_until_shown);
-    CHECK(app::window_desc(o, &c, true).width == 1920);
-}
-
 TEST_CASE("login scene: an early preparation belongs to its server, scene and look") {
     app::EarlyLoginStart early;
     early.early_prepared = true;

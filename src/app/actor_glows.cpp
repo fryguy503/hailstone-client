@@ -114,6 +114,13 @@ void ActorGlows::update(float dt, std::span<const ActorEmitters::Actor> actors,
             }
             layers_.clear();
             g.run->layers(layers_);
+            const float opacity = a.fade.effect(mg.head, mg.held_item, mg.secondary);
+            if (opacity < 1.0f) {
+                for (auto& layer : layers_) {
+                    for (auto& q : layer.quads) q.color.a *= opacity;
+                    for (auto& v : layer.triangles) v.color.a *= opacity;
+                }
+            }
             g.layers = stills_.show(particles_, g.key, layers_, g.layers, kKeysPerGlow);
         }
     }

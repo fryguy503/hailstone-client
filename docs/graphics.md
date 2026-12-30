@@ -24,6 +24,49 @@ If you see flicker, freezes or crashes, disable one overlay or capture feature a
 restart Hailstone and repeat the same steps. Include the log and which change helped when reporting the issue.
 Hailstone does not disable overlays or change driver settings.
 
+## Streamer Mode (Vulkan only)
+
+Streamer Mode is off by default. It opens a second window called **Hailstone Stream Output**. You keep the normal
+game window, including names, tells and controls. Hailstone neither detects a live broadcast nor starts one.
+
+1. Run the main client with Vulkan and turn off Frame Generation. In Modern, open **Options → Graphics & Display →
+   Streamer Mode (Vulkan only)** and check **Open Stream Output**. Gamepad has the switch on **Options → Display**.
+   You can also open the output from **Settings** at login (**More** with Gamepad).
+2. In OBS, add a [Window Capture](https://obsproject.com/kb/window-capture-sources) source for **Hailstone Stream
+   Output**. On Windows set *Window Match Priority* to *Window title must match*. Capturing the main game window or
+   desktop exposes your private UI. Remove those sources from the scene and preview it before going live.
+   Leave the output window open behind the game. Minimizing it pauses stream copies and OBS may hold the last frame.
+3. Check that opening chat and your inventory changes only your own view. At login, character selection, loading,
+   zoning and while the game is minimized, expect a black picture. If you close the output, the option switches off.
+   Check your capture again after changing sources or restarting the client.
+
+The stream gets the 3D world before Hailstone draws the UI. This leaves out account and server screens, the entire
+HUD, all chat including tells, nameplates, maps, tooltips and add-on windows. **Show Vitals on Stream** adds three
+unlabelled bars for health, mana and endurance when available (on by default). Character appearance, equipment,
+landmarks, effects and any geometry an add-on draws in the world are still visible. These can identify a player or
+location. Streamer Mode has no effect on audio, logs, ordinary screenshots or other applications.
+
+**Stream Resolution** controls how many pixels the GPU copies. The output window follows that size. Resizing the
+window by hand changes how the picture is displayed and keeps its proportions. It leaves the copy limit unchanged.
+
+| Resolution | What viewers get | Maximum bytes read per frame |
+| --- | --- | --- |
+| 720p (default) | Fits inside 1280 × 720 | 3,686,400 |
+| 1080p | Fits inside 1920 × 1080 | 8,294,400 |
+| Native | The game's full pixel dimensions | 33,177,600 at 3840 × 2160 |
+
+Start with 720p at 30 FPS. Neither capped setting enlarges a smaller game image. Vulkan scales larger images
+before readback. Native costs the most at high resolutions. **Stream Frame Limit** offers 15, 30 or 60 FPS.
+Output follows game rendering and may freeze if background drawing is paused. Disable Frame Generation first.
+The Vulkan surface must be copyable 8-bit RGBA or BGRA and support a blit when scaling is needed. If a copy
+cannot be made, the output stops. It never falls back to a frame containing the UI.
+
+The renderer reads a completed picture when its frame slot comes around again, normally two game frames later.
+It copies those pixels into one reusable buffer. A dedicated thread fits the image to the window, adds enabled
+bars and, on Windows, presents it there. On other SDL video drivers the final surface update runs on the window
+thread. If the output is still busy the client skips stream frames. A clear or close waits for the outstanding
+picture so that an old frame cannot reappear over black.
+
 ## Renderer modules
 
 The client loads a renderer module before it opens its window. The default is `renderers/hailstone_vulkan`.
@@ -315,6 +358,17 @@ in for it. The light grid, the lamp constants and the motion rows are integer te
 textures are bound to nine samplers and a read picks one by its slot (`zone_textures.glsl`, the `ZONE_*` macros).
 Those nine, the grid and frame, two shadow maps, scene colour and depth and cloud shade use all 16 fragment texture
 units on some WebGL 2 devices. The shader leaves out the unused light pass sampler so it can link there.
+
+The zone viewer uses the client's lamp shadow plan for modules that draw the zone and lamp shadows.
+With Modern lighting, `--light-shadows 0` turns them off. The Bazaar crowd regression compares that setting
+with eight lights in the same view. Set `HAILSTONE_TEST_CLIENT` to the executable and `EQ_GAME_DIR` to the game
+folder, then run `python3 -m unittest discover -s tests -p test_renderer_parity.py` with a display.
+
+The module queries uniform block size and alignment once per context.
+Each range of zone, object or character draws sets its own culling, depth writes and blending on the first draw,
+then changes only what differs. This also saves calls from WebAssembly into JavaScript on WebGL 2. Depth, shadow
+and reflection runs only look up the first zone texture. The three frame textures keep their storage until the
+lamp or motion data needs more rows, as the character bone texture does.
 The push blocks are ranges of one uniform buffer. A shader's `out` and the next one's `in` meet by name, not by number, and
 a wrong name is only a warning: the pixels then read garbage. The sun's shadow map is an array of one layer.
 An object's textures have a sampler for each role instead (`object_textures.glsl`), and its matrix is a uniform block
@@ -445,11 +499,11 @@ for the first part) draws for that, in eight parts (`render/scene_options.h` `ti
 | Part | What it does |
 | --- | --- |
 | `early_resolve` | With MSAA, the scene's last split (`begin_translucent`) resolves the samples and goes on with one: water, glass, particles and the haze draw into the resolved picture. The samples are then never stored, 400 MB each way at 4K with 4x. What is drawn after the split has unsmoothed edges of its own; what it is drawn over is smooth. The grass is drawn before the split, so its blades stay smooth, and so the water's copies of the scene hold it. Metal alone (`single_sample` in `render/metal/pipelines.mm` makes a multisampled pipeline's one-sample twin). |
-| `solid_shaders` | Characters' and objects' parts without an alpha test use builds of their shaders without discard and sample mask (`actor_solid.frag`, `object_solid.frag`), and none at all into the shadow maps. They are drawn first, then the parts with an alpha test. The motion builds also write the previous position and reactive mask. Objects under the isometric camera's cut keep the regular shader. |
+| `solid_shaders` | Characters' parts without an alpha test use builds of their shaders without discard and sample mask (`actor_solid.frag`), and none at all into the shadow maps, on every GPU in the scene's renderer (`solid_shaders` switches it for objects on a tile GPU and, with scene motion, for the zone's solid pipeline). They are drawn first, then the parts with an alpha test. The motion builds also write the previous position and reactive mask. Objects under the isometric camera's cut keep the regular shader. In the Vulkan and Metal scene renderer a character skips a lamp out of reach before the carried lamp's evenness (`actor.frag` `kLampFirst`, specialization constant 7); previews, OpenGL and Direct3D 12 leave it off. |
 | `cutout_prepass` | With MSAA, the depth pre-pass is left to the zone's cut-outs (`zone_cutout_prepass`): their depth, the solid ground, then their colour. The depth comes first because a discard has the GPU shade the ground waiting under it, hidden or not. With one sample the whole pre-pass stays. |
 | `layered_cubes` | The faces of the lamps' shadow cubes drawn in a frame are one rendering with a layer a face (`VkContext::begin_point_shadow_layers`, `*_point_shadow_layer.vert`), not one each. The live cubes' copies of their caches all come before it. |
 | `merged_passes` | Fewer renderings, for each one stores and loads the whole screen (a split of the scene at 4K costs 200 to 260 MB with one sample). The zone's edge fog is laid over the scene inside the final pass (`post_fused.frag`), not in one of its own. The bloom's six small steps are compute (`render/bloom_compute.h`), without renderings. The target ring is painted by the ground's own shaders, and the scene's last split is left out where nobody reads what it copies (both below). |
-| `plain_surfaces` | The zone's plain opaque surfaces (`zone_plain_surface`: the classic effect with no water, lava, EQG or texture pack maps, height map or classic relief, and no weather) use builds of `tile_zone.frag` and `tile_zone_light.frag` without the code for the rest (`kPlainSurface`, a specialization constant). Most of a zone is plain; the full build holds registers for everything it could be asked for. On a Radeon RX 9070 XT at 4K the zone's colour pass takes half the time. The motion builds use the same specialization for eligible surfaces. |
+| `plain_surfaces` | The zone's plain opaque surfaces (`zone_plain_surface`: the classic effect with no water, lava, EQG or texture pack maps, height map or classic relief, and no weather) use builds without the code for the rest (`kPlainSurface`, a specialization constant): `tile_zone.frag` and `tile_zone_light.frag` on a tile GPU (on a Radeon RX 9070 XT at 4K the zone's colour pass takes half the time), and on a desktop GPU without scene motion `plain_zone.frag`, `steady_plain_zone.frag` and `plain_zone_light.frag` (`HAILSTONE_ZONE_PLAIN`, `render/zone_plain_build.h`, without the tile builds' ground rings) for opaque draws and the light pass where `zone_plain_wanted` holds, and `classic_zone.frag` (`HAILSTONE_ZONE_CLASSIC`, `zone_classic_wanted`) for Classic's opaque pipeline. Most of a zone is plain; the full build holds registers for everything it could be asked for. The motion builds use the same specialization for eligible surfaces. |
 | `near_cutouts` | The depth pre-pass draws the zone's cut-outs (leaves, fences) nearest first, in four bands of distance (`zone_band_runs`): a leaf behind one that is drawn already fails the depth test before its texture is read. A desktop GPU tests such a pixel after its shader, as the shader decides its depth, so neither its times nor its pixel counts change; the gain on Apple's is not measured yet. |
 | `clouds` | The volumetric clouds behind the world are marched a quarter as often, by the last frame's depth, with MSAA too; and their image has no more texels than a 4K screen's ("Volumetric clouds: cost and compositing"). |
 
@@ -487,7 +541,8 @@ The scene is split where a later draw reads its depth or colour, which `merged_p
   lighting it stays the decal, with its split. With temporal upscaling the integrated ring contributes its own
   opacity to the reactive mask and leaves the ground's motion intact.
 - Water, flames, particles and spells' bolts read the copies of `begin_translucent`. With none of them in view
-  (`FrameInfo::snapshot_unread`) the scene goes on without that split; MSAA then stays on for what is see-through too.
+  (`FrameInfo::snapshot_unread`) a one-sample frame without tile memory skips the split, and with `merged_passes`
+  the split is skipped on a tile GPU too and MSAA then stays on for what is see-through too.
 
 `/debug_tile_memory` switches the parts off and on in play, and `/debug_perf_gather` measures the frame without each
 (docs/dev-ui.md); the zone viewer's `--tile-off "<part> ..."` leaves them out of a run. `tests/renderer_module_test.cpp` draws a room without them and with each and compares the pictures;
@@ -571,7 +626,7 @@ The pre-pass supplies this frame's depth, including cutouts. The two reductions 
 8 by 8 and 64 by 64 pixel tiles. A clear pixel prevents that tile from hiding geometry. Each chunk tests the view
 planes, its placement's distance band including the fade, and the tiles under its projected bounds. Near-plane
 intersections and very large rectangles skip occlusion. With indirect draw counts, the renderer splits each material into
-consecutive runs of at most 1,024 chunks or the device's indirect draw limit, whichever is smaller. One workgroup
+consecutive runs of at most 256 chunks or the device's indirect draw limit, whichever is smaller. One workgroup
 packs each run in order. Submitting the runs in that order preserves depth ties. Without indirect counts or with
 more than 65,535 runs, rejected draws have zero instances and calls split at the device's limit. The CPU skips materials that drew nothing in the prepass.
 
@@ -681,8 +736,11 @@ of `HAILSTONE_LIGHTING_PLUS`. The following effects require modern lighting.
   surfaces pick up the local colour where no environment map is available.
 - The first two sunlight cascades estimate how far the casting surface is from the receiver with four
   depth samples. The filter radius ranges from 0.72 to 2.3 texels. The far cascades keep their old filter.
-- Repeating terrain detail uses three offset samples with continuous weights and the original texture
-  gradients. Mapped scenery reduces normal contrast in the distance. Cutout coverage stays unchanged.
+- Stock terrain retains its preset's sampling and original texture gradients.
+  On native heightmaps modern lighting blends three rotated, offset samples at every preset.
+  Adjacent triangles share the same samples along their edge. Quarter turns preserve whole texture repeats
+  across tiles and turn the filtering gradients with the grain. Two broader scales of colour variation cross
+  tile boundaries without changing the coverage masks. Mapped scenery reduces normal contrast in the distance.
 - With colour grading enabled, the grade picks up more of the zone's fog tint. Dark interiors can gain
   up to 25% before tone mapping. The exposure follows the local probe, so a spell flash cannot drive it.
 - Water glints and transparent edges adjust the temporal history weight. When indirect light is enabled,
@@ -702,7 +760,7 @@ In modern lighting this switch also changes grass, ground and character shading.
 
 - Grass blades vary in height, width, lean and colour. Their roots stay inside the same ground patch.
   The current and previous animation frames use the same placement. Light through the tips is warmer
-  in the sun and fades in shadow. The number of tufts follows Grass Density.
+  in the sun and fades in shadow. The number of tufts follows the grass densities.
 - World-space noise changes the proportions of adjacent terrain layers only where both are present.
   Single-texture natural ground gets a subtle colour variation on upward-facing surfaces.
 - Named cloth, leather, metal, skin and fur materials scatter sunlight differently. Classic bear and
@@ -824,9 +882,11 @@ though it retains the GPU buffers for the next trial. Memory figures are differe
 ### Profiling long material runs
 
 In Greater Faydark one material had 21,645 chunks. A single 64-lane workgroup needed 339 iterations.
-The 1,024-chunk limit brings the longest loop down to 16 iterations and raises the workgroup count from
-169 to 225. With `--gpu-timing --frames 750`, visibility selection fell from 0.240 to 0.033 ms. Depth
-reduction stayed at 0.022 ms. Limits of 128, 256 and 512 added draw calls without improving frame time.
+Each material is now split at 256 chunks, four 64-lane passes. An earlier measurement with a
+1,024-chunk limit brought the longest loop down to 16 iterations and raised the workgroup count from
+169 to 225. With `--gpu-timing --frames 750`, visibility selection fell from 0.240 to 0.033 ms then.
+Depth reduction stayed at 0.022 ms. That measurement found smaller limits (128, 256 and 512) added
+draw calls without improving frame time.
 
 Repeating the viewer benchmark above with three runs per path gave 2.963 ms for CPU and 2.892 ms for
 the split GPU path. The 2.4% gain falls below the adaptive threshold. With enhanced lighting on, CPU
@@ -1061,6 +1121,11 @@ Below 100 % `begin_overlay` runs AMD FidelityFX FSR 1 (`third_party/fsr1`, MIT; 
 The UI is drawn after, at window size. Textures keep their LOD bias (none yet). With `display.upscaler = taa` the
 temporal upscaler replaces FSR 1 (Temporal upscaling, below).
 
+With `display.upscaler = fast` (Vulkan only, below 100 %) FSR 1's EASU is left out: `shaders/fsr_rcas.frag` sharpens
+the post pass's picture at the scene's size when `display.sharpness` is above 0, and `shaders/upscale_bilinear.frag`
+brings it (or the post pass's picture when sharpness is 0) bilinearly to the swapchain, with the dither and the encode.
+It switches with Off and FSR 1 at once; at 100 % it draws as FSR 1 does.
+
 #### SMAA
 
 The default (`app/anti_aliasing_option.h` `kDefaultAntiAliasing`): a hailstone.ini with neither `display.msaa` nor
@@ -1136,6 +1201,19 @@ warning in the log; the `scene:` line says ", calm distance" where it runs.
 - **The post pass** is a build of its own that reads the history's picture. `zone.vert`, `zone.frag` and `post.frag`
   are built a second time with `HAILSTONE_FAR_STEADY` (`steady_*.spv`); the ordinary builds hold none of it. Switching
   SMAA makes the zone's pipelines again at the next frame.
+- **Skipping the near pixels:** the history pass leaves out pixels too near for it (`render/far_skip.h`). The pass has
+  the depth as a read-only attachment beside its shader's own reads, and draws with the depth test GREATER_OR_EQUAL at
+  the reverse-Z depth of 0.99 x `kFarStart` x the cosine at the screen's corners, nearer than any marked pixel. Its
+  target is cleared to 0 first. Where the history's alpha is 0, `steady_post.frag` takes the colour from the scene's
+  own texel (`kFarSkipped`): a skipped history texel is all 0, where without the skip it would hold the scene's colour
+  with alpha 0, and the scene has the same RGBA16F format. The distance blur's taps sample the history as before when
+  none of their four texels has alpha 0, sample the scene when all four have, and rebuild a mixed tap from the four
+  texels fetched one by one (the scene where the history's alpha is 0, clamped to the edge) with the sampler's
+  weights, rounded to 1/256 texel (`shaders/far_skip_tap.glsl`). It does not run while the zone's edge blur does
+  (`zone_effects.y`), as that reads the history's neighbours by plain sampling for every pixel, near ones too; then
+  the old path runs and the history keeps every pixel. The picture is virtually the same: a blur tap that falls half
+  on a skipped texel is filtered in the shader and can differ by a colour step, which SMAA can magnify on isolated
+  pixels.
 - **At rest** (`render::camera_rests`) the jitter stops after 8 frames, and the picture stands still. The history
   starts again after a camera cut, in a new zone, with new targets, after a frame without the pass and when a graphics
   setting changes.
@@ -1176,9 +1254,21 @@ are sized against the limits for the full descriptor layout and the available up
 Previews start with smaller buffers, grow on demand and use the same sampled-image binding after a resize.
 
 A swapchain replacement keeps the current format whenever possible. Where swapchain maintenance is supported,
-each image has a presentation fence. Otherwise the old presentation semaphores survive
+each image has a presentation fence. Without swapchain maintenance, the old presentation semaphores survive
 until a replacement image has been presented, acquired again and its acquire wait completed. Consecutive
-resizes carry that obligation forward. A new format or a lost surface rebuilds all consumers together.
+resizes carry that obligation forward. When a cached fence is reused before it has signalled, the wait is
+bounded to one second: a timeout, or an OUT_OF_DATE fence that has not signalled, gives that present a fresh
+fence and the old one stays with the chain until it signals. An OUT_OF_DATE present can leave its fence
+unsignalled on some drivers,
+so a retired chain with such a fence, or with an unsignalled older fence, is quarantined and polled without
+blocking replacements until all its fences signal; other retired chains wait until every fence signals. At
+final teardown, after `VkContext::destroy()` has waited for the device to be idle or lost, ordinary pending
+presentation fences, including ordinary older fences replaced on reuse, are awaited without limit, logging
+once after two seconds. Only OUT_OF_DATE fences (also replaced ones) are not waited for: their handles, the
+semaphores and the swapchain are destroyed explicitly before the device and surface, since all device objects
+must be gone before `vkDestroyDevice`. That is a deliberate exception to the Vulkan rule against destroying an
+in-use fence, made only because some drivers never signal an OUT_OF_DATE fence; during play nothing is
+destroyed while a fence is unsignalled. A new format or a lost surface rebuilds all consumers together.
 If an external upscaler fails, the current scene still supplies the picture. History is reset and that frame
 skips generation.
 
@@ -1350,7 +1440,7 @@ The frame hands some loops to a worker pool (`core/worker_pool.h`): one fewer th
 inside a worker it runs inline. `core::parallel_for_nested` also splits from inside a worker (the particle loops use
 it).
 
-The client's own threads have names (`platform/thread_name.h`: `worker 1`, `flora growth`, `network`, `file writer`), which
+The client's own threads have names (`platform/thread_name.h`: `worker 1`, `flora growth`, `flora helper`, `network`, `file writer`), which
 a debugger, `top -H` and `perf` show. The main thread keeps the process's.
 
 #### Worker threads: characters and particles
@@ -1794,10 +1884,14 @@ What a frame in flight (or an upload) may still use goes to `VkContext::retire`,
 done (`render/retire_queue.h`); the UI's textures take one more frame. A `ZoneRenderer` is let go this way, so freeing
 it does not stall the frame.
 
-A replacement uses the same framebuffer size checked before handing off `oldSwapchain`. Retired chains wait for
-presentation fences or for a replacement's presented image to be acquired again and its submission completed.
+A replacement uses the same framebuffer size checked before handing off `oldSwapchain`. Before rebuilding it
+waits only for the frame fences of the two frames in flight, at most a second each: a timeout skips the frame
+with the old swapchain still in place, and uploads in flight are not waited for. Retired chains wait for
+presentation fences, including any older fence replaced on reuse, or for a replacement's presented image to be
+acquired again and its submission completed. A retired chain with an unsignalled older fence is quarantined too.
+An OUT_OF_DATE presentation fence is only polled, and its chain is quarantined instead of holding up others.
 After three pending replacements the window size and presentation options must hold for four polls before another
-rebuild. If twelve chains still cannot retire after waiting for the GPU, the client restarts the renderer through
+rebuild. More than twelve quarantined chains, or twelve chains waiting to retire, restart the renderer through
 the surface recovery path. A graphics queue wait alone cannot prove presentation has finished.
 
 The ImGui textures (`src/ui/imgui_vk_textures.h`: UI art, icon sheets, browser tabs) come from the client's own
@@ -1812,7 +1906,10 @@ In the modern lighting the scene is split for the water:
 1. The zone's opaque draws (`render::ZonePhase::Opaque`, water held back), placed objects and characters' opaque and
    alpha-tested parts (`render::ActorPhase::Opaque`).
 2. `begin_translucent` snapshots the resolved colour and depth (sample 0) into images `shadow_set()` binds as 1 and 2:
-   copies at one sample; with MSAA the colour is a copy and the depth is the resolved image itself, with no second copy.
+   copies at one sample, except that at one sample without tile memory the depth is read in place where nothing drawn
+   after the split writes depth (no grass), or the split is skipped where nothing reads the copies
+   (`render/depth_snapshot.h`); with MSAA the colour is a copy and the depth is the resolved image itself, with no
+   second copy.
    With MSAA and modern lighting the colour is resolved at the split only when water in view reads that copy;
    otherwise it is resolved once, at the scene's end, so places without water in view cost less GPU time. In the
    Bazaar at hour 23, 3840 x 2053 with SMAA off, total GPU time fell from 3.675 to 3.404 ms a frame at 4x MSAA (split
@@ -1977,6 +2074,12 @@ Options window.
   steady as without the pass; turning, 0.01 to 0.1 % of the pixels flicker by more than 2/255 against the 1 x 1
   picture, at most 0.002 % by more than 8/255. FSR 3.1's own pass takes 0.02 to 0.06 ms longer with `2x2`, for a
   reason not known.
+
+On a desktop GPU without scene motion the zone also builds plain-surface builds of its opaque colour and light
+pipelines (`HAILSTONE_ZONE_PLAIN`, `render/zone_plain_build.h`): `plain_zone.frag`, `steady_plain_zone.frag` with the
+calm distance, and `plain_zone_light.frag`. Classic lighting has `classic_zone.frag` (`HAILSTONE_ZONE_CLASSIC`) for its
+plain opaque pipeline. They are made only where the `.spv` exists; a missing module leaves that pipeline on its base
+build.
 
 #### Character lamp light
 
@@ -2266,6 +2369,18 @@ Hailstone (not in the original): an actor none of whose particles could show emi
 The Actor Particle Density setting changes running emitters' counts in place, keeping their particles. Off stops them
 until turned on again, when they are made afresh.
 
+#### Particles: the floor
+
+Hailstone (not in the original: its particle step has no floor test): a particle of an actor emitter or a WLD cloud
+whose definition falls (`gravity > 0`) vanishes when its drawn lower edge passes the floor below its point, instead of
+sinking through it (`game::ParticleSystem`, `app::ActorEmitters::floor_at`). Spell particles, and anything without a
+floor, keep falling as before. Only a particle moving down is stopped: one born below the floor keeps falling, and
+one rising through it is not stopped. The floor is the zone collision's `floor_below`, which ignores passable and transparent
+triangles (water, glass, effects); lifts and boats are not part of it. A particle keeps the floor it was born over,
+unless its emitter follows its attachment and then it follows the floor of the moment. The floor is asked at most once
+per visible emitter with falling particles each frame, on the main thread, and the answer is cached per attachment
+until its point moves more than a unit across or half a unit up or down.
+
 #### Particles: spell stages and range
 
 A spell's stages play for every caster, players and NPCs alike: the cast stage on OP_BeginCast, the impact stage when
@@ -2420,14 +2535,85 @@ than 10 units above or below a plant does not bend it.
 
 #### Radial flora: distance and density
 
-Both are Hailstone's, on the Options window's sliders and the gamepad pack's Grass distance and Grass density.
+These are Hailstone's, on the Options window's sliders and in the gamepad pack, in four groups: **Grass - All**, with the
+Grass Preset at its top, **Grass - Close**, **Grass - Far** and **Grass - Above** (the camera zoomed out over the player).
+Close and Far name their sliders alike and in the same order. Here Close Grass Density is the Grass Density under Grass -
+Close, Far Start Distance the Start Distance under Grass - Far, and so on.
 
-- **Flora Distance** (`display.flora_distance`), the reach: 400 to 1,200 units, 400 by default. Past 400 units a
+- **Flora Distance** (`display.flora_distance`), the reach of the pictured plants, from the camera: 400 to 2,400 units, 400 by default. The lawn has its own, Far End Distance. Past 400 units a
   share of plants is kept by the square of the distance (`render::flora_keep`: a quarter at 800, a ninth at 1,200),
   the same ones each frame, so the far ring costs about what the near circle does.
-- **Grass Density** (`display.grass_density`): 25 to 300 %, 100 by default. It scales the tufts each of the lawn's
-  three levels gives a patch (`render::lawn_lod_blades`: 49, 16 and 9 at 100 %, 147, 48 and 27 at 300 %; at least
-  one). Blades keep their width: less is sparser and cheaper, more thicker and dearer. Other plants are not thinned.
+- **Close Grass Density** (`display.grass_density`) and **Far Grass Density** (`display.grass_density_far`): 25 to 300 %
+  and 0 to 300 %, 114 and 87 by default. They scale the tufts the lawn's three levels give a patch (`render::LawnDensity`, `lawn_lod_blades`;
+  at least one, but none at 0 %): the first the 49 that stand within Close Grass Distance, the second the 16 and 9 it thins to further
+  out. The far levels never hold more than the first, so the lawn only thins with distance, as gradually at any two
+  densities. Blades keep their width near the player: less is sparser and cheaper, more thicker and dearer. Further out
+  they widen as fewer stand, by the distance alone (`lawn_widening`: 1.75 times at the 16, 2.3 at the 9), so a low far
+  density is sparser and not coarser. At 0 % the lawn ends at Far Start Distance, and the squares past that are not drawn. Other plants are not changed.
+- **Close Grass Distance** (`display.grass_full_distance`): 40 to 200 units, 40 by default. The lawn stands whole that far
+  from the player.
+- **Far Start Distance** (`display.grass_far_start`): 50 to 600 units, 90 by default and at least 10 past the full
+  distance. Where the lawn has thinned to the first far level; it reaches the second at 2.8 times as far
+  (`FloraSelection::past`; "the lawn's distance levels").
+- **Far End Distance** (`display.grass_far_end`): 50 to 2,400 units, 647 by default,
+  and 400 where the graphics tier is Low or Medium (`render/graphics_tier.cpp`). Where the lawn stops, from the player, shrinking away by Fade Out Amount and Length.
+- **Close Grass Length** (`display.grass_length`) and **Far Grass Length** (`display.grass_length_far`): 25 to 200 % of
+  the height the zone's rules give the lawn, 109 and 147 by default. The first holds to Close Grass Distance, the second from Far
+  Start Distance, evenly between (`render::lawn_length`). Moss Grass Height comes on top.
+
+The numbers behind those (`app::kGrassFineFields`, `render::LawnTuning`), for testing. All act at once:
+
+- **Wide Squares** (`display.grass_wide_squares`, off) and **Wide Squares Start** (`display.grass_wide_start`, 50 to
+  1,100 units, 280): whether and where the far lawn draws fewer, wider squares (`lawn_patch_fade`, `lawn_patch_side`). Past 1,200 units it does either way.
+- **Flat Blades** (`display.grass_far_plain`, off) and **Flat Blades Distance** (`display.grass_plain_distance`, 60 to
+  1,700 units, 497): whether and by where the lawn thins to its last level, single
+  flat triangles.
+- **Blade Width** (`display.grass_blade_width`, 25 to 300 %) and **Blade Widening** (`display.grass_far_widening`, 0 to
+  200 % of `lawn_widening`'s, 101).
+- **Slope Start Angle** (`display.grass_slope_start`, 0 to 80 degrees, 45): where Slope Thickness and Slope Lean begin.
+- **Slope Fade Length** (`display.grass_slope_fade_length`, 0 to 500 units, 120), past Slope Fade Distance.
+- **Fill Size** (`display.grass_fill_size`, 25 to 400 % of 1.5 times the zoom) and **Fill Full Zoom**
+  (`display.grass_fill_zoom`, 1 to 60 units, 16).
+
+**Grass Preset** (display option `grass_tweaks`; `app/grass_tweaks.h`) sets the grass sliders together, all but Flora
+Distance. It shows the first preset they match, or Custom. A preset chosen over custom sliders keeps those in
+`display.grass_custom`, and choosing Custom brings them back.
+Default is what a slider that is not saved has, and choosing it takes the saved ones away rather than saving its numbers
+(`app::follow_default_grass`). So a later version's Default reaches everyone on it, and the sliders a Custom player never
+moved. Saved numbers that are all Default's count as Default. Low and Medium save their own densities, full distance,
+far end, slope limit, slope thickness and fill (`render::complete_tier_grass` adds the later ones for a computer found
+before they existed).
+
+Flora Distance was the lawn's reach too before Far End Distance. A character's saved one beyond Default's far end, up to
+2,400 units, becomes its Far End Distance, once (`app::keep_grass_reach`; `display.grass_reach_kept` marks it done).
+
+| | Default | Old |
+|---|---|---|
+| Close Grass Density | 114 % | 100 % |
+| Far Grass Density | 87 % | 100 % |
+| Close Grass Distance | 40 | 40 |
+| Far Start Distance | 90 | 90 |
+| Far End Distance | 647 | 400 |
+| Wide Squares, Flat Blades | off, off | on, on |
+| Flat Blades Distance | 497 | 250 |
+| Blade Widening | 101 % | 100 % |
+| Slope Start Angle | 45 degrees | 20 degrees |
+| the other finer ones | as listed above | the same |
+| Close Grass Length, Far Grass Length | 109 %, 147 % | 100 %, 100 % |
+| Slope Limit | 70 degrees | 45 degrees |
+| Slope Thickness | 1,000 % | 0 % |
+| Slope Fade Distance | 106 | 130 |
+| Slope Lean | -69 % | 0 % |
+| Fill Amount | 74 % | 0 % |
+| Fill Start Angle | 22 degrees | 45 degrees |
+| Face Camera | 100 % | 0 % |
+| Moss Grass Height | 100 % | 100 % |
+| Fade Out Amount, Length | 100 %, 0 % | 100 %, 20 % |
+
+Old is as much grass as there was before the sliders, not the old picture: the blended colours, the filled gaps, the
+whole edges at walls and the thinning from the player stay. The presets differ in Slope Limit, so a change between them
+needs Apply for that part. Low and Medium computers are given a Close Grass Distance of 40
+and Old's Slope Limit, Slope Thickness and Fill Amount ("Detected settings"), and so do those whose tier was found before that was part of it.
 
 Blades are made in the vertex shader: memory is the same at any density; GPU time roughly doubles from 100 to 300 %.
 
@@ -2435,6 +2621,13 @@ Tiles fill nearest first, so when a frame reaches `FloraRenderer::kMaxPlants` (2
 plant is 40 bytes to the GPU a frame.
 
 ## Zone flora
+
+Native Hailstone tiles supply PNG colour maps. Stock S3D and EQG zones keep their original
+grass tint, edge profile and terrain sampling. To compare two Linux Vulkan
+builds on the same GPU, set `EQ_GAME_DIR` and run
+`tools/check_stock_flora.sh <baseline-build> <candidate-build>`. It compares lossless screenshots and
+positive plant counts in Qeynos Hills and Blightfire Moors at frame 900 with the same clock and camera.
+It uses temporary settings and deletes the captures afterwards.
 
 Hailstone's own: classic zones get grass without changing their files (`assets/zone_flora.h`, `display.zone_flora`).
 The plants join `Zone::flora` with the EQG zones' radial flora (/showgrass hides them, Flora Distance sets their
@@ -2456,9 +2649,25 @@ keeps bare). Lines are read in order; the first matching ground line wins.
 - `+green`: classic ground textures blend grass into cliff, sand or path in one picture, so this keeps a plant only
   where the texel under it is clearly green (`is_green_texel`: not water's teal, mud's olive or near-black).
   `+greenish` also takes dry and dark grass, for textures named as grass.
-- `max_slope` (degrees); `scale <min> <max>` (scattered plants' sizes); `lawn_height <min> <max>` (lawn blades, 1.8
+- `+dark`: with either, takes darker green too (down to `kDarkGreen`, 8 of 255, from 32 and 24). For one zone's ground
+  known to be grass: nearly black stone elsewhere can be a shade green.
+- `+map`: also grows wherever the zone's own ground map lays moss or grass, whatever the colour there. Four EQG zones
+  have such a map (`e_TexturePalette0` of the `C1DTP` ground shaders: Dranik, the Bloodfields, the Causeway and the
+  Wall of Slaughter): an 8-bit picture over the ground's colour picture, whose pixels number the detail pictures
+  (`e_TextureDetail0` to `9`). The loader keeps where the numbered picture's name says moss or grass
+  (`Material::grass_map`). Without a map it is `+green`. `flora/default.txt` asks for it, so all four zones
+  grow by their maps. Moss is told from grass there (the Wall of Slaughter's map lays grass, the others' moss), and
+  **Moss Grass Height** (`display.grass_moss_height`, 60 %) is how tall the lawn stands on it (`FloraInstance::moss`),
+  evened out over three squares as the colour is.
+  A speck of rock in the grass, of up to eight texels (`fill_rock_specks`; some 12 units each in Dranik), grows it too,
+  in the colour of the grass round it: it would leave a hole and thin the lawn about it. Paths, pits and larger rocks
+  stay bare.
+- `max_slope` (degrees; the Slope Limit option above 45 takes its place); `scale <min> <max>` (scattered plants' sizes); `lawn_height <min> <max>` (lawn blades, 1.8
   to 3 units by default; the grasslands' grow 2.4 to 4).
-- `include <name>`: another file's lines in place. A zone file puts its exceptions first, then `include default`;
+- `fireflies <swarms> [<rrggbb>]`, `wisps <swarms> [<rrggbb>]`: what gathers over the grass at night ("Fireflies and
+  wisps"): how many swarms on 128 x 128 units of grass, on average (0 to 16, 0 by default), and their colour. The last
+  line of each counts, so a zone's own goes after its include.
+- `include <name>`: another file's lines in place. A zone file puts its `ground` exceptions first, then `include default`;
   East Commonlands adds desert plants from `commonlands.eqg` on its sand that way. Includes nest four deep at most,
   and one file's reading takes 64 at most, nested ones counted.
 
@@ -2466,7 +2675,7 @@ The shared files go in this order:
 
 1. Turn down built and wet surfaces by name (`bare.txt`: roofs, walls, cobbles, tiles, bridges, hedges, ship decks,
    water, lava).
-2. Take grass-named textures with `+greenish`.
+2. Take grass-named textures with `+greenish +whole`.
 3. Turn down floors, rock, stone and cliffs (`stone.txt`; after the grass lines, so a grass and rock blend still grows
    on its grass).
 4. Take anything else with `+green`. A `+green` texture with next to no green texels (`kMinGreenShare`) grows nothing.
@@ -2493,16 +2702,68 @@ The lawn is an even carpet. The ground is cut into world-aligned squares of `kLa
 Each square whose centre lies over lawn-growing ground holds one patch of blades at the ground's height and slope
 there.
 
+- A square that `+green` turns down grows grass too where the same ground's grass stands on three of its four sides and
+  three of its four corners, in their mean colour (`fill_lone_squares`; not on a ground map): a few specks of earth in a
+  grass texture leave no hole one or two squares wide. A path a single square wide loses its last square at most.
+- `+whole` (the rules for textures named grass): where at least 85 % of the texture passes the colour test
+  (`kWholeGreenShare`), the lawn grows all over it, its odd brown specks too. Not where the name says other ground is
+  blended in (`names_other_ground`: dirt, rock, stone, sand, path, road, dead); those, and the less green ones, keep the
+  test square by square. Of the 152 grass-named ground textures the zones use, about half are nearly all green already;
+  over the rest a rule by name alone would bury painted dirt and rock (`deadgrass`, `overgrass01a`, `pgrass`).
 - `+green` goes by the majority of five texels round the centre (no speckle); each square goes to exactly one ground
   triangle.
-- A patch takes the colour of the ground texel at its centre. Its height wanders slowly over the zone between
+- A patch takes the mean colour, in linear light, of the grass texels on a 5 x 5 grid of spots three squares apart
+  round its centre (`grass_colour`), evened out again with the patches within three squares (`blend_lawn_colours`).
+  With its centre's texel alone, one odd texel several squares wide stood out as a block: on Dranik's ground maps
+  neighbours differed by up to 99 of 255 as drawn, and by at most 9 blended. In a native world a patch takes the ground
+  colour at its centre instead, on native tiles blended from the four nearest texels, clamping at the tile edge
+  (`lawn_tint`). Its height wanders slowly over the zone between
   `lawn_height`'s two values (value noise on a 48-unit lattice, `assets::lawn_height_noise`).
-- Beside bare ground (a path, a texture `+green` turns down) the lawn tapers over three squares (`lawn_edge_factor`:
-  0.55 of the height beside it) and frays: a patch keeps a quarter to 85% of its blades beside bare ground, all of
-  them three squares in (`lawn_edge_cover`).
+- Beside bare ground (a path, a texture `+green` turns down) stock grass tapers over three squares.
+  The outer row has 55% height and keeps 25% to 85% of its blades. Native grass tapers over five squares.
+  The outer row has 22% height and keeps 4% to 46% of its blades. Smooth noise varies how quickly the grass
+  thickens along the verge (`lawn_edge_factor`, `lawn_edge_cover`). Sparse native patches widen less at a distance.
+  The squares are counted along the slope.
+- Only open ground of another kind does this, in stock zones and native worlds: some within a step or two of the lawn's height there, not steeper than 80
+  degrees, nothing over it. Against a wall, a platform or an object, and where the ground ends, the lawn stands whole.
 - A patch with fewer than three of its eight neighbours grown (a lone tuft) is dropped.
-- A square tests cover at a spot moved off its centre by smooth noise, up to three squares (`lawn_cover_offset`), so
-  bare ground under a platform does not trace its outline.
+- A square under the terrain stays bare only if a spot moved off its centre by smooth noise, up to three squares
+  (`lawn_cover_offset`), is under it too: grass reaches in unevenly, and open ground beside a ramp keeps its own. So the
+  bare ground under a platform does not trace its outline. On a slope the terrain has to lie further over that spot,
+  so the next rise of steep, uneven ground does not count as a roof.
+
+#### Zone flora: the lawn on slopes
+
+`render::LawnLook`, its parts Hailstone's own:
+
+- **Lean.** Blades lean with the slope (`lawn_slope_angle` in `shaders/lawn_shape.glsl`): upright up to Slope Start
+  Angle (45 degrees by default, 20 in these examples). Over 0 % they lean uphill, and the steeper the ground, the closer
+  they lie to it. At a Slope Lean of 100 % a blade
+  goes as much of the way from upright to lying along the ground as the ground has gone from 20 degrees to 90: 9
+  degrees on a slope of 30, 16 on 45 and 14 on 70, which leaves 51, 29 and 6 degrees between blade and ground. 300 %
+  lies along anything over 43 degrees. Under 0 % they turn downhill by that share of 90 degrees instead, at most 50
+  degrees past square to the ground: at the default -69 %, 21 degrees on a slope of 60 and 35 on 70. The root stays upright.
+  A blade that leans uphill and would bend into the ground lies on it (`lawn_slope_rest`). Upright blades on a steep
+  slope show an eye over it only their tips and the ground between them.
+- **Thickness.** A square seen from above holds more ground the steeper it is. A steep patch is drawn up to seven times
+  more, each layer with blades of its own (`lawn_slope_layers`, bits 8 to 10 of `FloraPlant::flags`). They
+  start at Slope Start Angle and grow with the ground's area, so a hillside shows no line where it gets steeper: with the
+  default 1,000 % from 45 degrees, 1.4 layers at 50, 5.9 at 60 and all seven from 62; with 145 % from 20 degrees, 0.1 at
+  30, 0.5 at 45 and 1.4 at 60. Until 2026-12-27 they started at 45 and
+  were whole by 50, which showed. A layer takes a whole draw of its patch however few of its blades stand, so slopes of
+  20 to 45 degrees cost more with a start of 20. They multiply what the grass densities grow there. They shrink away over the 120 units past **Slope Fade Distance**
+  (`display.grass_slope_fade`, 106 units from the player; `lawn_layer_fade`), whatever Close Grass Distance is. Beside a path these layers fray a quarter as much as the first.
+- **Facing.** On any ground a blade turns about its own length, as far as Face Camera says (all the way by default), to show the camera its flat side
+  (`lawn_face_turn`), so fewer stand edge-on; its root and tip stay put and its light stays that of the blade as it
+  grew. Not from right above, nor in the classic lighting. It does not help an eye looking along a blade: the lean and the next do.
+- **Filling in.** From above, blades leave the ground between them bare. As the camera zooms out, patches round the player
+  are drawn again with new blades, by Fill Amount up to seven times (`lawn_fill_layers`, bit 11 of `FloraPlant::flags`): none in first
+  person, then in a circle that widens to 1.5 times the zoom and thins over its outer half, all of it from 16 units out.
+  It also goes by how far the camera looks down (`lawn_fill_view`): none to
+  **Fill Start Angle** (`display.grass_fill_angle`, 22 degrees), all of it at 85.
+  They splay any way, flat side up, and grow out of the ground one after another (`lawn_fill_growth`), so nothing that
+  stood there moves. The zoom is the one asked for, so a wall behind the player does not change the grass
+  (`ClientApp::flora_zoom`). Until 2026-12-26 it went by how steeply the camera looked down on each blade.
 
 #### Zone flora: the lawn's blades
 
@@ -2510,6 +2771,8 @@ The vertex shader (`shaders/lawn.vert`) builds each nearby tuft from five triang
 slightly twisted central blade. The other two form shorter shoots that fan out at different angles from roots
 just beside it. This keeps the tufts visible even at 25% density. They sway with the scene's wind
 (`SceneLighting::wind`) and bend away from spawns. Their roots follow the patch's slope.
+In native worlds modern lighting uses the ground's red-to-green ratio to bring out straw tones over drier soil.
+Blade height and shade vary in swaths fixed to the roots, so they stay in place as the wind blows.
 
 `shaders/lawn.frag` gives the blades the ground's hue within a brightness band. Modern lighting picks out a central
 rib and lights the two sides of the fold differently. The rib and fold fade as the blade narrows on screen.
@@ -2526,12 +2789,46 @@ Only the isometric camera's cut throws blade pixels away, so the lawn has two pi
 without the cut its shader has no `discard`, and the card can hide blades behind blades before shading them. The
 Direct3D 12 renderer keeps the one with the `discard`.
 
+A tuft's five triangles have 11 different corners of 15. The tufts are drawn by an index list that names each corner
+once (`render::lawn_tuft_corners`), so the vertex shader runs at most a quarter less often. The indices are the shader's
+own corner numbers, so the picture is the same.
+
+Direct3D 12 and Vulkan leave out the squares that walls, buildings and hills hide. Grass is drawn after everything else opaque, so a compute step first tests each square
+against that same frame's depth (`shaders/lawn_cull.comp`, `render/lawn_cull.h`), and nothing appears late as the camera
+moves:
+
+- The depth is reduced to the farthest of each 8 x 8 pixels, and of each 8 x 8 of those. Multisampled, a pixel counts
+  by its farthest sample.
+- A square's box is the one the CPU tests against the view (`render::lawn_patch_bounds`). It is hidden when its nearest
+  point is behind the farthest depth of every tile it touches. One round the camera, or over 512 pixels across, is
+  always drawn.
+- The squares left are packed into a buffer of their own, and each draw takes its count from the GPU.
+
+The pictured plants of EQG zones are not tested. OpenGL and Metal draw every square, as does Vulkan where the
+multisampled depth cannot give its farthest sample. The performance window's Rendering section counts the grass drawn,
+hidden and off screen; the test's own time is "flora hidden test" in its GPU passes.
+
+Tried and taken out again (2026-12-27): fewer, wider single triangles for the grass further from the player, with the
+ground under them in the grass's colour. They saved little, and the change from one kind of grass to the other showed.
+So were giving up hidden blades early in the vertex shader, working out the lamps' light once a square, shaded ground
+under the blades and the Direct3D 12 pixel shader without its `discard`, which saved nothing that could be measured in
+Dranik (2026-12-26, Direct3D 12). What sets the cost is Close Grass Distance and the grass densities.
+
 #### Zone flora: the lawn's distance levels
 
 No lawn change happens at a line as the camera moves (`render::kLawnLods`, `lawn_blades`).
 
 - A patch's tufts come in a fixed low-discrepancy order, so any first few cover its square evenly. At 100% density
   all 49 stand within 40 units, thinning to 16 at 90 units and 9 at 250. The survivors widen to keep the cover.
+  These distances, the steps below and the slopes' and filling layers' fade count from the player's
+  feet (`FloraSelection::set_player`; from the camera outside the game): zooming out changes nothing round the player.
+  Counting them from the camera less its zoom kept the grass whole round the camera too, and cost power even in first
+  person, where the height of the eyes counted (taken out 2026-12-26).
+- The shader reads the three blade counts one by one (`lawn_standing` in `shaders/lawn_shape.glsl`). Read together as
+  `pc.counts.xyz` they left a bare circle round the player, as wide as Close Grass Distance, with Vulkan on Windows
+  (RX 7900 XT, 2026-12-28): the frame dump had the right counts going in, and pixels as if the first were 0. Linux
+  (RADV), Direct3D 12 and OpenGL drew the old form right. That it is the driver's fault is inferred, not proven.
+- **Close Grass Distance** is the 40 and **Far Start Distance** the 90, and the 250 stretches with that. **Far End Distance** is how far the grass is drawn at all, not how thick.
 - The patches are drawn in nine steps by distance (`render::kLawnSteps`: ends at 40, 52, 64, 76, 90, 130, 180 and
   250 units, and beyond). A step draws only the tufts that can stand at its near end (`lawn_step_blades`), so far less
   vertex work goes to tufts that have already shrunk away. Under classic lighting with Vulkan the shader does not have
@@ -2541,11 +2838,19 @@ No lawn change happens at a line as the camera moves (`render::kLawnLods`, `lawn
   thinning at a path or the edge of the view.
 - From 90 to 250 units the shorter shoots shrink away. The central blade straightens, untwists and widens at the
   base until it matches the single triangle used beyond 250 units. Colour and light contrast soften with distance.
-- Past 400 units every second patch each way fades out over 120 units, the kept patches widening to take their
-  squares; past 800, every fourth (`lawn_patch_fade`, `lawn_patch_side`).
-- It shrinks into the ground over the reach's last fifth, with the other plants.
+- By 400 units from the player every second patch each way has faded out, over 120 units, the kept patches widening to
+  take their squares; by 800, every fourth (`lawn_patch_fade`, `lawn_patch_side`; Wide Squares Start). By 1,200 every
+  fourth is all that is left whatever Wide Squares says, and between 1,200 and 1,400 the lawn fades to every eighth.
+  A tile grown more than 1,200 units from the player discards the finer two sets of patches after measuring the edges,
+  and the worker restores them as the player comes within 1,056 units. With Wide Squares off or starting late, where they
+  are seen further out, those are up to 1,584 and 1,456 units (`FloraSelection::grow_tiles`).
+- It shrinks into the ground over the last fifth of Far End Distance, as the other plants do at their reach (`render::flora_edge_fade`). **Fade Out
+  Amount** (`display.grass_fade_amount`) is how much of the height goes, and **Fade Out Length**
+  (`display.grass_fade_length`) how much of that distance it takes. At an amount of 0 everything stands whole to the
+  edge, the tufts' layers on slopes past Slope Fade Distance too, and new grass pops up there.
 
-The lawn costs about 0.4 ms a frame at the default reach (South Karana, a mid-range AMD card).
+The lawn costs about 0.4 ms a frame at the default reach (South Karana, a mid-range AMD card), measured with what is now
+the Old preset. Default is dearer: it reaches further, with tufts and full squares all the way, and is much thicker on slopes.
 
 #### Zone flora: where it grows
 
@@ -2607,14 +2912,25 @@ Changing Horizon hills or lighting regrows just the tiles touching the land on t
 
 The zone keeps the ground triangles that may grow plants, binned by 128-unit tile (`assets::ZoneFloraGrower`). The
 renderer grows tiles as they come within reach, nearest first, on a background thread (`render::FloraGrowth`), and
-lets go of those well past it. A tile keeps its old plants while it grows again; one whose growing fails is logged
-once and not retried until the cover there changes or it leaves reach.
+lets go of those well past it. Behind the loading screen (while the zone settles) extra `flora helper` threads (half
+the hardware threads less one, at most three; none on a PC with three or fewer) take tiles from the same queue. A
+helper thread that cannot start is logged once and not tried again; the tiles grow on the threads that did start. During
+play one low-priority `flora helper` takes tiles too while a large backlog catches up (24 tiles waiting or stale start
+it, it stays until fewer than 9 remain), on a PC with eight or more hardware threads; otherwise only the growth
+thread grows tiles. A tile keeps its old plants while it grows again; one whose growing fails is logged once and not
+retried until the cover there changes or it leaves reach. Behind the loading screen the settle waits for the tiles
+nearest the player (`kFloraCloseReach`, 256 units) as described under "Loading screen: settling behind it". Once the
+first select runs, the log says `flora: nearby grass ready after S s (N close tiles)` and
+`flora: all N tiles in reach grown after S s`, each once.
 
 Plants are seeded per piece, so a tile grows the same plants every time and memory scales with the reach, not the
 zone. Tiles grow in every direction so turning the camera can reveal them immediately. Before submitting a lawn
 patch, the renderer tests its bounds against the view. The bounds allow for the ground slope, the spread of the
 roots, the widest blades and their full bend in the wind or under a foot. Patches entirely outside the view use
 no draw instances.
+
+A grown tile whose lawn can draw nothing in view is skipped in one step on the CPU (`render::lawn_tile_bounds`); with
+the performance window open, every patch is still tested so its off-screen counts stay complete.
 
 A damaged mesh is bounded:
 
@@ -2630,6 +2946,51 @@ Plants are looks only: collision, line of sight, the navigation mesh and picking
 `tools/florascan GAME_DIR flora ZONE...` lists per zone the rules it takes and the plants on each ground texture: the
 way to check a rules change over every zone. `--masks DIR` writes each texture with what `+green` turns down darkened;
 `--sample N` writes some plants' feet for the viewer's `--pos`.
+
+## Fireflies and wisps
+
+Hailstone's own, in the modern lighting alone: on clear nights outdoors, fireflies and will-o-wisps gather in small groups
+over the grass. They are looks only.
+
+**Where** (`assets/night_swarms.h`). A zone's rules file says how many swarms its grass has ("Zone flora: rules files").
+The ground is cut into squares, sized so that one swarm in every other square is the rules' number. A swarm's spot is
+somewhere in the middle three fifths of its square (`kNightSwarmStray`), so swarms stand apart and not in clumps, and it
+hangs over the plant nearest that spot, within 8 units. So a swarm is always over grass, never over a path's frayed edge
+(`kNightSwarmCover`), and is in the same place at every visit. The shipped rules give a zone one kind or the other: wisps
+alone in the swamps, Kithicor, Nektulos, Luclin and the Plane of Growth, fireflies elsewhere. The swarms are placed as a tile grows,
+on the tile's growing thread. A zone with flora of its own (an EQG zone) takes the two lines of its rules file, or
+`default.txt`'s, and nothing else from it; its tiles are placed as they first come near.
+
+**When** (`render::night_life_strength`). From a little after sunset to a little before sunrise, not in rain or a storm,
+over lying snow, with the camera under water or with the grass off. Each swarm also comes and goes over three to seven
+minutes, about three fifths of the time there (`night_swarm_presence`).
+
+**How they move** (`render/night_life.h`). Everything follows from the swarm's seed and the clock, and nothing is
+simulated or kept.
+
+- Fireflies: 10 to 24 a swarm within some 9 units, most among the tips of the blades. Each flashes on its own turn of 2.4
+  to 5 seconds, dark for half of it. They show whole to 90 units from the player and are gone at 150, so
+  zooming out or the isometric view leaves those round the character.
+- Wisps: 3 to 6, larger and pale blue, a core in a faint halo, drifting together. They pulse and never go dark. Whole
+  to 170 units, gone at 260.
+
+**How they are drawn.** Each glow is a quad in the modern particle stream, the soft round dot of the air's motes
+(`kParticleMoteBit`), additive and bright enough to bloom. There is no shader or pipeline of their own, so Vulkan, Metal, Direct3D 12 and
+OpenGL draw the same ones. The blades hide them by depth. Their layer is apart from the zone's particles
+(`app/night_life.h`), as a zone without torches has no renderer for those. A renderer module without
+`rhi::kDrawsParticles` draws none. A glow is never drawn narrower than `kNightGlowPixels` (4), and is dimmed by as much as
+it was widened: narrower, it would flicker between pixels.
+
+**Their light** (`render::night_lights`). The four nearest swarms within 90 units of the player light the ground, the grass and the
+characters faintly, 18 units round (a wisps' group 24), without shadows. Each is as strong as it is ahead of the
+fifth, so none jumps as another takes its place. They take four of the scene's dynamic lights, and Dynamic Lights off at the
+zone-in leaves them out.
+
+**Fireflies and Wisps** (`display.night_life`, 0 to 200 %) scales both how many swarms there are and how many are in each,
+so 200 % is some four times the glows; 0 none. Swarms are placed for 200 % as the grass grows, each with the amount it shows
+from (`NightSwarm::from`), so moving the slider only adds swarms or takes them away, and those that stay keep their places.
+
+The colours, sizes and times are choices, not yet judged in play. The standalone zone viewer draws none.
 
 ## Spell bolts and comets
 
@@ -2714,6 +3075,13 @@ Options > Interface > Target Ring also sets each con's colour, Gray to Red, in t
 (`display.target_ring_color.<Section>`, RRGGBB, the ini's section names; Default Colors erases them and the ini's
 colours return). The free-target sections are not the player's to colour. **Opacity** is 25 .. 200 % of the section's
 alpha (`display.target_ring_opacity`, at most opaque).
+
+Options > Accessibility > Color Vision can use the active preset's con colors on the personal ring. The color
+pickers still show and edit the player's own colors, which return when the option is off. Opacity and Glow still
+apply. A separate pattern option marks the band by difficulty, even when the player keeps their own colors.
+From Trivial to Deadly the marks are dots, short dashes, long dashes, alternating dots and dashes, a solid band,
+a double band and eight pointed segments. They stay aligned with the facing chevron while the inner track turns.
+Neither option affects raid assists or movement markers.
 
 **Max Size** (`display.target_ring_max_size`, 4 .. 40 units, 0 off, the default) is a deliberate difference. It caps
 the radius so a giant's or dragon's ring (AvatarHeight times the model's scale) does not fill the screen; band, dashes
@@ -2969,8 +3337,8 @@ card. The camera (`game/login_scene_camera.h`) frames the whole model within the
   crest's size and margins. Changing them needs no C++ build: a
   build copies changed scripts beside the client (`cmake/SyncUiPacks.cmake`, the `hailstone_ui_sync` target; or run
   that script with `SRC` and `DST`), and a running client reloads a changed script. The numbers without a look (field
-  of view cap, bisection steps, collision probe, the 0.25 s wait for a later change and the 1.25 s first-frame hold)
-  stay named constants in the C++.
+  of view cap, bisection steps, collision probe, the 0.25 s wait for a later change, and the login cover's timings
+  (1 s before the text, a 2 s wait and the fades) stay named constants in the C++ (`app/login_cover.h`).
 - What reads the disk is prepared on worker threads: the zone (`app/zone_ahead.h`), and before it, on a thread of the
   scene's own (`app/login_scene.h`), the picked server's folder, links and rules, then the height tables, the object
   index, the character archives, and the picked character's model with its look. Archives the client has open are
@@ -2980,15 +3348,23 @@ card. The camera (`game/login_scene_camera.h`) frames the whole model within the
   settings and saved look are read and this preparation is started before the window, display and fonts are made, so
   it overlaps that start-up work; the launch's first preparation needs no free area and skips the 0.25 s wait, while
   a later server, scene or option change keeps it.
-- The first visible frame of a normal start waits for the scene: the window is made hidden and shown with the first
-  complete login frame, at most 1.25 s after the process starts: the one after the scene is first drawn, whose
-  interface was painted with the scene shown, so the login picture is already gone. The hold releases at once when the
-  scene fails, the option is off or the character has no saved look, it is the first-start setup
-  or a test/box start, the login screen is left, or the device is lost; an interface pack that never gives a free
-  area (Gamepad) has no scene, so its hold ends at the timeout. On Wayland the window is never held back: the
-  compositor asks a hidden window for no frames, and with vertical sync the client would wait for them. Test runs with `--frames` or `--screenshot` do not
-  hold. The log gives the archive split (`character archives: open ...`, `index ...`, `appearance data`), the
-  preparation start and done lines, and `login screen: first frame presented after <n> ms (character scene: yes|no)`.
+- A normal start with the option on and a saved look shows the login cover until the scene is ready: the window is
+  visible at once and Hailstone draws an even, nearly black picture (#07090d) over it, with "Loading..." fading in
+  after 1 s. The times count from the first black frame presented (`login screen: black screen after <n> ms`). The
+  input is swallowed while it waits (keys, mouse buttons, the wheel, text and pad buttons; a click, key or pad
+  button skips the wait and ends the cover like the timeout). The cover ends with a 0.2 s fade when the first complete
+  login frame has the scene (the one after the scene is first drawn, whose interface was painted with the scene
+  shown, so the login screen and the character appear together), or after 2 s at most; after a timeout or a skipped
+  wait the login screen shows and, once the scene is ready, the login picture fades out over it in 0.4 s
+  (`ui::draw_screen_picture`). A failed scene or a lost device ends the cover at once with the login screen; the
+  option off, no saved look, the first-start setup, a test/box start or leaving the login screen never shows it. An
+  interface pack that gives no free area for the scene (the Gamepad pack, or Modern in a window too small for it) has
+  no scene and shows no cover: the login screen comes up at once, as with the option off. A free area that only appears
+  later does not bring the cover back; one that goes away while it waits ends the cover at once. It works the same on
+  Windows, X11 and Wayland; test runs with `--frames` or `--screenshot` do not show the cover. The log
+  gives the archive split (`character archives: open ...`, `index ...`, `appearance data`), the preparation start and
+  done lines, `login screen: showing (<reason>) after <x> s`, and `login screen: first frame presented after <n> ms
+  (character scene: yes|no)`.
 - The GPU objects are made on the main thread, in four frames: the zone with its renderers, the character renderer, the
   sky, then the model player and its camera. The picture stays until the last one. A drop or a lost device in between
   lets go of what is there. The log gives the total and the longest frame's share: `login scene: <n> ms on the main
@@ -3013,11 +3389,16 @@ these hold, or at most 15 s, so a model that never comes cannot keep the player 
 
 - at least 3 frames drawn with the UI pack's frame;
 - no spawn in view waiting for its appearance (100 ms of them a frame meanwhile);
-- no shadow cube built that frame.
+- no shadow cube built that frame;
+- and, once the three above first hold, no grass tile within `kFloraCloseReach` of the player without a grown result
+  (a stale one counts as grown: it is drawn), for at most 1 s (`ZoneSettle::kGrassWait`). Later spawns, objects or
+  shadows arriving do not hold it up again after that point; the overall 15 s timeout still applies.
 
 Meanwhile input reaches neither world nor windows; the zone-in clocks (input script, test drivers) start when it ends.
 The bar runs over the network steps to the zone loaded (half), then over the
-settle. Each zone-in logs `zone-in: loading screen up N ms (...)`.
+settle. Each zone-in logs `zone-in: loading screen up N ms (...)`, ending with `; grass off`, `; no grass here`,
+`; grass nearby ready`, or `; waited M ms for the grass nearby` (with `, N tiles still to grow` when the wait ended
+with tiles left: the 1 s limit or the 15 s timeout).
 
 #### Loading screen: plugin consent question
 
@@ -3032,8 +3413,9 @@ the loading screen.
 #### Loading screen: measured
 
 Settling adds well under a second to a zone-in (dev server, zone connect to first frame: poknowledge 2.2 to about
-3.2 s, qeynos2 1.6 to 2.0 s, commonlands 4.6 to 4.9 s), and the first frame shown then matches those a few seconds
-later: no undressed spawns, missing objects or empty HUD.
+3.2 s, qeynos2 1.6 to 2.0 s, commonlands 4.6 to 4.9 s), plus at most the 1 s wait for the nearby grass, and the first
+frame shown then matches those a few seconds later: no undressed spawns, missing objects or empty HUD, and, unless
+the 1 s limit ended the wait, the grass nearby.
 
 #### Loading screen: zone build log
 
@@ -3681,8 +4063,8 @@ Butcherblock, the Ocean of Tears, South Karana and some other zones. The look is
 of the Plane of Knowledge's (docs/formats/wld.md, "0x2F and 0x37 mesh animation") moves the cloth by about a hundredth of
 its length, and is not played.
 
-- **Which:** an object named a flag whose file animates some of its vertices. Those are its cloth
-  (`assets::Mesh::cloth`). `render::flag_cloth` takes it when the cloth stands out sideways from an upright pole at one
+- **Which:** an object named a flag whose cloth is known (`assets::Mesh::cloth`): the vertices its file animates, or as a
+  banner's below. `render::flag_cloth` takes it when the cloth stands out sideways from an upright pole at one
   end. One placed on its side stands still.
 - **The mesh:** each cloth triangle is cut in 16, with vertices of its own for each side of the cloth and the resting
   sheet's normal on them (also in the classic lighting). A Plane of Knowledge flag's cloth is 2,304 triangles.
@@ -3697,11 +4079,22 @@ its length, and is not played.
 
 **Banners** and flags that hang from a bar sway in it from their top edge, among them the Plane of Knowledge's 128:
 
-- **Which:** an object named a flag, banner, pennant or tapestry whose file animates its cloth, when something still runs
-  along the cloth's top over most of its width. Those the file does not animate stand still. A pennant on a pole ripples as
-  a flag does.
+- **Which:** an object named a flag, banner, pennant or tapestry whose cloth is known, when something still runs along the
+  cloth's top over most of its width. A pennant on a pole ripples as a flag does.
+- **Its cloth** is what the file animates. Where it animates nothing, it is the thin upright sheet among the object's
+  materials (`assets::cloth_sheet`): 28 more objects, among them Karnor's Castle's flags, the Halls of Honor's banners and
+  Taelosia's tapestries. Every EQG zone goes by this rule, as in Dranik, Erillion and the rebuilt East Freeport.
+- **Several sheets:** the one hanging lowest is the cloth, with those as wide and thin as it (a second half, the other side,
+  an emblem). Carved boards, chains and feathers stay with the bar.
+- **Built into the walls:** 75 of Dranik's banners and 48 of Sanctum Somnium's are part of the zone's own mesh
+  (`assets::built_in_cloth`). They are known by their texture's name, and only a texture whose every piece is a thin sheet
+  counts: East Freeport's and Bertoxxulous' temple's are on drapes too. The build draws them like placed ones and leaves
+  their triangles out of the terrain (`render::built_in_cloths`). Collision keeps them where the file has them.
+- **Still:** the banners held at their top and bottom (the Planes of Thunder, Fire and Torment, the Gulf of Gunthak), those
+  whose cloth and bar share one material (Takish-Hiz, Crescent Reach, Thundercrest), and solid ones such as skulls on a
+  wall.
 - **The sway:** `banner_wave` in `shaders/lighting.glsl`, a slow swing and ripples running down the cloth. Each triangle is
-  cut in 4.
+  cut in 4, or in up to 64 where the cloth is only a cell or two high.
 - **Its room:** most hang a unit or two before a wall or pole. `render::ClothSurroundings` (`src/render/cloth_room.h`)
   measures at load how far each may swing to either side, at most 18 % of its height, and it keeps to that.
 - **Its shelter:** the same class casts 33 rays level and upwards from the cloth's middle. With a quarter of them free for
@@ -4458,7 +4851,7 @@ drawn. The cover and water maps take their whole layers.
 
 Horizon AO uses the same packed output and half-size filter as spiral AO. Its horizon search samples full-resolution depth directly, so it skips the depth mip pass. Its visibility goes through the same bounce and darkness (`ao_tone_horizon`, 1.3) without the old gain of three (it multiplied by the intensity times 0.25), which turned ordinary corners black: at a corner of floor and tall wall the calculated visibility at 0.1, 0.5, 1 and 2 units from the wall is 0.51, 0.62, 0.77 and 0.96, where it was 0.15, 0.37, 0.52 and 0.94. Its solid falloff starts at half of the squared radius instead of a fifth (the grass falloff stays at a fifth). Temporal upscaling applies AO before indirect light and keeps reactive edge dilation independent of AO resolution.
 
-**Ground shade** (`shaders/ground_shade.vert`, `ground_shade.frag`, `ground_shade.glsl`, `render/ground_shade*`): with
+**Ground shade** (`shaders/ground_shade.vert`, `ground_shade.frag`, `ground_shade.glsl`, `ground_shade_hull.glsl`, `render/ground_shade*`): with
 AO on, Vulkan and Metal draw a soft shade on the ground under characters. They draw into a map the size of the AO
 image. The AO pass reads the map at binding 2 and multiplies it into the term. The model is two spheres in the body over level
 ground, sized from the body's rest box and posture: it reaches four sphere radii from the feet, fading from 60 % of that
@@ -4466,6 +4859,9 @@ reach, and lies only on surfaces near the feet's height. Its strength is fixed a
 not apply to it, so characters also stand on the ground indoors and up close. At most the 128 nearest shades in view are
 drawn, fading out from 120 to 150 units. There is none for the dead or for riders (their mount has one). It is drawn
 only when AO is on and at least one shade is in view; without its shader files a log line says so and no shade is drawn.
+Each shade is drawn over the octagonal prism its reach lies in (`shaders/ground_shade_hull.glsl`): 84 corners, 16 side
+triangles and two caps of six. Every face of the prism lies half an AO texel, taken at its far end, beyond what the shade
+can reach. Only the faces seen from inside are drawn, so a shade covers each pixel once, also with the eye inside the prism.
 
 **Other renderers and limits.** Direct3D 12 and OpenGL apply the same share from the scene's alpha (all of this except
 the ground shade). OpenGL with MSAA uses the colour's alpha as coverage (`kAlphaToCoverage`): there an opaque pixel
@@ -4476,9 +4872,9 @@ coverage, just like rings drawn as decals. Most additive
 particles do not hide the AO behind them: the modern ones use one premultiplied pipeline with alpha 0, which cannot
 lower the share (with SMAA's calm distance on, they lower it by 1/300, to take its mark). A character just outside the
 picture still shades the ground in it, as far as its shade reaches. Cost (3840 x 2053, Radeon RX 7900 GRE, the Bazaar
-with 60 characters near, half-size AO, zone viewer, mean of two runs, Dec 2026): 2.57 ms of GPU time a frame against
-2.32 before. The ground shade takes 0.11 of it, the share 0.09 in the characters' pass and 0.03 in the zone's, the AO
-pass 0.03. With the AO off the share is still worked out: 0.09 ms (one run each).
+with 60 characters near, half-size AO, zone viewer, mean of two runs, Dec 2026; before the prism): 2.57 ms of GPU
+time a frame against 2.32 before. The ground shade takes 0.11 of it, the share 0.09 in the characters' pass and 0.03
+in the zone's, the AO pass 0.03. With the AO off the share is still worked out: 0.09 ms (one run each).
 
 **Depth mips** (`shaders/ao_depth_mips.glsl`, after McGuire, Mara and Luebke, "Scalable Ambient Obscurance", HPG
 2012): at high resolutions the samples of neighbouring pixels land far apart in the full-size depth and nearly every
@@ -5486,6 +5882,18 @@ In classic West Karana, three TREE72 willows stop above the terrain. The rendere
 below the ground on the original mesh and on generated trees at every detail level. These three share a separate
 generated model so the other willows keep their shape. Collision and picking still use the original placements.
 
+### Distant EQG trees
+
+Vulkan shares a mesh among repeated upright EQG trees. It checks the bounds of whole stands before testing individual trees. At a distance of 26 times the model height
+(at least 1,500 world units at normal detail), it fades to two crossed cards made from the tree's own
+textures. The transition spans 20% of that distance. Nearby trees retain their wind motion and the
+nearest sun cascades retain the branches. The cards use four triangles per tree and stay still.
+
+This applies to up to 16 dense plant models with at least 128 placements each and no individual
+vertex lighting. Animated models, replacements and zones with texture packs keep their existing
+rendering. If an image is unavailable or texture slots run out, the full model stays in use.
+The transition affects drawing only. Collision, navigation and tree placement stay the same.
+
 ### Generated trees
 
 Hailstone Texture Studio's "Generated trees" regrows a classic zone's trees (`texpack/trees.h`) as model overrides
@@ -5544,6 +5952,35 @@ letters, digits, `_` and `-` (it names the tree's files). The 34 zones with grou
 the 30 that have trees). A tree comes out the same on every build (its seed is its zone and name).
 
 Seen in the zone viewer, not in a live session. Open: leaves thin out in the smaller mips of a cut-out.
+
+## Camera obstruction fading
+
+In Modern, open Options > Graphics & Display > Camera Obstruction Fading. In Gamepad, open Options > Camera.
+In third person, your character and gear fade together by default when the camera gets too close.
+Turn on **Your Equipment** to let a sword, shield or separately attached helmet fade on its own
+when it gets between the camera and your head or upper body.
+Armour built into the character mesh stays with the body. First person already hides the view actor.
+It checks a short distance ahead for opted-in allies and companions. Isometric, character previews and
+remote views keep their own visibility rules.
+
+| Setting in hailstone.ini | Default | What it changes |
+|---|---|---|
+| `camera.fade_enabled` | on | Enable camera obstruction fading |
+| `camera.fade_equipment` | off | Separate primary, secondary and head attachments, including their effects |
+| `camera.fade_self` | on | Your body and what it wears when the camera is close |
+| `camera.fade_allies` | off | Players on your group or raid roster |
+| `camera.fade_pets` | off | Your pets, group or raid members' pets and identified allied mercenaries |
+| `camera.fade_minimum` | 15 | Minimum opacity in percent (5 to 80). Your body keeps 5 points more, allies and pets 10 more. |
+
+Mounts and the current target stay solid. Unidentified NPCs, duel opponents and PvP players stay solid too. The two
+optional ally settings do nothing under PvP server rules or while you are flagged for PvP. A faded ally
+can still take a click. The camera never changes targeting, line of sight, spell visibility or collision.
+
+`app::camera_obstruction` uses the final camera after collision and the last drawn poses. It clips narrow
+segments against oriented body bounds and the rest boxes of attachments in the moving bones' frames.
+The bounds approximate a silhouette, so gaps between limbs and an item's own animation can differ from
+the test. No mesh is skinned for camera rays. Fading takes 0.15 seconds and returning takes 0.30 seconds.
+The renderer applies the opacity to the main view, leaving the seat pose, shadow and reflection intact.
 
 ## The isometric camera's cut
 
@@ -5634,6 +6071,10 @@ bubbles cast longest ago first, so in a crowd each keeps its turn while the came
 
 #### Name plates: position
 
+Standard names appear within 250 units of the camera. The Nameplate Manager can set a shorter range for custom
+plates. Your current target's plate ignores both distances while its head is on screen. The usual visibility and
+occlusion rules still apply.
+
 The plate's bottom edge sits 1.5 units above the model's top. A larger name or more lines grow upward.
 The top normally comes from the rest pose. For classic models whose entire body stands above that pose,
 such as Drixies, the client uses the top of the first standing frame (`P01`, falling back to `O01`).
@@ -5657,7 +6098,7 @@ Set the text style in Modern under **EQ → UI Managers → Nameplate Manager �
 | `plate_font_size` | `display.plate_font_size` | 15 | Points at 100 % UI scale, 8 to 48. |
 | `plate_font_bold` | `display.plate_font_bold` | 0 | The face's bold file; a face with none is struck twice, a pixel apart. |
 | `plate_edge` | `display.plate_edge` | 0 | 0 drop shadow one pixel down and right, 1 dark outline all round, 2 none. |
-| `plate_far_scale` | `display.plate_far_scale` | 100 | A name's size at the plates' range (250 units), in %, 25 to 100. |
+| `plate_far_scale` | `display.plate_far_scale` | 100 | A name's size at 250 units and beyond, in %, 25 to 100. |
 | `plate_tag_scale` | `display.plate_tag_scale` | 100 | The lines under the name (a guild, an NPC's owner line) in % of the name's size, 50 to 100. |
 | `plate_full_names` | `display.plate_full_names` | 0 | Widen built-in custom nameplates to display the complete name and its guild or owner line. |
 
@@ -5676,12 +6117,21 @@ original's name sprites sort by depth alone).
 - A covered name fades to `game::kPlateCoveredAlpha` (0.1), by the largest share of its box one nearer box covers:
   nothing under `game::kPlateFadeFrom` (10 %), all of it from `game::kPlateFadeTo` (20 %), smoothstep between
   (`game/nameplate_overlap.h`). The alpha follows its goal smoothly (tau 0.3 s).
-- The target is never faded.
+- Overlap never dims the target.
 - Spread-out names use a grid to find overlaps. When a tight crowd would need more than twelve grid entries
   per name on average, the client checks covers in reverse draw order instead. It stops at the first equal or
   greater depth, or as soon as a cover reaches the full fade. The target counts as nearer at any depth.
 - Option `plate_overlap_fade` (**Fade Overlapping Names**, `display.plate_overlap_fade`, default on).
-  Off, every name is drawn at full alpha, still nearer over farther.
+  Off, overlapping names retain their own opacity, still nearer over farther.
+
+Standard names and custom nameplates, including Classic, can [fade while idle](dev-ui.md#transparency-and-fading).
+In Nameplate Manager choose **Standard Names → Idle fading** or **Design → Shared defaults → Visibility**,
+then **Apply draft**. Each spawn has its own timer. Turning the camera away and back
+doesn't restart it. The client retains off-screen timers for up to a minute, trimming them earlier in a crowded
+zone. A new spawn that reuses an ID gets a fresh timer. Hover uses the current pointer and the plate's
+rectangle after overlap separation, even at zero opacity.
+Idle fading multiplies the plate's existing opacity after overlap handling. It includes the target highlight,
+guild or owner line and any attached overlay. An add-on that replaces the entire plate controls its own opacity.
 
 The target's highlight (dark plate, edge in its colour, bobbing marker) is set by **Highlight Target Name**
 (`display.target_plate_highlight`, default on). If the depth pipeline cannot be made
@@ -5736,6 +6186,12 @@ Options > Graphics & Display notes that FSR 3.1 and frame generation are slow.
 | `display.horizon_hills` | 0 | (default) |
 | `display.volumetric_clouds` | 0 | (default) |
 | `display.grass_density` | 50 | 75 |
+| `display.grass_density_far` | 50 | 75 |
+| `display.grass_full_distance` | 40 | 40 |
+| `display.grass_far_end` | 400 | 400 |
+| `display.grass_slope_thickness` | 0 | 0 |
+| `display.grass_slope_limit` | 45 | 45 |
+| `display.grass_fill` | 0 | 0 |
 | `display.tree_detail` | 50 | (default) |
 | `display.upscaler` | off | (kept) |
 | `display.frame_gen` | 0 | (kept) |
@@ -5776,9 +6232,9 @@ labels.
 | `display.smaa` | off, low, medium, high, ultra | high; off where only `display.msaa` is saved | SMAA on the finished picture, with the modern lighting on Vulkan also a history of the far ground and buildings ("SMAA"); one sample and no temporal upscaler only |
 | `display.msaa` | 1, 2, 4 | 1 | samples per pixel, at most 4 (`render::kMaxMsaa`; 8 and up drawn at 4), cut to what the GPU supports; off under `display.upscaler = taa`; start-up |
 | `display.render_scale` | 33 .. 100 | 100 | % of the 3D view's size the scene is drawn at (note 1) |
-| `display.upscaler` | off, fsr1, taa, fsr3, metalfx or an add-on's name | off | note 2; start-up |
+| `display.upscaler` | off, fsr1, fast, taa, fsr3, metalfx or an add-on's name | off | note 2; start-up (off, fsr1 and fast switch at once) |
 | `display.frame_gen` | true, false | false | a frame made between each two real ones (Frame generation); only with a temporal `display.upscaler`; forces vertical sync, holds the game to half the refresh; applied at once |
-| `display.sharpness` | 0 .. 1 | 0.5 | RCAS sharpening: FSR 1's below a render scale of 100, after the temporal upscaler or FSR 3.1 at every scale; 0 none |
+| `display.sharpness` | 0 .. 1 | 0.5 | RCAS sharpening: FSR 1's and Fast's below a render scale of 100, after the temporal upscaler or FSR 3.1 at every scale; 0 none |
 | `display.tonemap` | auto, none, agx, aces, soft | auto | auto: AgX (a little extra saturation) for modern, soft for smooth classic (Smooth classic lighting), none for classic |
 | `display.exposure` | EV | 0 | scene scaled by 2^EV before the tonemap |
 | `display.shadows` | 0, 256 .. 8192 | 2048 | texels per side of each shadow cascade; 0 off; modern only |
@@ -5851,8 +6307,27 @@ labels.
 | `display.vsync` | off, on, adaptive | on | present mode: immediate (else mailbox), FIFO, FIFO relaxed; FIFO when the surface lacks one |
 | `display.max_fps` | -1, 0, 10 .. 1000 | 0 | frame cap; 0 none, -1 Auto (note 3) |
 | `display.background_fps` | -1, 0, 1 .. 1000 | 30 | frame cap while another window has the focus (note 4) |
-| `display.flora_distance` | units, 400 .. 1200 | 400 | how far flora is drawn (Radial flora) |
-| `display.grass_density` | percent, 25 .. 300 | 100 | how thick Hailstone's lawn grows (`render::lawn_lod_blades`) |
+| `display.flora_distance` | units, 400 .. 2400 | 400 | how far the plants but the lawn are drawn (Radial flora) |
+| `display.night_life` | percent, 0 .. 200 | 100 | how many groups of fireflies and wisps gather over the grass at night, and how many are in each (Fireflies and Wisps); 0 none; modern only |
+| `display.grass_density` | percent, 25 .. 300 | 114 | how thick Hailstone's lawn grows near the player (`render::lawn_lod_blades`) |
+| `display.grass_density_far` | percent, 0 .. 300 | 87 | how thick it is where it has thinned out (Far Grass Density) |
+| `display.grass_full_distance` | units, 40 .. 200 | 40 | how far the lawn stands whole before it thins (`FloraSelection::set_full_distance`) |
+| `display.grass_slope_limit` | degrees, 45 .. 90 | 70 | the steepest ground that grows grass (Slope Limit): 45 each rules file's own `max_slope`, more in its place; taken when the zone loads, or by Apply |
+| `display.grass_lean` | percent, -300 .. 300 | -69 | how far the lawn's blades lean uphill with the slope, under 0 downhill (Slope Lean; `render::LawnLook`) |
+| `display.grass_slope_thickness` | percent, 0 .. 1000 | 1000 | how much more lawn slopes get, from Slope Start Angle up (Slope Thickness) |
+| `display.grass_fade_amount` | percent, 0 .. 100 | 100 | how much of their height the grass and plants have lost at the edge of Flora Distance, 0 no fade (Fade Out Amount; `render::GrassFade`) |
+| `display.grass_fade_length` | percent, 0 .. 100 | 0 | how much of Far End Distance (Flora Distance for other plants) the fade takes (Fade Out Length) |
+| `display.grass_slope_fade` | units, 0 .. 1000 | 106 | how far from the player the grass Slope Thickness adds stands whole, gone 120 units past it (Slope Fade Distance; `render::lawn_layer_fade`) |
+| `display.grass_moss_height` | percent, 25 .. 100 | 100 | how tall the lawn stands on mapped moss (Moss Grass Height; `FloraInstance::moss`) |
+| `display.grass_far_start` | units, 50 .. 600 | 90 | where the lawn has thinned to its far density (Far Start Distance) |
+| `display.grass_far_end` | units, 50 .. 2400 | 647 (Low and Medium save 400; a longer saved Flora Distance carries over once) | how far from the player the lawn is drawn (Far End Distance) |
+| `display.grass_wide_squares` .. `display.grass_fill_zoom` | see there | see there | the ten finer grass numbers (Radial flora: distance and density) |
+| `display.grass_length` | percent, 25 .. 200 | 109 | how tall the lawn stands near the player (Close Grass Length) |
+| `display.grass_length_far` | percent, 25 .. 200 | 147 | the same from Far Start Distance on (Far Grass Length) |
+| `display.grass_custom` | twenty-seven numbers | | the player's own grass sliders while a preset is on (`app/grass_tweaks.h`) |
+| `display.grass_face` | percent, 0 .. 100 | 100 | how far the blades turn their flat side to the camera (Face Camera) |
+| `display.grass_fill` | percent, 0 .. 700 | 74 | how much lawn grows in round the player as the camera zooms out and looks down (Fill Amount; `render::lawn_fill_layers`, `lawn_fill_view`) |
+| `display.grass_fill_angle` | degrees, 0 .. 80 | 22 | how far down the camera looks before that grass starts to grow in (Fill Start Angle; `render::lawn_fill_view`) |
 | `display.zone_flora` | on, off | on | Hailstone's flora for zones with a rules file (Zone flora); zone load |
 | `display.texture_folder` | pack name, absolute folder, off | `textures/default` | replacement textures (Texture overrides; note 5) |
 | `display.fov` | fov units | none | field of view in 512ths of a circle (none: the classic 90, 63.3 degrees across below an aspect of 2); Options shows degrees, 45 .. 120 |
@@ -5871,6 +6346,9 @@ labels.
      `display.render_scale` and `display.frame_gen` say (both kept for later). Applied at once; a temporal upscaler
      already running stays as anti-aliasing until the next start.
    - fsr1: FSR 1 below a render scale of 100.
+   - fast (Vulkan only): FSR 1 with a bilinear upscale in place of EASU below a render scale of 100, sharpened by RCAS
+     when `display.sharpness` is above 0; off, fsr1 and fast switch among each other at once, from or to a temporal
+     upscaler it waits for Apply or the next start. Other renderers draw it as fsr1.
    - taa: temporal anti-aliasing and upscaling at every render scale, MSAA off (Temporal upscaling).
    - fsr3: the same with AMD FSR 3.1's upscaler (AMD FSR 3.1); taa where the GPU lacks what it needs.
    - metalfx: the same with Apple's (MetalFX), with the Metal renderer; fsr3, then taa, elsewhere.

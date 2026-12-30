@@ -26,6 +26,7 @@
 #include "core/file_writer.h"
 #include "core/ini_file.h"
 #include "core/path_utf8.h"
+#include "game/accessibility.h"
 #include "game/chat_windows.h"
 #include "game/combat.h"
 #include "game/item_links.h"
@@ -114,6 +115,89 @@ return lines[1]:find('<c "#dba774">Warrior</c>', 1, true) ~= nil
 local version, lines, reset = hs.ChatText(1, kept, false, false, true)
 return version ~= kept and reset and lines[1]:find('<c "#000000">Warrior</c>', 1, true) ~= nil
 )lua") == "true");
+}
+
+TEST_CASE("Chat windows: color vision restyles existing lines without changing channels or saved colors") {
+    struct Restore {
+        game::Accessibility before = game::accessibility();
+        ~Restore() { game::set_accessibility(before); }
+    } restore;
+    game::Accessibility options;
+    game::set_accessibility(options);
+    test::ScratchDir scratch("chat_colour_vision");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    std::ofstream(dir / "game" / "eqclient.ini") << "[TextColors]\nUser_3_Red=1\nUser_3_Green=2\nUser_3_Blue=3\n";
+    GameDir game_dir(dir / "game");
+    test::seed_defaults(game_dir);
+    ui::ChatView chat;
+    app::UiHost host;
+    host.game = &game_dir;
+    host.chat = &chat;
+    app::UiApi api(host);
+    api.load_layout({}, dir / "UI.ini", {});
+    Lua lua(api);
+    REQUIRE(app::user_color_rgb(2) == 0x010203u);
+    ChatPresentation guild;
+    guild.channel = 0;
+    guild.speaker = "Mira";
+    guild.body = "Ready.";
+    chat.add(ui::ChatChannel::Raid, "R", 0, 327);
+    chat.add(ui::ChatChannel::Group, "P", 0, 258);
+    chat.add(ui::ChatChannel::Tell, "T", 0, 308);
+    chat.add(ui::ChatChannel::Guild, "Mira tells the guild, 'Ready.'", 0, 259, "Mira", false, -1, guild);
+    chat.add(ui::ChatChannel::System, "Script", 0, 258, {}, true);
+    chat.add(ui::ChatChannel::Say, "S", 0x123456);
+    REQUIRE(lua.run(R"lua(
+function refresh()
+  local version, rows, reset, count = hs.ChatText(1, kept, false, false, true, true, true)
+  assert(reset and count == 6 and version ~= kept)
+  kept, shown = version, rows
+  return table.concat(rows, "|")
+end
+return true
+)lua") == "true");
+    const auto original = lua.run("return refresh()");
+    CAPTURE(original);
+    REQUIRE(original.find("<c \"#010203\">P</c>") != std::string::npos);
+
+    using Mode = game::ColourVision;
+    struct Preset {
+        Mode mode;
+        const char *raid, *group, *tell, *guild;
+    };
+    constexpr Preset presets[] = {
+        {Mode::Deuteranopia, "ffb45e", "8bd6ff", "eca9de", "63dfbf"},
+        {Mode::Protanopia, "ffea74", "65c4ff", "ffb889", "d4baff"},
+        {Mode::Tritanopia, "ff9a9f", "64c7fc", "ffd1ef", "59e0cb"},
+        {Mode::HighContrast, "ffed5a", "66eeff", "ffffff", "ffb8eb"},
+    };
+    for (const auto& preset : presets) {
+        options.colour_vision = preset.mode;
+        game::set_accessibility(options);
+        CHECK(lua.run("return refresh()") == std::format(
+            "<c \"#{}\">[! Raid] R</c>|<c \"#{}\">[+ Group] P</c>|<c \"#{}\">[@ Tell] T</c>|"
+            "<c \"#{}\">[# Guild] Mira tells the guild, 'Ready.'</c>|<c \"#010203\">Script</c>|<c \"#123456\">S</c>",
+            preset.raid, preset.group, preset.tell, preset.guild));
+    }
+    options.vision_symbols = false;
+    game::set_accessibility(options);
+    CHECK(lua.run("refresh(); return shown[2]") == "<c \"#66eeff\">P</c>");
+    options.vision_symbols = true;
+    options.vision_chat = false;
+    game::set_accessibility(options);
+    CHECK(lua.run("refresh(); return shown[2]") == "<c \"#010203\">[+ Group] P</c>");
+    options.colour_vision = Mode::Off;
+    game::set_accessibility(options);
+    CHECK(lua.run("return refresh()") == original);
+    CHECK(app::user_color_rgb(2) == 0x010203u);
+
+    app::chat_tabs::Formatting style;
+    style.tags = app::chat_tabs::ChannelTags::Short;
+    REQUIRE(app::chat_tabs::set_formatting(1, style));
+    options.colour_vision = Mode::Protanopia;
+    game::set_accessibility(options);
+    CHECK(lua.run("refresh(); return shown[4]:gsub('<[^>]*>', ''):sub(1)") == "[# G] Mira: Ready.");
 }
 
 // The eqstr texts the chat window manager's menus and answers use (as in eqstr_us.txt).
@@ -509,7 +593,8 @@ hs = {
     const char* setup = R"lua(
 ui = {window=function() end, GetSetting=function() end}
 local theme = {C={}, palettes={list={{id='test', name='Test'}}}, palette='test'}
-local libs = {['lib/theme.lua']=theme, ['lib/vitals.lua']={addOptions=function() end}}
+local libs = {['lib/theme.lua']=theme, ['lib/vitals.lua']={addOptions=function() end},
+              ['lib/keyboard.lua']={new=function() return {open=false} end}}
 dofile = function(name) return libs[name] or {} end
 )lua";
     const char* checks = R"lua(

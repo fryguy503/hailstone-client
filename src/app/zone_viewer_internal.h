@@ -122,7 +122,8 @@ hailstone::render::SceneLighting viewer_lighting(const hailstone::assets::Zone& 
                                                 const std::vector<hailstone::game::LightSource>& glows,
                                                 const hailstone::render::Daylight& sky, std::size_t budget);
 void position_camera(hailstone::render::FlyCamera& camera, const hailstone::assets::Zone& zone, const Options& opts);
-hailstone::game::ZoneFogInput viewer_fog_input(const Options& opts);
+bool viewer_sky(const Options& opts, const hailstone::assets::Zone* zone);
+hailstone::game::ZoneFogInput viewer_fog_input(const Options& opts, const hailstone::assets::Zone* zone);
 hailstone::game::SkyClock viewer_clock(const Options& opts);
 hailstone::game::SceneFogFrame viewer_environment(hailstone::game::SceneFog& scene_fog, float sky_hour,
         const Options& opts, const std::unique_ptr<hailstone::assets::Zone>& zone,

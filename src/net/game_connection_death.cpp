@@ -468,7 +468,7 @@ void GameConnection::flush_position_history() {
 
 // ---------------------------------------------------------------- camp
 
-void GameConnection::camp_command(const std::string& args) {
+void GameConnection::camp_command(const std::string& args, CommandSource source) {
     if (!can_use_command_now()) return;
     // Utf8StrNICmp(argument, eqstr, 4) == 0: the first four letters, case ignored.
     auto starts = [&](std::uint32_t eqstr) {
@@ -481,8 +481,7 @@ void GameConnection::camp_command(const std::string& args) {
         }
         return true;
     };
-    camp_kind_ = starts(13258) ? 1 : starts(13259) ? 2 : 0;
-    camp();
+    request_camp(starts(13258) ? 1 : starts(13259) ? 2 : 0, source == CommandSource::Player);
 }
 
 bool GameConnection::client_fast_camp_blocked() const {
@@ -497,6 +496,16 @@ bool GameConnection::riding_in_motion() const {
 }
 
 void GameConnection::camp() {
+    request_camp(0, true); // Camp button or key
+}
+
+void GameConnection::confirm_camp(std::uint32_t kind) {
+    // An answer to an older warning must never cancel a camp already under way.
+    if (state_ != ConnectionState::InZone || zone_exit_ != ZoneExit::None || zone_change_pending_) return;
+    if (can_use_command_now()) request_camp(kind, false);
+}
+
+void GameConnection::request_camp(std::uint32_t kind, bool check_warning) {
     if (camp_request_sending_) return;
     if (pstatus_.stand_state == 0x66) return;
     if (state_ == ConnectionState::Camping) {
@@ -515,7 +524,10 @@ void GameConnection::camp() {
         camp_kind_ = 0;
         return system(12290);
     }
-    if (!mount_id() && !sitting()) {
+    const bool must_sit = !mount_id() && !sitting();
+    if (must_sit && (server_frozen_ || pstatus_.dead || !world_.player_id)) return system(12291);
+    if (check_warning && camp_warning_handler_ && camp_warning_handler_(kind)) return;
+    if (must_sit) {
         set_sitting(true);
         if (!sitting()) return system(12291);
     }
@@ -527,7 +539,7 @@ void GameConnection::camp() {
     const auto token = core::next_process_identity();
     camp_token_ = token;
     camp_disconnect_expected_ = false;
-    const auto kind = camp_kind_;
+    camp_kind_ = kind;
     camp_client_fast_camp_blocked_ = client_fast_camp_blocked();
     send_save(0x21); // Save(0, 1, 0x21)
     if (!send_zone(encode_camp(kind), true, [&] {

@@ -329,7 +329,14 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
             const auto red_at = [&](std::uint32_t x) {
                 return static_cast<int>(capture.pixels[(std::size_t{h / 2} * w + x) * 4]);
             };
-            CHECK(red_at(w / 2 - reach) > 200);
+            if (ring.pattern == 7) {
+                // Deadly has a gap opposite the chevron and a bright point a sixteenth of a turn away.
+                CHECK(red_at(w / 2 - reach) < 60);
+                const auto y = h / 2 + reach * 2 / 5;
+                CHECK(capture.pixels[(std::size_t{y} * w + w / 2 - reach) * 4] > 200);
+            } else {
+                CHECK(red_at(w / 2 - reach) > 200);
+            }
             CHECK(red_at(w / 2 - reach / 2) < 60); // inside it
             if (xray > 0.0f) CHECK(red_at(w / 2 + reach) > 40);
             else CHECK(red_at(w / 2 + reach) < 4);
@@ -343,6 +350,8 @@ TEST_CASE("Portable renderer GPU: depth, clips, blending, lighting, ImGui, resiz
         fx.data[7][1] = 1.0f / static_cast<float>(h);
         for (auto& channel : fx.data[20]) channel = 1.0f;
         shown(0.0f, &fx);
+        ring.pattern = 7;
+        shown(0.0f, nullptr);
     }
     {
         // Three plants side by side, their pictures out of order and the draw starting past a plant that is not its
@@ -1479,6 +1488,22 @@ TEST_CASE("Portable renderer GPU: the module's own characters, lamp shadows, kep
             if (pass == 1) capture.near(px(-0.5f), py(0.4f), {128, 0, 127}, 3);
             else capture.near(px(-0.5f), py(0.4f), {255, 0, 255}, 3);
         }
+
+        // Switch blend functions in one range, then switch back. Each half starts over blue.
+        std::array<ActorPart, 3> mixed{part(small, 1, 0), part(small, 1, 1), part(small, 1, 0)};
+        for (auto& piece : mixed) {
+            piece.pass = 1;
+            set_push(piece, [](ActorPush& push) { push.material.y = 0.5f; });
+        }
+        mixed[1].pass = 2;
+        set_push(mixed[1], [](ActorPush& push) { push.material.y = 1.0f; });
+        a = actors_of(mixed);
+        a.opaque = {};
+        a.translucent = {0, 3};
+        a.translucent_at = 1;
+        draw(a, std::span(&ground, 1));
+        capture.near(px(-0.5f), py(0.4f), {192, 0, 63}, 3);
+        capture.near(px(0.5f), py(0.4f), {255, 0, 255}, 3);
 
         // Each winding rule against each winding, from one side and from both.
         for (const std::uint32_t two_sided : {0u, 1u}) {

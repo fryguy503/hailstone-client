@@ -22,6 +22,10 @@ std::string VulkanDrawnActors::trace_animation(std::uint32_t id) const { return 
 
 render::HeadLook VulkanDrawnActors::drawn_look(std::uint32_t id) const { return actors_.drawn_look(id); }
 
+bool VulkanDrawnActors::drawn_transform(std::uint32_t id, glm::mat4& world) const {
+    return actors_.drawn_transform(id, world);
+}
+
 bool VulkanDrawnActors::drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const {
     return actors_.drawn_bone(id, bone, world);
 }
@@ -79,6 +83,10 @@ std::vector<std::string> PortableDrawnActors::describe_animation(std::uint32_t i
 std::string PortableDrawnActors::trace_animation(std::uint32_t id) const { return actors_.trace_animation(id); }
 
 render::HeadLook PortableDrawnActors::drawn_look(std::uint32_t id) const { return actors_.drawn_look(id); }
+
+bool PortableDrawnActors::drawn_transform(std::uint32_t id, glm::mat4& world) const {
+    return actors_.drawn_transform(id, world);
+}
 
 bool PortableDrawnActors::drawn_bone(std::uint32_t id, int bone, glm::mat4& world) const {
     return actors_.drawn_bone(id, bone, world);

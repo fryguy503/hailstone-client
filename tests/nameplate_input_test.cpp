@@ -23,6 +23,17 @@ TEST_CASE("nameplate clicks: a held gesture cannot target a replacement actor or
     CHECK_FALSE(gesture.release({30, 20}, 7, false, 10, 100, &first_session, 3));
 }
 
+TEST_CASE("pinging a stock nameplate respects visibility without stealing ordinary clicks") {
+    using namespace hailstone::app;
+    std::vector<NameplateHit> hits{{1, {10, 10, 100, 40}}, {2, {20, 10, 110, 40}}};
+    hits.back().ping_only = true;
+    const auto visible = [](const NameplateHit&) { return true; };
+    CHECK(pick_nameplate(hits, {30, 20}, visible) == 1);
+    CHECK(pick_nameplate(hits, {30, 20}, visible, true) == 2);
+    CHECK_FALSE(pick_nameplate(hits, {105, 20}, visible));
+    CHECK_FALSE(pick_nameplate(hits, {105, 20}, [](const NameplateHit&) { return false; }, true));
+}
+
 TEST_CASE("nameplate clicks: topmost eligible plate wins and only a short same-plate release selects") {
     using hailstone::app::NameplateHit;
     using hailstone::app::NameplateGesture;

@@ -3,6 +3,7 @@
 if modernActionWindows then return modernActionWindows end
 
 local API = hs.UI
+local Fade = dofile("lib/idle_fade.lua")
 local Settings = {}
 local EMPTY = {}
 local revision = API.hotbars and API.hotbars.SettingsRevision or ui.MemoFrame
@@ -17,6 +18,7 @@ for _, palette in ipairs(THEME.list) do themes[palette.id] = true end
 local common = {
   { "gap", 6, 0, 16 }, { "borders", true },
   { "theme", "", themes }, { "opacity", 100, 30, 100 }, { "positionLocked", false },
+  { "fadeMode", "Use global" }, table.unpack(Fade.fields, 2),
 }
 local grids = { [0] = true, [2] = true, [4] = true, [8] = true }
 local entries = {
@@ -31,6 +33,8 @@ for _, entry in ipairs(entries) do
   for _, field in ipairs(common) do fields[#fields + 1] = field end
   entry.byName, entry.applied, entry.view, entry.keys = {}, {}, {}, {}
   entry.geometry = { "hud.pos." .. window, "hud.size." .. window, "hud.scale." .. window }
+  entry.oldFade = "hud.actionWindow." .. window .. ".fade"
+  entry.frameFade = "hud.fades." .. window
   entry.resetRevision = 0
   for _, field in ipairs(fields) do
     local key = field[1]
@@ -43,6 +47,10 @@ end
 local function normalize(field, value)
   local key, default, min, max = table.unpack(field)
   if key == "theme" then return themes[value] and value or default end
+  if key == "fadeMode" then
+    for _, mode in ipairs(Fade.modes) do if mode == value then return mode end end
+    return default
+  end
   if type(default) == "boolean" then
     if value == true or value == "1" then return true end
     if value == false or value == "0" then return false end
@@ -63,16 +71,29 @@ local function refresh(entry)
     local key = field[1]
     local raw = ui.GetSetting(entry.keys[key])
     if key == "opacity" then raw = (tonumber(raw) or 1) * 100 end
+    if key == "fadeMode" and (not raw or raw == "") and ui.GetSetting(entry.oldFade) == "1" then raw = "Custom" end
     local value = normalize(field, raw)
     entry.applied[key], entry.view[key] = value, value
     if entry.draft and entry.draft[key] ~= nil then entry.view[key] = entry.draft[key] end
   end
+  entry.view.legacyFade = ui.GetSetting(entry.frameFade) == "1"
 end
 
 function Settings.get(window)
   local entry = byWindow[window]
   refresh(entry)
   return entry.view, entry.resetRevision
+end
+
+-- hud.Dialog asks for these settings only while the window is shown.
+function Settings.dialog(opts)
+  opts.managedSettings = function(window)
+    local settings, reset = Settings.get(window)
+    opts.idleFade = Fade.resolve(settings, nil, settings.legacyFade)
+    opts.fadeOff = settings.fadeMode == "Off"
+    return settings, reset
+  end
+  return opts
 end
 
 function Settings.update(window, key, value)

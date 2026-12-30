@@ -16,10 +16,12 @@
 #include "core/frame_sections.h"
 #include "core/profile.h"
 #include "core/ui_revision.h"
+#include "ui/cursor_locator.h"
 #include "ui/lua/window_replay.h"
 #include "core/wipe.h"
 #include "render/culling.h"
 #include "game/visual_surface_patch.h"
+#include "game/keymap.h"
 #include "game/zone_exits.h"
 #include "ui/refresh_schedule.h"
 
@@ -144,6 +146,7 @@ int ClientApp::run() {
     std::vector<render::GpuSection> bench_gpu_frame;
     std::vector<BenchGpuPass> bench_gpu_passes;
     ui::RefreshSchedule hud_schedule;
+    ui::CursorLocator cursor;
     bool refresh_unsubmitted = false;
     // The cached HUD's last repaint, and why (hud_replay_allowed); the player's pose as last seen (Motion revision).
     auto last_hud_paint = Clock::time_point{};
@@ -160,7 +163,38 @@ int ClientApp::run() {
         platform::precise_sleep_until(frame_deadline);
         perf_ui_.mark(FramePhase::Sleep);
     };
+    // Use the same physical chord at login and in play. At each press the window already knows which
+    // modifiers preceded it, including modifiers released again before the next frame.
+    window_.set_key_filter([this](std::uint8_t code) {
+        const auto& input = window_.input();
+        if (!accessibility_.find_cursor || !ui_.visible() || (!input.focused && !input_script_) ||
+            window_.input_blocked() || mouse_look_.active ||
+            (actions_ui_ && (actions_ui_->key_capture().first >= 0 || actions_ui_->hotbar_binding_capture() ||
+                             actions_ui_->diagnostic_capture_active()))) return false;
+        const auto& down = input.key_down;
+        const game::KeyCombo key{code, down[0x2a] || down[0x36], down[0x1d] || down[0x9d], down[0x38] || down[0xb8]};
+        using Action = ui::CursorHotkey::Action;
+        const auto action = cursor_hotkey_.press(key.to_int(), accessibility_.cursor_hotkey, ImGui::GetIO().WantTextInput);
+        if (action == Action::Assign) set_option_value("cursor_hotkey", key.to_int());
+        if (action == Action::Assign || action == Action::Consume)
+            core::ui_revision::bump(core::ui_revision::Source::Ui);
+        if (action == Action::Pulse) cursor_pulse_ = true;
+        return action != Action::Pass;
+    });
+    // Rebinding reads the physical scan codes from the window. Take those presses before ImGui or a box
+    // can act on them, but still deliver releases for keys they already held.
+    ui_.set_key_takers([this](int key, bool down) {
+        diagnostic_keys_.set_blocked(actions_ui_ && actions_ui_->diagnostic_capture_active());
+        const auto code = static_cast<std::uint32_t>(key);
+        if (down && diagnostic_keys_.press(code, false)) return true;
+        if (!down) diagnostic_keys_.release(code);
+        return showing_box() && box_input_.take_key(key, down);
+    }, [this](std::uint32_t c) {
+        diagnostic_keys_.set_blocked(actions_ui_ && actions_ui_->diagnostic_capture_active());
+        return diagnostic_keys_.active() || (showing_box() && box_input_.take_text(c));
+    });
     for (int frame = 0; !quit_ && window_.poll_events(); ++frame) try {
+        if (!window_.input().focused) diagnostic_keys_.release_all();
         if (!core::profile::connected()) {
             profile_environment_sent = false;
         } else if (!profile_environment_sent) {
@@ -175,7 +209,7 @@ int ClientApp::run() {
         // A lost GPU device: made again, with everything drawn with it, between
         // frames (docs/research/device-loss.md).
         if (display_.device_lost()) {
-            release_login_hold(LoginHoldRelease::DeviceLost);
+            stop_login_cover(LoginCoverEnd::DeviceLost);
             recovering = true;
             perf_ui_.reset_gpu_history();
             recover_device();
@@ -201,8 +235,10 @@ int ClientApp::run() {
         const bool settling = zone_settling();
         const bool light_screen = is_light_screen(screen_ == Screen::InGame, settling);
         const int background = window_background_rate(settling);
-        // The window held hidden for its first login frame (login_startup.h) paces as a focused one.
-        const bool focused = window_.focused() || login_window_hidden_, minimized = window_.minimized();
+        // The login cover's black picture (app/login_cover.h) paces as a focused window: a window without focus draws
+        // no background frames.
+        const bool focused = window_.focused() || login_cover_.cover_alpha(login_cover_now()) > 0.0f;
+        const bool minimized = window_.minimized();
         const FramePace pace = frame_pace(max_fps, background, focused, light_screen, minimized);
         if (metal) {
             if (light_screen) {
@@ -247,20 +283,22 @@ int ClientApp::run() {
         perf_ui_.mark(FramePhase::Sleep);
         if (!opts_.screenshot.empty() && opts_.frames && frame == opts_.frames - 1) display_.request_screenshot(opts_.screenshot);
         screenshot_this_frame_ = false;
-        if (window_.input().key_pressed[0xb7] && print_screen_takes_screenshot()) take_screenshot();
+        if (window_.input().key_pressed[0xb7] && !(actions_ui_ && actions_ui_->diagnostic_capture_active()) &&
+            print_screen_takes_screenshot()) take_screenshot();
         change_asset_folder_at_login();
-        if (window_.take_close_request()) window_close_request();
+        if (window_.take_close_request() || launcher_quit_) window_close_request(std::exchange(launcher_quit_, false));
         // A close request held through a loading screen reaches the window procedure once a screen pumps messages.
         if (close_pending_ && screen_ != Screen::Loading) {
             close_pending_ = false;
-            window_close_request();
+            window_close_request(close_automated_);
         }
         // A close request's camp that a zone change ended: camped again once the next zone shows (a deliberate
         // difference: the original's EnterZone ends it and stays open, app/close_camp.h).
         if (!conn_) close_camp_.reset();
-        else if (close_camp_.update(conn_->state(), screen_ == Screen::InGame && player_ready_)) {
+        else if (close_camp_.update(conn_->state(), screen_ == Screen::InGame && player_ready_,
+                                    camp_prompt_.open(), conn_->zone_change_pending())) {
             log::info("window close request: a zone change ended its camp; camping again in this zone");
-            window_close_request();
+            window_close_request(close_camp_.automated());
         }
         if (quit_) break;
         auto now = Clock::now();
@@ -332,7 +370,7 @@ int ClientApp::run() {
                       bench_ui.unchanged, bench_ui.kept, bench_ui.live, hud_skip_unchanged_ ? 1 : 0);
             log_memory("bench", true);
             bench_left_at = t;
-            window_close_request();
+            window_close_request(true);
         }
         if (bench_left_at && screen_ != Screen::InGame && !quit_) {
             // Out of the game without camp_finished: EQEmu camps a GM at once by dropping the session (link death),
@@ -366,6 +404,7 @@ int ClientApp::run() {
         core::frame_sections::Lap update_lap("update login, updater, add-ons");
         update_box_launch();
         update_box_child();
+        update_mq_import();
         update_updater();
         update_addons();
         refresh_ui_packs();
@@ -403,7 +442,8 @@ int ClientApp::run() {
                                conn_ && !conn_->waiting_for_port();
             actions_ui_->update_hotbar_paging(window_.input(), ready ? conn_.get() : nullptr);
         }
-        if (automation_) automation_->frame();
+        if (automation_) automation_->frame(showing_box());
+        update_pings();
         if (conn_ && screen_ == Screen::InGame && player_ready_ &&
             (conn_->state() == net::ConnectionState::InZone || conn_->state() == net::ConnectionState::Camping))
             show_zone_client_messages(true);
@@ -423,24 +463,38 @@ int ClientApp::run() {
         // Presentation hiding is local to play. Loading and pregame screens remain usable, and returning to
         // character selection/login starts with the interface visible again.
         if (screen_ != Screen::InGame && screen_ != Screen::Loading) ui_hidden_ = false;
+        if (camp_prompt_.open() && (!conn_ || screen_ != Screen::InGame || conn_->state() != net::ConnectionState::InZone ||
+                                    conn_->zone_change_pending() || conn_->player_status().dead || conn_->link_death()))
+            camp_prompt_.dismiss();
         ui_.set_visible(ui_shown(ui_hidden_, screen_ == Screen::InGame, zone_settling(),
-                                 ui_hidden_ && automation_ && automation_->plugin_consent().has_value()));
+                                 camp_prompt_.open() || (ui_hidden_ && automation_ && automation_->plugin_consent().has_value())));
         // The gamepad before the UI frame: its mode decides what ImGui gets from it (docs/gamepad.md).
         update_gamepad(dt);
+        // Scripted input (including a virtual pad) also drives a window in the background.
+        const bool cursor_overlay = accessibility_.find_cursor && ui_.visible() && !window_.input_blocked() &&
+                                    (window_.input().focused || input_script_);
+        ui_.set_cursor_overlay(cursor_overlay);
+        if (!cursor_overlay) cursor_hotkey_.request_capture(0);
         // /safelock: the windows get no mouse while the interface is locked (__ProcessMouseEvents).
         // Behind the loading screen (zone_settle_) neither do they, except to answer a native plugin question: the
         // loading screen is then a window over the others (ui::loading_overlay), which takes their presses.
         ui_.set_mouse_locked(ui_mouse_locked(conn_ && screen_ == Screen::InGame, conn_ && conn_->interface_locked(),
                                              zone_settling(), automation_ && automation_->plugin_consent().has_value()));
-        if (actions_ui_ && (screen_ != Screen::InGame || !player_ready_ || zone_settling()))
+        if (actions_ui_ && (screen_ != Screen::InGame || !player_ready_ || zone_settling())) {
             actions_ui_->discard_hotbar_bindings();
+            actions_ui_->cancel_diagnostic_capture();
+        }
+        if (actions_ui_ && !ui_.visible()) actions_ui_->cancel_diagnostic_capture();
         HudFrameSample hud_sample; // this frame, for "HUD refresh" and /debug_hudstats (hud_meter_)
         HudCacheInputs cache_in;
         cache_in.refresh_fps = ui_refresh_fps_;
         cache_in.ui_visible = ui_.visible();
         cache_in.in_game = screen_ == Screen::InGame && player_ready_;
         cache_in.settling = zone_settling();
-        cache_in.modal = ui_host_.client_confirm || (automation_ && automation_->plugin_consent().has_value());
+        // The capture must be renewed by its window every frame, even with a capped HUD refresh rate.
+        cache_in.modal = camp_prompt_.open() || ui_host_.client_confirm ||
+                         (automation_ && automation_->plugin_consent().has_value()) ||
+                         cursor_hotkey_.capture_status() != 0 || (actions_ui_ && actions_ui_->diagnostic_capture_active());
         cache_in.cache_supported = display_.hud_cache_supported();
         const bool cached_hud = hud_cache_used(cache_in);
         bool draw_hud = true;
@@ -537,6 +591,8 @@ int ClientApp::run() {
             conn_->smooth_vehicles(dt);
         }
         if (screen_ == Screen::InGame && player_ready_) update_player(dt);
+        const bool looking = screen_ == Screen::InGame && player_ready_ && mouse_look_.active;
+        cursor.update(cursor_overlay && !looking, std::exchange(cursor_pulse_, false), now);
         if (const game::Spawn* me = conn_ && screen_ == Screen::InGame ? conn_->world().player() : nullptr) {
             // The player's own movement and turns, for the HUD windows that show a location or a direction.
             const std::pair<glm::vec3, float> pose{me->position, me->heading};
@@ -623,7 +679,7 @@ int ClientApp::run() {
         }
         update_lap.mark("in-game UI state");
         // Ctrl+Shift+D: the developer windows (info panel, spawn list, "Lua UI") on or off.
-        if (draw_hud && !(actions_ui_ && actions_ui_->hotbar_binding_capture()) &&
+        if (draw_hud && !(actions_ui_ && (actions_ui_->hotbar_binding_capture() || actions_ui_->diagnostic_capture_active())) &&
             ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D)) {
             game_view_.dev_windows = !game_view_.dev_windows;
             if (lua_ui_) lua_ui_->set_show_control(game_view_.dev_windows);
@@ -672,6 +728,7 @@ int ClientApp::run() {
                 bench_ui_frame.lua_bytes = allocated;
             }
         }
+        cursor_hotkey_.finish_frame();
         lap.begin("market confirmation, loading overlay");
         if (draw_hud && ui_.visible() && screen_ == Screen::InGame && conn_) market_ui_.draw_confirmation_fallback(*conn_);
         if (draw_hud)
@@ -682,9 +739,21 @@ int ClientApp::run() {
             ui::loading_overlay(loading_view_);
         // Its own rows: the scripts' and plugins' windows (and theirs inside it, "Script ..." and "Plugin ...").
         lap.mark("market confirmation, loading overlay", "plugins and scripts imgui");
-        if (draw_hud && automation_ && ui_.visible()) automation_->imgui(game_view_.dev_windows);
+        if (draw_hud && automation_ && ui_.visible() && !showing_box()) automation_->imgui(game_view_.dev_windows);
+        if (draw_hud && ui_.visible() && pings_.player) draw_ping_controls();
         lap.mark("plugins and scripts imgui", "client questions, input script");
         if (draw_hud && ui_.visible()) addon_policy_window();
+        if (draw_hud && camp_prompt_.open() && conn_ && !ui_host_.client_confirm && !zone_settling()) {
+            const bool enabled = config_.get_bool("game.temporary_item_warning", true);
+            bool choice = enabled;
+            const auto answer = camp_prompt_.draw(conn_->inventory(), ui_textures_.get(), choice,
+                                                  conn_->bank_live() ? nullptr : &conn_->bank_seen(), conn_->bank_view_revision());
+            if (enabled != choice) set_option_value("temporary_item_warning", choice);
+            if (answer) {
+                conn_->confirm_camp(answer->kind);
+                if (answer->window_close && conn_->state() == net::ConnectionState::Camping) close_camp_.camped();
+            }
+        }
         // A permanent action asked under an interface Hailstone does not ship: the client's own question, drawn
         // whether or not the interface draws ConfirmationDialogBox (UiHost::client_confirm).
         if (draw_hud) draw_client_confirm(ui_host_);
@@ -713,6 +782,8 @@ int ClientApp::run() {
             if (zone_renderer_) perf.zone = &zone_renderer_->stats();
             if (actor_renderer_) perf.actors = &actor_renderer_->stats();
             if (world_objects_ && world_objects_->renderer()) perf.objects = &world_objects_->renderer()->stats();
+            if (grass_ && portable_flora_) perf.grass = &portable_flora_->stats();
+            else if (grass_ && flora_renderer_) perf.grass = &flora_renderer_->stats();
             perf.conn = conn_.get();
             perf.gpu = &display_;
             perf.shared_files = game_.shared_file_cache().get();
@@ -765,6 +836,7 @@ int ClientApp::run() {
             }
         }
         const bool pre_game = pre_game_scene();
+        if (stream_options_.enabled || stream_window_.is_open()) update_stream_output(in_world, pre_game, minimized);
         lap.mark("pre-game", "sky hour, environment");
         const float world_hour = pre_game ? pre_game_hour_ : sky_clock_.hour(t);
         float sky_hour = world_hour;
@@ -863,6 +935,7 @@ int ClientApp::run() {
             }
         }
         lap.mark("fire lights", "particles");
+        if (night_life_) night_life_->prepare();
         if (switch_particles_ && in_world && conn_) {
             if (hidden_objects_.empty()) {
                 switch_particles_->reconcile(conn_->doors());
@@ -965,12 +1038,19 @@ int ClientApp::run() {
             lap.restart();
         };
         const auto scene = [&](render::FrameTarget& target) {
+            if (stream_session_.epoch()) record_stream_output(target, tick);
             if (target.draws) draw_portable(scene_frame, target, lap);
             else record_scene(scene_frame, *target.recording, lap);
         };
         const auto overlay = [&](render::FrameTarget& target) {
             lap.begin("ImGui render");
-            if (draw_hud && in_game && ui_.visible()) draw_nameplate_personal(ui_host_);
+            draw_nameplate_personal(ui_host_, personal_fade_, draw_hud, in_game && ui_.visible(), paint_at);
+            if (cursor_overlay) {
+                // A remote popup hides the input position from the display's own windows.
+                const auto& in = window_.input();
+                const auto pos = box_input_.mouse() ? ImVec2(in.mouse_x, in.mouse_y) : ui::CursorLocator::position();
+                cursor.draw(*ui_.foreground_draw_list(), pos, accessibility_, ui_.scale(), now);
+            }
             const auto ui_record_start = opts_.bench_frames ? Clock::now() : Clock::time_point{};
             if (target.draws) target.hud = ui_.render(*target.draws, cached_hud);
             else ui_.render(*target.recording, cached_hud);
@@ -1064,11 +1144,19 @@ int ClientApp::run() {
         if (display_.portable()) weather_.discard_particle_steps();
         if (metal && outcome->submitted) ++pace_draws;
         if (in_game && automation_ && !display_.portable()) automation_->world_finish(outcome->submitted, outcome->presented);
-        if (outcome->presented && !login_first_frame_logged_ && screen_ == Screen::Login && !login_window_hidden_) {
-            login_first_frame_logged_ = true;
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - process_start()).count();
-            log::info("login screen: first frame presented after {} ms (character scene: {})", elapsed,
-                      login_scene_complete(login_scene_in_ui_, login_scene_shown_) ? "yes" : "no");
+        if (outcome->presented && screen_ == Screen::Login) {
+            if (login_cover_.presented(login_cover_now())) {
+                const auto elapsed =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - process_start()).count();
+                log::info("login screen: black screen after {} ms", elapsed);
+            }
+            if (!login_first_frame_logged_ && !login_cover_.holding()) {
+                login_first_frame_logged_ = true;
+                const auto elapsed =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - process_start()).count();
+                log::info("login screen: first frame presented after {} ms (character scene: {})", elapsed,
+                          login_scene_complete(login_scene_in_ui_, login_scene_shown_) ? "yes" : "no");
+            }
         }
         perf_ui_.set_outcome(*outcome);
         perf_ui_.mark(FramePhase::Present);
@@ -1219,6 +1307,7 @@ void ClientApp::poll_debug_anipack() {
 }
 
 void ClientApp::retire_world_geometry() {
+    blank_stream_output();
     if (automation_) automation_->world_placement_cancel();
     world_anchors_.clear();
     clear_chat_bubbles();
@@ -1445,6 +1534,11 @@ void ClientApp::update_scene_particles(float dt, bool in_game, bool pre_game, co
             return !classic_reach || glm::dot(center - eye, ahead) - radius <= 500.0f;
         };
         collect_effect_actors(world, *actors, in_view, actor_emitter_list_, actor_glow_list_);
+        const auto fade = camera_fade_state_.view();
+        if (fade.state) {
+            for (auto& actor : actor_emitter_list_) actor.fade = fade.get(actor.id);
+            for (auto& actor : actor_glow_list_) actor.fade = fade.get(actor.id);
+        }
 
         const WorldObjects* objects = in_game ? world_objects_.get() : nullptr;
         if (objects) {

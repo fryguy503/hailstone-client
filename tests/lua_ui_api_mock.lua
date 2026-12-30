@@ -32,6 +32,7 @@ local descriptors = {
   {"BuffOverlay", "buffs", "Overlay", "function", 0, false},
   {"BuffSlot", "buffs", "Slot", "function", 0, false},
   {"AltCurrencies", "character", "AltCurrencies", "function", 0, false},
+  {"AssistMismatch", "character", "AssistMismatch", "function", 0, false},
   {"ClassName", "character", "ClassName", "function", 0, false},
   {"ClassNamesRevision", "character", "ClassNamesRevision", "function", 0, false},
   {"Gauge", "character", "Gauge", "function", 0, true},
@@ -250,6 +251,7 @@ local descriptors = {
   {"AtlasTexture", "map", "AtlasTexture", "function", 0, false},
   {"MapAutoZ", "map", "AutoZ", "function", 2, false},
   {"MapAutoZHide", "map", "AutoZHide", "function", 2, false},
+  {"MapBreadcrumbTrail", "map", "BreadcrumbTrail", "function", 2, false},
   {"MapClickTarget", "map", "ClickTarget", "function", 4, false},
   {"DrawMap", "map", "Draw", "function", 0, false},
   {"DrawAtlas", "map", "DrawAtlas", "function", 0, false},
@@ -356,11 +358,17 @@ local descriptors = {
   {"ClassColor", "settings", "ClassColor", "function", 0, false},
   {"ClassColorPick", "settings", "ClassColorPick", "function", 2, false},
   {"ClassColorReset", "settings", "ClassColorReset", "function", 2, false},
+  {"KeyDiagnosticAction", "settings", "KeyDiagnosticAction", "function", 2, false},
+  {"KeyDiagnosticCount", "settings", "KeyDiagnosticCount", "function", 2, false},
+  {"KeyDiagnosticTarget", "settings", "KeyDiagnosticTarget", "function", 2, false},
+  {"KeyDiagnostics", "settings", "KeyDiagnostics", "function", 2, false},
   {"Option", "settings", "Option", "function", 0, false},
   {"OptionChoices", "settings", "OptionChoices", "function", 0, false},
   {"PlaySoundTest", "settings", "PlaySoundTest", "function", 0, false},
   {"SetOption", "settings", "SetOption", "function", 2, false},
+  {"SetSpeechText", "settings", "SetSpeechText", "function", 2, false},
   {"SetUiIni", "settings", "SetUiIni", "function", 2, false},
+  {"SpeechText", "settings", "SpeechText", "function", 0, false},
   {"UiIni", "settings", "UiIni", "function", 0, false},
   {"SocialColors", "socials", "Colors", "function", 0, false},
   {"CurrentSocial", "socials", "Current", "function", 0, false},
@@ -372,12 +380,18 @@ local descriptors = {
   {"SlashCommands", "socials", "SlashCommands", "function", 0, false},
   {"StopSocial", "socials", "Stop", "function", 8, false},
   {"SocialToCursor", "socials", "ToCursor", "function", 8, false},
+  {"BindClickCast", "spells", "BindClickCast", "function", 2, false},
   {"SpellBook", "spells", "Book", "function", 0, false},
   {"SpellBookClick", "spells", "BookClick", "function", 8, false},
+  {"SpellBookDelete", "spells", "BookDelete", "function", 8, false},
   {"SpellBookMemorize", "spells", "BookMemorize", "function", 8, false},
   {"SpellBookState", "spells", "BookState", "function", 0, false},
   {"SpellBookSwap", "spells", "BookSwap", "function", 8, false},
   {"ButtonCoolDown", "spells", "ButtonCoolDown", "function", 0, false},
+  {"CaptureClickCast", "spells", "CaptureClickCast", "function", 2, false},
+  {"ClickCastFrame", "spells", "ClickCastFrame", "function", 141, false},
+  {"ClickCastMember", "spells", "ClickCastMember", "function", 12, false},
+  {"ClickCasting", "spells", "ClickCasting", "function", 0, false},
   {"CoolDownColor", "spells", "CoolDownColor", "function", 0, false},
   {"DeleteSpellSet", "spells", "DeleteSet", "function", 2, false},
   {"SpellDetails", "spells", "Details", "function", 0, false},
@@ -390,6 +404,7 @@ local descriptors = {
   {"SpellIcon", "spells", "Icon", "function", 0, false},
   {"MemorizeSpellSet", "spells", "MemorizeSet", "function", 8, false},
   {"SaveSpellSet", "spells", "SaveSet", "function", 2, false},
+  {"SetClickCasting", "spells", "SetClickCasting", "function", 2, false},
   {"SpellSets", "spells", "Sets", "function", 0, false},
   {"ShowSpell", "spells", "Show", "function", 2, false},
   {"SpellSlotLines", "spells", "SlotLines", "function", 0, false},
@@ -455,7 +470,7 @@ return function(root)
     end
     return value
   end
-  local API, modules = {version={major=1,minor=33}}, {}
+  local API, modules = {version={major=1,minor=36}}, {}
   for _, row in ipairs(descriptors) do
     local module = modules[row[2]]
     if not module then module={};modules[row[2]]=module end
@@ -496,7 +511,7 @@ return function(root)
       if member~=nil then local row=modules[module][member];return row and describeMember(row) or nil end
       return describeModule(module)
     end
-    local names,result={}, {version={major=1,minor=33},modules={}}
+    local names,result={}, {version={major=1,minor=36},modules={}}
     for name in pairs(modules) do names[#names+1]=name end
     table.sort(names)
     for _, name in ipairs(names) do result.modules[#result.modules+1]=describeModule(name) end

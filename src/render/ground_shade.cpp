@@ -78,8 +78,7 @@ void ground_shade_instances(const GroundShadeCamera& camera, std::span<const Gro
         lo = glm::max(lo, glm::vec2(-1.0f));
         hi = glm::min(hi, glm::vec2(1.0f));
         if (lo.x >= hi.x || lo.y >= hi.y) continue;
-        out.push_back({glm::vec4(lo, hi), glm::vec4(feet, s.radius),
-                       glm::vec4(s.height, kGroundShadeStrength * near_share, 0.0f, 0.0f)});
+        out.push_back({glm::vec4(feet, s.radius), glm::vec4(s.height, kGroundShadeStrength * near_share, 0.0f, 0.0f)});
     }
     const auto nearer = [](const GroundShadeInstance& a, const GroundShadeInstance& b) {
         return glm::dot(glm::vec3(a.feet), glm::vec3(a.feet)) < glm::dot(glm::vec3(b.feet), glm::vec3(b.feet));

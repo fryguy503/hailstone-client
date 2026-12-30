@@ -329,19 +329,4 @@ bool LoginSceneGate::note(const LoginSceneWish& wish) {
     return wish.on && wish.idle && wish.picked && !wish.has_look;
 }
 
-bool LoginHoldGate::holding(const LoginHoldWish& wish, double since_start) {
-    if (release_ != LoginHoldRelease::None) return false;
-    const auto release = [&](LoginHoldRelease why) {
-        release_ = why;
-        return false;
-    };
-    if (!login_hold_start(wish.normal_start, wish.option_on, wish.has_look, wish.setup))
-        return release(LoginHoldRelease::NotWanted);
-    if (wish.scene_shown) return release(LoginHoldRelease::SceneShown);
-    if (wish.scene_failed) return release(LoginHoldRelease::SceneFailed);
-    if (wish.device_lost) return release(LoginHoldRelease::DeviceLost);
-    if (since_start >= timeout_) return release(LoginHoldRelease::Timeout);
-    return true;
-}
-
 } // namespace hailstone::app

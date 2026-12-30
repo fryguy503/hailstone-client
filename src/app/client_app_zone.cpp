@@ -52,6 +52,17 @@ void ClientApp::set_classic_options(render::ZoneRenderOptions& options) const {
     options.classic_detail = config_.get_bool("display.classic_detail", ultra);
 }
 
+float ClientApp::flora_zoom(bool in_game, float dt) {
+    // The distance asked for, not where a wall holds the camera: the grass would come and go along it.
+    const bool first_person = !in_game || (!iso() && camera_type_ == game::kCameraFirstPerson);
+    const float zoom = first_person ? 0.0f
+                       : game::is_wheel_camera(camera_type_) ? camera_distance_
+                                                             : glm::distance(camera_.position, eye_position());
+    flora_zoom_ += (zoom - flora_zoom_) * (1.0f - std::exp(-8.0f * std::max(dt, 0.0f)));
+    if (std::abs(zoom - flora_zoom_) < 0.05f) flora_zoom_ = zoom;
+    return flora_zoom_;
+}
+
 ZoneInputs ClientApp::zone_inputs(const std::string& zone) {
     ZoneInputs in;
     in.zone = zone;
@@ -83,6 +94,7 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
     const bool login_scene = login_scene_loading_;
     log_memory("zone load: before unload");
     unload_zone(gpu_reload);
+    window_.pump_events();
     loaded_zone_name_ = short_name; // unload_zone clears it again, a failed load included
     daylight_fill_ = config_.get_bool("display.daylight_fill", ultra_preset()); // read here: drawn every frame
     if (audio_ && !gpu_reload) {
@@ -110,23 +122,26 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
             }
         if (gpu_reload) hooks.emitters = saved_emitters_; // kept until they are in: the load may end in between
         const bool wants_flora = config_.get_bool("display.zone_flora", true);
+        const std::optional<float> slope = flora_slope_grown_ = flora_slope_now();
         // A module that draws the zone builds the land below, and the plants wait for it (the lawn grows on it).
         const bool module_zone = display_.portable() && display_.portable()->draws_zone();
         hooks.land_ready = [&](PreparedZone& p) {
-            if (wants_flora && !module_zone) p.start_flora(game_, platform::flora_dir(), outdoor);
+            if (wants_flora && !module_zone) p.start_flora(game_, platform::flora_dir(), outdoor, slope);
         };
         // The zone without its GPU objects (app/zone_prepare.h). Its workers go on reading the zone while this thread
         // makes those below, and are waited for where their results are used: nothing changes the zone until then. On
         // an exception they are waited for as `prepared` goes, before the zone is unloaded.
         const auto inputs = zone_inputs(short_name);
         std::unique_ptr<PreparedZone> prepared;
-        // Begun when the server named the zone (start_zone_ahead), if it is still the one wanted.
-        if (hooks.emitters.empty()) prepared = zone_ahead_.take(inputs, hooks.land_ready);
-        else zone_ahead_.drop("the zone in use is made again");
-        if (!prepared)
-            prepared = prepare_zone(inputs, game_,
-                                    display_.portable() ? nullptr : choice_.scene().services().prepare_zone,
-                                    workers_.get(), hooks);
+        window_.pump_while([&] {
+            // Begun when the server named the zone (start_zone_ahead), if it is still the one wanted.
+            if (hooks.emitters.empty()) prepared = zone_ahead_.take(inputs, hooks.land_ready);
+            else zone_ahead_.drop("the zone in use is made again");
+            if (!prepared)
+                prepared = prepare_zone(inputs, game_,
+                                        display_.portable() ? nullptr : choice_.scene().services().prepare_zone,
+                                        workers_.get(), hooks);
+        });
         zone_ = std::move(prepared->zone);
         mark("zone prepared");
         zone_particles_ = std::move(prepared->particles);
@@ -136,11 +151,13 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
         else if (!render::build_for_device(display_, "ZoneParticles", [&] {
                 zone_particles_->make_renderer(render::SceneBindings::context(display_), game_, shader_dir_);
             })) return false;
+        window_.pump_events();
         if (auto* renderer = display_.portable())
             switch_particles_ = std::make_unique<SwitchParticles>(*renderer, game_, shader_dir_);
         else if (!render::build_for_device(display_, "SwitchParticles", [&] {
                 switch_particles_ = display_.make_scene<SwitchParticles>(game_, shader_dir_);
             })) return false;
+        window_.pump_events();
         switch_particles_->set_density(environment_particle_density_);
         if (conn_) {
             door_particles_.local_player = [this] {
@@ -177,6 +194,7 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
             if (!display_.portable() && !fire_renderer_ && !render::build_for_device(display_, "FireRenderer", [&] {
                     fire_renderer_ = display_.make_resource<render::FireRenderer>(shader_dir_);
                 })) return false;
+            window_.pump_events();
         }
         if (auto* renderer = display_.portable()) {
             // A module that draws the zone (rhi::kDrawsZone) is given the Vulkan renderer's build of it.
@@ -185,16 +203,22 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
             options.terrain_cache = terrain_cache_path(server_profile_.id, zone_->name);
             options.land_ready = [&](const std::shared_ptr<const render::HorizonBuild>& land) {
                 prepared->land = land;
-                if (wants_flora) prepared->start_flora(game_, platform::flora_dir(), outdoor);
+                if (wants_flora) prepared->start_flora(game_, platform::flora_dir(), outdoor, slope);
+            };
+            options.cancelled = [this] {
+                window_.pump_events();
+                return false;
             };
             portable_zone_ = std::make_unique<render::PortableZone>(*renderer, *zone_, &options);
+            window_.pump_events();
             // A build that never got as far as the land; nothing where the plants have started.
-            if (wants_flora) prepared->start_flora(game_, platform::flora_dir(), outdoor);
+            if (wants_flora) prepared->start_flora(game_, platform::flora_dir(), outdoor, slope);
         } else {
             if (!render::build_for_device(display_, "ZoneRenderer", [&] {
                     zone_renderer_ =
                         display_.make_resource<render::ZoneRenderer>(std::move(prepared->build), shader_dir_);
                 })) return false;
+            window_.pump_events();
             display_.reset_history(); // the temporal upscaler's history shows the last zone
             mark("zone renderer");
             try {
@@ -206,6 +230,7 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
                 if (automation_) automation_->world_unavailable();
                 log::warn("world geometry rendering unavailable in {}: {}", short_name, e.what());
             }
+            window_.pump_events();
             try {
                 if (!render::build_for_device(display_, "WorldDecalRenderer", [&] {
                         world_decal_renderer_ = display_.make_resource<render::WorldDecalRenderer>(shader_dir_);
@@ -214,6 +239,7 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
                 world_decal_renderer_.reset();
                 log::warn("world decal rendering unavailable in {}: {}", short_name, e.what());
             }
+            window_.pump_events();
         }
         point_shadows_.reset();
         lamp_plan_.lights_changed();
@@ -226,13 +252,13 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
         if (actor_emitters_) actor_emitters_->clear();
         for (auto& picker : actor_light_pickers_) picker.clear();
         if (actor_glows_) actor_glows_->clear();
-        prepared->collision_task.wait();
+        window_.pump_while([&] { prepared->collision_task.wait(); });
         collision_ = std::move(*prepared->collision);
         // Publish the visual mesh only once the GPU construction and both collision jobs have succeeded.
-        prepared->visual_task.wait();
+        window_.pump_while([&] { prepared->visual_task.wait(); });
         world_visual_collision_ = std::move(*prepared->visual);
         if (++world_collision_revision_ == 0) ++world_collision_revision_;
-        prepared->animated_task.wait();
+        window_.pump_while([&] { prepared->animated_task.wait(); });
         animated_objects_ = std::move(*prepared->animated);
         zone_animation_origin_ms_ = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start_time_).count());
@@ -241,17 +267,20 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
                       animated_objects_->part_count());
         mark("collision");
         if (conn_) conn_->reground(); // ground_npcs measured the spawns against no floor, or the last zone's
-        prepared->ladders_task.wait();
+        window_.pump_while([&] { prepared->ladders_task.wait(); });
         zone_ladders_ = std::move(prepared->ladders);
         if (nav_ && prepared->routes) nav_->take_routes(*collision_, &zone_->regions, std::move(*prepared->routes));
         mark("navigation");
-        prepared->probe_task.wait();
+        window_.pump_while([&] { prepared->probe_task.wait(); });
         ambient_probe_ = std::move(*prepared->probe);
         mark("ambient probe");
         probe_blend_.reset();
         world_detail_ = {};
         // The last worker that reads the zone: from here on it may change again.
-        prepared->flora.finish(*zone_);
+        window_.pump_while([&] { prepared->flora.finish(*zone_); });
+        // A zone with flora of its own takes only the fireflies and wisps of its rules file.
+        if (!zone_->flora.empty() && !zone_->flora.grower)
+            zone_->flora.night = assets::load_night_life_rules(platform::flora_dir(), zone_->name, outdoor);
         mark("flora");
         flora_renderer_.reset();
         portable_flora_.reset();
@@ -263,6 +292,16 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
         } else if (!zone_->flora.empty() && !render::build_for_device(display_, "FloraRenderer", [&] {
                 flora_renderer_ = display_.make_resource<render::FloraRenderer>(*zone_, shader_dir_);
             })) return false;
+        window_.pump_events();
+        night_life_.reset();
+        if (!zone_->flora.empty() && !zone_->flora.night.empty()) {
+            if (auto* renderer = display_.portable())
+                night_life_ = std::make_unique<NightLife>(*renderer, game_, shader_dir_);
+            else if (!render::build_for_device(display_, "NightLife", [&] {
+                    night_life_ = display_.make_scene<NightLife>(game_, shader_dir_);
+                })) return false;
+            window_.pump_events();
+        }
         // The grass keeps off the server's doors and objects and the campfires as well as the zone's own objects.
         flora_campfires_.clear();
         if (world_objects_) world_objects_->take_flora_changes(); // the last zone's: no tile is grown yet
@@ -271,6 +310,7 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
         // The land round the zone, for a module that does not draw the zone itself.
         if (auto* renderer = display_.portable(); renderer && !(portable_zone_ && portable_zone_->draws_itself()))
             portable_horizon_ = std::make_unique<render::PortableHorizon>(*renderer, *zone_);
+        window_.pump_events();
         mark("flora renderer");
         // Zone-line boxes under the terrain (a client addition, game/zone_lines.h): walking over them fires them.
         zone_line_.set_buried(game::find_buried_zone_lines(zone_->regions, *collision_));
@@ -278,14 +318,16 @@ bool ClientApp::load_zone_scenery(const std::string& short_name, bool gpu_reload
             log::info("zone line {} (box {}) is buried: box z {:.1f}..{:.1f}, ground {:.1f}..{:.1f} over it ({} of {} samples); "
                       "the fallback fires over its footprint up to z {:.1f}",
                       b.tag, b.region, b.box_lo_z, b.box_hi_z, b.ground_lo, b.ground_hi, b.covered, b.samples, b.top_z);
-        // --load-stall: a slow disk or a busy machine; the network must ride it out.
-        if (opts_.load_stall_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(opts_.load_stall_ms));
+        // --load-stall: a slow disk or a busy machine; the network must ride it out, and the window answers the system
+        // while the wait runs.
+        if (opts_.load_stall_ms > 0)
+            window_.pump_while([&] { std::this_thread::sleep_for(std::chrono::milliseconds(opts_.load_stall_ms)); });
         // The renderer, the visual collision mesh and the flora have read the smoothed ground; nothing reads it
         // after this. Here, at the end of the load, as handing its memory back takes some milliseconds.
         assets::release_drawn_ground(*zone_);
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
         log::info("zone {} loaded from {}.{} in {} ms ({} triangles)", short_name, zone_->name,
-                  zone_->from_eqg ? "eqg" : "s3d", ms, zone_renderer_ ? zone_renderer_->stats().triangles : 0);
+                  zone_->native_world ? "hszone" : zone_->from_eqg ? "eqg" : "s3d", ms, zone_renderer_ ? zone_renderer_->stats().triangles : 0);
     } catch (const std::exception& e) {
         // Missing or malformed zone files: stay connected without scenery.
         log::warn("cannot load zone {}: {}", short_name, e.what());
@@ -305,7 +347,8 @@ bool ClientApp::load_zone_actors(const std::string& short_name) {
     try {
         // The spawns ask for their models from here on, in the order that suits them.
         models_ahead_.request_stop();
-        auto library = characters_.library_for_zone(game_, short_name);
+        std::shared_ptr<const assets::CharacterLibrary> library;
+        window_.pump_while([&] { library = characters_.library_for_zone(game_, short_name); });
         ui_host_.char_library = nullptr; // the old renderer's library goes with it
         if (auto* renderer = display_.portable()) {
             portable_actors_ = std::make_unique<render::PortableActors>(*renderer, library);
@@ -316,6 +359,7 @@ bool ClientApp::load_zone_actors(const std::string& short_name) {
                 })) return false;
             ui_host_.char_library = &actor_renderer_->library();
         }
+        window_.pump_events();
         actor_library_ = library;
         apply_hero_forge_filter(); // the Options window's setting, over the library's initial filter
     } catch (const std::exception& e) {
@@ -346,6 +390,7 @@ void ClientApp::load_zone(const std::string& short_name, bool gpu_reload) {
             // The procedural sky's setting: SkyString2 (not sent), else zone_short_name2 (RealRender_World @0x49d237).
             if (display_.portable()) load_precipitation();
             else if (!render::build_for_device(display_, "WeatherRenderer precipitation", [&] { load_precipitation(); })) return;
+            window_.pump_events();
             sky_state_.set_sky(z->zone_short_name2.empty() ? z->zone_short_name : z->zone_short_name2);
             player_light_.reset();
             emitter_view_proj_.reset(); // the last zone's view: every actor counts as in view until a frame is drawn
@@ -440,14 +485,15 @@ void ClientApp::set_zone_sky_model(std::uint8_t id) {
     portable_sky_.reset();
     if (id == 0 || (!zone_renderer_ && !portable_zone_) || !display_.can_build_scene()) return;
     try {
-        auto sky = assets::load_sky(game_, id);
+        const auto* sky_game = zone_ && zone_->native_world ? nullptr : &game_;
+        auto sky = assets::load_zone_sky(sky_game, id);
         if (!sky) {
             log::warn("{}: sky {} not found in sky.s3d", loaded_zone_name_, id);
         } else if (auto* renderer = display_.portable()) {
-            portable_sky_ = std::make_unique<render::PortableSky>(*renderer, *sky, &game_, zone_->name);
+            portable_sky_ = std::make_unique<render::PortableSky>(*renderer, *sky, sky_game, zone_->name);
         } else {
             render::build_for_device(display_, "SkyRenderer", [&] {
-                sky_renderer_ = display_.make_resource<render::SkyRenderer>(*sky, shader_dir_, &game_,
+                sky_renderer_ = display_.make_resource<render::SkyRenderer>(*sky, shader_dir_, sky_game,
                                                                       zone_ ? zone_->name : std::string(), &sky_cache_);
             });
         }
@@ -554,7 +600,10 @@ void ClientApp::update_zone_settle() {
     if (actor_renderer_) settle_frame_.actors_waiting = actor_renderer_->stats().undressed;
     if (portable_actors_) settle_frame_.actors_waiting = portable_actors_->ready() ? 0 : 1;
     if (world_objects_) settle_frame_.objects_waiting = world_objects_->visible_pending();
-    bool done = zone_settle_.update(settle_frame_, std::chrono::duration<double>(now - start_time_).count());
+    if (grass_ && portable_flora_) settle_frame_.grass_waiting = portable_flora_->close_waiting();
+    else if (grass_ && flora_renderer_) settle_frame_.grass_waiting = flora_renderer_->close_waiting();
+    const double elapsed = std::chrono::duration<double>(now - start_time_).count();
+    bool done = zone_settle_.update(settle_frame_, elapsed);
     settle_frame_ = {};
     loading_view_.detail = zone_settle_.detail();
     loading_view_.progress = 0.5f + 0.5f * zone_settle_.progress();
@@ -562,11 +611,27 @@ void ClientApp::update_zone_settle() {
     set_dressing_behind_loading_screen(false);
     auto ms = [](Clock::duration d) { return std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
     std::int64_t total = loading_since_ ? ms(now - *loading_since_) : -1;
+    std::string grass_note;
+    if (!grass_) {
+        grass_note = "; grass off";
+    } else if (!flora_renderer_ && !portable_flora_) {
+        grass_note = "; no grass here";
+    } else {
+        const std::size_t left = zone_settle_.grass_left();
+        const double waited = zone_settle_.grass_wait(elapsed);
+        if (left == 0 && waited == 0.0) {
+            grass_note = "; grass nearby ready";
+        } else {
+            grass_note = "; waited " + std::to_string(static_cast<long>(waited * 1000.0)) +
+                         " ms for the grass nearby";
+            if (left) grass_note += ", " + std::to_string(left) + " tiles still to grow";
+        }
+    }
     log::info("zone-in: loading screen up {} ms (zone loaded at {} ms, zone-in done at {} ms, then {} frames in {} ms, "
-              "{} appearances waiting at most{})",
+              "{} appearances waiting at most{}{})",
               total, zone_loaded_ms_, zone_in_ms_, zone_settle_.frames(),
               zone_in_ms_ >= 0 && total >= 0 ? total - zone_in_ms_ : -1, zone_settle_.most_waiting(),
-              zone_settle_.timed_out() ? "; timed out: " + zone_settle_.detail() : std::string());
+              zone_settle_.timed_out() ? "; timed out: " + zone_settle_.detail() : std::string(), grass_note);
     if (showing_box()) log_box_shown_time(total);
     finish_models_ahead();
     log_memory("zone-in: settled appearances", true);
@@ -616,11 +681,13 @@ void ClientApp::update_zone_settle() {
 void ClientApp::unload_zone(bool gpu_reload) {
     const bool was_login_scene = login_scene_loading_ || login_scene_loaded_;
     if (!gpu_reload) {
+        camp_prompt_.dismiss();
         staff_petition_open_ = false;
         staff_petition_window_ = {};
         soulmark_ui_ = {};
     }
     close_character_import();
+    close_settings_profiles(false);
     retire_world_geometry();
     if (zone_settling()) log::info("zone-in: the loading screen's wait cancelled (the zone unloaded)");
     zone_settle_.cancel();
@@ -674,6 +741,7 @@ void ClientApp::unload_zone(bool gpu_reload) {
     zone_particles_.reset(); // reads the zone's archives
     if (conn_) conn_->set_door_particles(nullptr);
     switch_particles_.reset();
+    night_life_.reset();
     zone_fires_.clear();
     zone_mesh_fires_.clear();
     login_scene_obstacles_.clear();
@@ -715,6 +783,7 @@ void ClientApp::unload_zone(bool gpu_reload) {
     vehicle_models_.clear();
     npc_bodies_.clear();
     head_look_near_.clear();
+    camera_fade_state_.clear();
     if (nav_) nav_->zone_unloaded();
     cancel_iso_clicks(); // the old zone's spawn, door or point must not be clicked in the next one
     collision_.reset();
@@ -1038,6 +1107,23 @@ constexpr std::size_t kBoltLights = 6;
 constexpr std::size_t kMovingFireLights = 8; // door and ground fires draw on the dynamic scene budget
 } // namespace
 
+void ClientApp::update_night_life(bool shows, bool outdoor, float hour, double seconds) {
+    if (!night_life_) return;
+    night_life_->clear();
+    // With the grass off they go too: they belong to it, and its tiles no longer follow the camera.
+    if (!shows || !grass_ || night_life_amount_ <= 0 || assets::is_water_type(camera_region_)) return;
+    render::NightLifeView view;
+    view.strength = render::night_life_strength(render::daylight(hour, outdoor).to_sun.z, outdoor, weather_look_);
+    if (view.strength <= 0.0f) return;
+    view.player = feet_;
+    view.seconds = seconds;
+    view.amount = static_cast<float>(night_life_amount_) / 100.0f;
+    night_swarms_.clear();
+    if (portable_flora_) portable_flora_->night_swarms(feet_, render::kNightLifeReach, night_swarms_);
+    else if (flora_renderer_) flora_renderer_->night_swarms(feet_, render::kNightLifeReach, night_swarms_);
+    night_life_->update(night_swarms_, zone_->flora.night, view);
+}
+
 render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, const render::Daylight& sky,
                                                 render::DynamicShadowLights* moving) const {
     std::vector<game::LightSource> carried; // the carried lights, kept apart for Carried Light Stacking
@@ -1106,6 +1192,9 @@ render::SceneLighting ClientApp::scene_lighting(const game::SceneLight& scene, c
                 dynamic.push_back(l);
                 if (moving) moving->spells.push_back(l);
             }
+        // The nearest fireflies' and wisps' faint lights. They cast no shadows.
+        if (night_life_ && dynamic_lights_)
+            for (const auto& l : night_life_->lights()) dynamic.push_back(l);
         if (actor_emitters_ && dynamic_lights_) {
             // The same modern glow as spell particles, following the model's posed effect nodes. A crowd's weapons
             // can give more than Character Effect Lights allows: the picker keeps the set steady
@@ -1317,15 +1406,39 @@ void ClientApp::apply_particle_densities() {
     apply_particle_set();
 }
 
+bool ClientApp::flora_slope_waits() const {
+    return grass_ && zone_ && conn_ && conn_->state() == net::ConnectionState::InZone && flora_slope_now() != flora_slope_grown_ &&
+           config_.get_bool("display.zone_flora", true);
+}
+
 std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (const int limit = render::quality_limit(name); limit >= 0)
         return render::shown_quality_choice(name, std::clamp(config_.get_int("display." + std::string(name), 0), 0, limit));
     // The advanced display window's shadow clip plane slider (0..100) and Radial Flora box (ShowGrass).
     if (name == "shadow_clip_plane") return shadow_clip_plane_;
     if (name == "grass") return grass_ ? 1 : 0;
-    // Hailstone: how far the flora is drawn, in units (render::FloraRenderer::set_reach).
+    // Hailstone: how far the flora but the lawn is drawn, in units (render::FloraRenderer::set_reach).
+    if (name == "night_life") return night_life_amount_;
     if (name == "flora_distance") return static_cast<int>(std::lround(flora_reach_));
     if (name == "grass_density") return grass_density_;
+    if (name == "grass_density_far") return grass_density_far_;
+    if (name == "grass_full_distance") return grass_full_distance_;
+    if (name == "grass_far_start") return grass_far_start_;
+    if (name == "grass_far_end") return grass_far_end_;
+    for (const auto& field : kGrassFineFields)
+        if (name == field.option) return grass_fine_.*field.value;
+    if (name == "grass_fill_angle") return grass_fill_angle_;
+    if (name == "grass_slope_limit") return grass_slope_limit_;
+    if (name == "grass_slope_fade") return grass_slope_fade_;
+    if (name == "grass_fade_amount") return grass_fade_amount_;
+    if (name == "grass_fade_length") return grass_fade_length_;
+    if (name == "grass_moss_height") return grass_moss_height_;
+    if (name == "grass_length") return grass_length_;
+    if (name == "grass_length_far") return grass_length_far_;
+    // The Grass preset the sliders match (option_choices "grass_tweaks"), its size Custom.
+    if (name == "grass_tweaks") return static_cast<int>(grass_tweak_preset(grass_tweaks()));
+    if (auto look = lawn_look_; const float* share = render::lawn_look_option(name, look).share)
+        return static_cast<int>(std::lround(*share * 100.0f));
     // Hailstone: the tier this computer is (render/graphics_tier.h): 0 Low, 1 Medium, 2 High; Options > Graphics'
     // Detect applies it (set_display_option "detect_graphics").
     if (name == "gpu_tier") {
@@ -1353,8 +1466,9 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
     if (name == "upscale_quality")
         return static_cast<int>(render::upscale_quality_for(
             std::clamp(config_.get_int("display.render_scale", 100), render::kMinRenderScalePercent, 100)));
-    // 0 Off, 1 FSR 1 (spatial), 2 temporal, 3 FSR 3.1, 4 on the installed upscaler providers (render/temporal.h
-    // upscaler_choice, option_choices "upscaler_providers"); as saved, which shows at the next start.
+    // 0 Off, -1 Fast, 1 FSR 1 (spatial), 2 temporal, 3 FSR 3.1, 4 on the installed upscaler providers
+    // (render/temporal.h upscaler_choice, option_choices "upscaler_providers"); as saved, which shows at the next
+    // start. Fast is only offered where fast_upscale_available (Vulkan).
     if (name == "active_upscaler") {
         if (display_.portable()) return 0;
         if (const auto* provider = display_.active_upscaler_provider()) {
@@ -1365,18 +1479,31 @@ std::optional<int> ClientApp::display_option(std::string_view name) const {
         }
         const auto mode = display_.scene_options().upscaler;
         if (mode == render::Upscaler::Fsr1 && display_.scene_options().render_scale >= 1.0f) return 0;
+        if (mode == render::Upscaler::Fsr1 && display_.scene_options().fast_upscale) return render::kFastUpscaleChoice;
         return mode == render::Upscaler::Fsr3 ? 3 : mode == render::Upscaler::Fsr1 ? 1 : 2;
     }
-    if (name == "upscaler")
-        return render::upscaler_choice(config_.get_string("display.upscaler", "off"),
-                                       upscaler_providers());
+    // 1 where Fast can run (Vulkan), else absent from the Options window.
+    if (name == "fast_upscale") {
+        if (fast_upscale_available()) return 1;
+        return std::nullopt;
+    }
+    if (name == "upscaler") {
+        const int choice = render::upscaler_choice(config_.get_string("display.upscaler", "off"), upscaler_providers());
+        if (choice == render::kFastUpscaleChoice && !fast_upscale_available()) return 1;
+        return choice;
+    }
     if (name == "distance_blur") return config_.get_bool("display.distance_blur", true) ? 1 : 0;
     if (name == "ray_light") return config_.get_bool("display.ray_light", false) ? 1 : 0;
     // Hailstone: Options > Graphics' Apply (app/graphics_apply.h): 0 nothing waits, 1 Apply makes the renderer again
     // with the saved sample count, upscaler, quality set and ray-traced light, 2 they wait for a restart (safe
     // graphics after lost devices); the Applies made so far, for the window's notes; and 1 when the
     // last one was undone after a lost device.
-    if (name == "apply_graphics") return static_cast<int>(graphics_apply_now());
+    // 1 too where only the grass waits for a new Slope Limit.
+    if (name == "apply_graphics") {
+        const GraphicsApply state = graphics_apply_now();
+        return static_cast<int>(state == GraphicsApply::None && flora_slope_waits() ? GraphicsApply::Ready : state);
+    }
+    if (name == "grass_slope_waits") return flora_slope_waits() ? 1 : 0;
     if (name == "graphics_applied") return graphics_applies_;
     if (name == "graphics_reverted") return graphics_reverted_ ? 1 : 0;
     // The zone's depth pre-pass (render/zone_renderer.h set_depth_prepass), on by default; switched at once.
@@ -1465,7 +1592,9 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
     }
     if (name == "apply_graphics") {
         // Options > Graphics' Apply: the renderer made again at the top of the next frame (recover_device).
-        if (value != 0) request_graphics_apply();
+        // It loads the zone again, which grows the grass by a new Slope Limit; that alone needs only the zone.
+        if (value != 0 && graphics_apply_now() == GraphicsApply::None) flora_reload_ = flora_reload_ || flora_slope_waits();
+        else if (value != 0) request_graphics_apply();
         return true;
     }
     if (const int limit = render::quality_limit(name); limit >= 0) {
@@ -1497,15 +1626,90 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
         save_config_soon();
         return true;
     }
+    if (name == "night_life") {
+        night_life_amount_ = std::clamp(value, 0, render::kMaxNightLife);
+        config_.set_int("display.night_life", night_life_amount_);
+        save_config_soon();
+        return true;
+    }
     if (name == "flora_distance") {
         flora_reach_ = std::clamp(static_cast<float>(value), render::kFloraReach, render::kMaxFloraReach);
         config_.set_int("display.flora_distance", static_cast<int>(std::lround(flora_reach_)));
         save_config_soon();
         return true;
     }
-    if (name == "grass_density") {
-        grass_density_ = render::grass_density_percent(value);
-        config_.set_int("display.grass_density", grass_density_);
+    if (const auto o = render::lawn_look_option(name, lawn_look_); o.share) {
+        *o.share = std::clamp(static_cast<float>(value) / 100.0f, o.least, o.most);
+        config_.set_int("display." + std::string(name), static_cast<int>(std::lround(*o.share * 100.0f)));
+        save_config_soon();
+        return true;
+    }
+    if (name == "grass_tweaks") {
+        choose_grass_tweaks(value);
+        return true;
+    }
+    if (name == "grass_length" || name == "grass_length_far") {
+        int& length = name == "grass_length" ? grass_length_ : grass_length_far_;
+        length = render::grass_length_percent(value);
+        config_.set_int("display." + std::string(name), length);
+        save_config_soon();
+        return true;
+    }
+    if (name == "grass_moss_height") {
+        grass_moss_height_ = render::moss_grass_height(value);
+        config_.set_int("display.grass_moss_height", grass_moss_height_);
+        save_config_soon();
+        return true;
+    }
+    if (name == "grass_fade_amount" || name == "grass_fade_length") {
+        int& percent = name == "grass_fade_amount" ? grass_fade_amount_ : grass_fade_length_;
+        percent = render::grass_fade_percent(value);
+        config_.set_int("display." + std::string(name), percent);
+        save_config_soon();
+        return true;
+    }
+    if (name == "grass_slope_fade") {
+        grass_slope_fade_ = render::slope_fade_distance(value);
+        config_.set_int("display.grass_slope_fade", grass_slope_fade_);
+        save_config_soon();
+        return true;
+    }
+    if (name == "grass_slope_limit") {
+        grass_slope_limit_ = assets::flora_slope_limit(value);
+        config_.set_int("display.grass_slope_limit", grass_slope_limit_);
+        save_config_soon();
+        return true;
+    }
+    if (name == "grass_fill_angle") {
+        grass_fill_angle_ = render::fill_start_angle(value);
+        config_.set_int("display.grass_fill_angle", grass_fill_angle_);
+        save_config_soon();
+        return true;
+    }
+    if (name == "grass_full_distance" || name == "grass_far_start") {
+        if (name == "grass_full_distance") grass_full_distance_ = render::grass_full_distance(value);
+        else grass_far_start_ = render::grass_far_start(value);
+        config_.set_int("display." + std::string(name), name == "grass_full_distance" ? grass_full_distance_ : grass_far_start_);
+        save_config_soon();
+        return true;
+    }
+    for (const auto& field : kGrassFineFields) {
+        if (name != field.option) continue;
+        grass_fine_.*field.value = std::clamp(value, field.least, field.most);
+        config_.set_int("display." + std::string(name), grass_fine_.*field.value);
+        save_config_soon();
+        return true;
+    }
+    if (name == "grass_far_end") {
+        grass_far_end_ = render::grass_far_end(value);
+        config_.set_int("display.grass_far_end", grass_far_end_);
+        save_config_soon();
+        return true;
+    }
+    if (name == "grass_density" || name == "grass_density_far") {
+        if (name == "grass_density") grass_density_ = render::grass_density_percent(value);
+        else grass_density_far_ = render::grass_far_density_percent(value);
+        config_.set_int("display." + std::string(name), name == "grass_density" ? grass_density_ : grass_density_far_);
         save_config_soon();
         return true;
     }
@@ -1685,7 +1889,7 @@ bool ClientApp::set_display_option(std::string_view name, int value) {
         config_.set_int("display.render_scale", percent);
     } else if (name == "upscaler") {
         // Taken at start-up, as display.msaa: the temporal upscaler draws with one sample. Off's full size and no
-        // frame generation apply at once (apply_scene_options).
+        // frame generation apply at once (apply_scene_options), and so does Fast (-1 -> "fast").
         config_.set("display.upscaler",
                     render::upscaler_choice_name(value, upscaler_providers()));
     } else if (name == "zone_light") {

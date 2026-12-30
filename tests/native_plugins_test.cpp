@@ -1586,6 +1586,159 @@ TEST_CASE("native plugins: AddCommand needs 'commands'") {
     CHECK(denied);
 }
 
+TEST_CASE("native plugins: built-in Beacon replaces only the optional player copy") {
+    Host h;
+    fs::path beacon = h.plugin_dir / "BeAcOn";
+    beacon.replace_extension(h.file.extension());
+    fs::rename(h.file, beacon); // the example library in this test's scratch directory
+    h.file = beacon;
+    h.approve(plugin::kCapAll);
+    const auto original = h.hash();
+    plugin::Ceiling entry{plugin::FileKind::Plugin, original, plugin::kCapAll, "beacon",
+                          "fryguy503/hailstone-beacon@v0.2.3", true, true, h.file};
+    h.policy.set_ceilings({entry});
+    int native_calls = 0;
+    h.plugins->set_beacon_command([&](std::string_view) { ++native_calls; });
+    SUBCASE("built-in pings start off, so an installed add-on loads") {
+        h.plugins->policy_changed({"beacon"});
+        CHECK(h.plugins->loaded("beacon"));
+        CHECK(h.plugins->legacy_beacon_active());
+    }
+    h.world.conn->change_client_option(game::ClientOption::PingEnabled, 1);
+    SUBCASE("a host without the native command still loads the plugin") {
+        h.plugins->set_beacon_command({});
+        h.plugins->policy_changed({"beacon"});
+        CHECK(h.plugins->loaded("beacon"));
+        CHECK_FALSE(h.plugins->legacy_beacon_active());
+    }
+    SUBCASE("character options after autoload hand the aliases to the add-on until native pings return") {
+        h.plugins->policy_changed({"BEACON"});
+        REQUIRE_FALSE(h.plugins->loaded("beacon"));
+        h.world.conn->change_client_option(game::ClientOption::PingEnabled, 0);
+        h.plugins->sync_beacon();
+        REQUIRE(h.plugins->legacy_beacon_active());
+        // Register as the example library's guest, the way Beacon checks and takes each free name.
+        const auto guest = h.hooks.command_owner("/hello");
+        REQUIRE(guest.has_value());
+        REQUIRE(h.hooks.is_guest(*guest));
+        int plugin_calls = 0;
+        for (const auto* name : {"/beacon", "/ping", "/pings"}) {
+            REQUIRE_FALSE(h.hooks.has_command(name));
+            REQUIRE(h.hooks.add_command(*guest, name, [&](std::string_view) { ++plugin_calls; }));
+            h.run(name);
+        }
+        CHECK(plugin_calls == 3);
+        CHECK(native_calls == 0);
+        h.world.conn->change_client_option(game::ClientOption::PingEnabled, 1);
+        h.plugins->sync_beacon();
+        CHECK_FALSE(h.plugins->loaded("beacon"));
+        CHECK_FALSE(h.plugins->legacy_beacon_active());
+        for (const auto* name : {"/beacon", "/ping", "/pings"}) {
+            CHECK(h.hooks.reserved_command(name));
+            CHECK(h.hooks.command_required(name) == (plugin::kCapChat | plugin::kCapCommands));
+            h.run(name);
+        }
+        CHECK(native_calls == 3);
+        CHECK(plugin_calls == 3);
+        h.world.conn->change_client_option(game::ClientOption::PingEnabled, 0);
+        h.plugins->sync_beacon();
+        CHECK(h.plugins->legacy_beacon_active());
+        CHECK_FALSE(h.hooks.has_command("/beacon"));
+        CHECK(h.hash() == original);
+    }
+    SUBCASE("disabled before wildcard autoload allows the player copy and respects a manual unload") {
+        h.world.conn->change_client_option(game::ClientOption::PingEnabled, 0);
+        h.plugins->policy_changed({"*"});
+        REQUIRE(h.plugins->legacy_beacon_active());
+        REQUIRE(h.plugins->unload("beacon"));
+        h.plugins->sync_beacon();
+        CHECK_FALSE(h.plugins->loaded("beacon"));
+        h.run("/beacon settings");
+        CHECK(native_calls == 1);
+    }
+    SUBCASE("manual loads work when disabled and never turn into autoloads") {
+        h.plugins->policy_changed({});
+        h.world.conn->change_client_option(game::ClientOption::PingEnabled, 0);
+        h.plugins->sync_beacon();
+        CHECK_FALSE(h.plugins->loaded("beacon"));
+        REQUIRE(h.plugins->load("beacon"));
+        CHECK_FALSE(h.hooks.has_command("/beacon"));
+        h.world.conn->change_client_option(game::ClientOption::PingEnabled, 1);
+        h.plugins->sync_beacon();
+        CHECK_FALSE(h.plugins->loaded("beacon"));
+        h.world.conn->change_client_option(game::ClientOption::PingEnabled, 0);
+        h.plugins->sync_beacon();
+        CHECK_FALSE(h.plugins->loaded("beacon"));
+    }
+    SUBCASE("managed autoload is quiet, a manual load explains the built-in command") {
+        const auto before = h.printed.size();
+        h.plugins->policy_changed({"beacon"});
+        CHECK_FALSE(h.plugins->loaded("beacon"));
+        CHECK_FALSE(h.plugins->legacy_beacon_active());
+        CHECK(h.printed.size() == before);
+        std::string why;
+        CHECK_FALSE(h.plugins->load("BEACON", &why));
+        CHECK(why.find("built into Hailstone") != std::string::npos);
+        CHECK(why.find("/beacon") != std::string::npos);
+        CHECK(h.printed_line("[Plugin] " + why));
+        CHECK(h.plugins->has_plugin("beacon"));
+        CHECK(h.hash() == original);
+    }
+    SUBCASE("a manual installation with wildcard autoload also yields to the native command") {
+        h.policy.set_ceilings({});
+        h.plugins->policy_changed({"*"});
+        CHECK_FALSE(h.plugins->loaded("beacon"));
+        CHECK(h.hash() == original);
+    }
+    SUBCASE("the same name from another managed source is unrelated") {
+        entry.addon_source = "another/beacon";
+        h.policy.set_ceilings({entry});
+        h.plugins->policy_changed({"*"});
+        CHECK(h.plugins->loaded("beacon"));
+        CHECK_FALSE(h.plugins->legacy_beacon_active());
+        h.server_plugin();
+        h.plugins->policy_changed({});
+        CHECK(h.plugins->loaded("beacon"));
+        CHECK_FALSE(h.plugins->legacy_beacon_active());
+    }
+    SUBCASE("the server's own library still loads") {
+        h.server_plugin();
+        h.plugins->policy_changed({});
+        h.world.conn->change_client_option(game::ClientOption::PingEnabled, 0);
+        h.plugins->sync_beacon();
+        h.world.conn->change_client_option(game::ClientOption::PingEnabled, 1);
+        h.plugins->sync_beacon();
+        CHECK(h.plugins->loaded("beacon"));
+        CHECK(h.plugins->legacy_beacon_active());
+        CHECK_FALSE(h.hooks.has_command("/beacon"));
+        h.plugins->unload_all();
+        CHECK_FALSE(h.plugins->legacy_beacon_active());
+        CHECK(h.hooks.reserved_command("/beacon"));
+    }
+    SUBCASE("a server requirement still needs consent and retires only when no longer required") {
+        const fs::path profile = h.world.dir / "servers" / "required";
+        fs::create_directories(profile / "plugins");
+        h.plugins->set_server_dir(profile / "plugins");
+        auto rules = plugin::parse_server_cfg("[plugins]\nplayer = on\n[addons]\nenforce = on\n"
+                                              "required = fryguy503/hailstone-beacon\n");
+        rules.dir = profile;
+        h.policy.set(rules);
+        h.plugins->policy_changed({});
+        REQUIRE(h.plugins->consent());
+        CHECK_FALSE(h.plugins->required_addons_ready());
+        CHECK_FALSE(h.plugins->legacy_beacon_active());
+        h.plugins->answer_consent(true);
+        REQUIRE(h.plugins->loaded("beacon"));
+        CHECK(h.plugins->required_addons_ready());
+        CHECK(h.plugins->legacy_beacon_active());
+        h.approve(plugin::kCapAll);
+        h.plugins->policy_changed({"*"});
+        CHECK_FALSE(h.plugins->loaded("beacon"));
+        CHECK_FALSE(h.plugins->legacy_beacon_active());
+        CHECK(h.hash() == original);
+    }
+}
+
 TEST_CASE("native plugins: the server's own load by themselves and stay; an edited copy is the player's") {
     Host h;
     h.server_plugin();

@@ -18,6 +18,7 @@
 #include "render/renderer.h"
 #include "render/renderer_choice.h"
 #include "render/scene_options.h"
+#include "render/stream_readback.h"
 
 namespace hailstone::render {
 
@@ -65,6 +66,8 @@ public:
     bool device_lost() const;
     void note_device_lost(std::string_view reason);
     void simulate_device_lost();
+    // /debug_framedump: VkContext::dump_next_frame, or Renderer::dump_next_frame with a module.
+    void dump_next_frame(std::filesystem::path folder, std::vector<std::string> header);
     bool restart_requested() const;
     void request_renderer_restart(std::string_view reason);
     const std::string& device_lost_reason() const;
@@ -120,6 +123,12 @@ public:
     void screenshot_generated(bool on);
     bool request_screenshot(std::filesystem::path path, std::uint32_t max_width = 0,
                             ScreenshotMode mode = ScreenshotMode::File);
+    // Once per acquired frame, before any overlay. Drain a completed world-only frame from the same epoch
+    // even when skipping this capture. Epoch zero discards and frees each buffer on its next turn.
+    // Fit within 720p or 1080p, or keep the native swapchain dimensions (0).
+    bool stream_supported(int max_height = 720) const;
+    bool stream_frame(const FrameTarget& target, bool capture, std::uint64_t epoch, const StreamConsumer& consume,
+                      int max_height = 720);
 
     // Acquisition, recording and presentation form one transaction. No
     // drawing callback runs on a skipped frame.

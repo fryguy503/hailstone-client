@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <iterator>
 #include <list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,6 +29,7 @@
 #include "game/login_scene_camera.h"
 #include "platform/credentials.h"
 #include "platform/gamepad.h"
+#include "ui/mq_import.h"
 #include "ui/screen_pictures.h"
 #include "ui/ui_packs.h"
 
@@ -162,6 +164,24 @@ struct AddonRowView {
     bool enabled = false;    // the player's activation choice, separate from automatic updates
     bool switchable = false;   // the Enabled switch can be used (an installed add-on, a manual one; not a server's)
     bool required_here = false; // the picked server requires this add-on: warn before switching it off
+    std::vector<std::string> cfg_lines; // the InGame.cfg lines it asks for (AddonCfgAsk asks where to add them)
+    std::vector<std::string> cfg_files; // the files Hailstone added a line of it to (AddonRemove can take it out)
+};
+// The question about an add-on's InGame.cfg lines (app/addon_cfg.h, docs/addons.md "InGame.cfg lines"): after its
+// install, when an update asks for another line, or when the player pressed its row's button (AddonCfgAsk).
+struct AddonCfgPlaceView {
+    std::string key;   // what AddonCfgAdd's addons.choice names: "all", "server", "character:<world>/<name>"
+    std::string label; // "Every character", "Every character on Alpha", "Bob (World One)"
+    std::string file;  // the file, relative to the data folder
+    std::string note;  // what to know before choosing it ("" nothing)
+    bool has = false;  // the lines run there already: nothing to add
+};
+struct AddonCfgAskView {
+    std::uint32_t serial = 0; // another question has another one: a screen the player closed shows the next
+    std::string name, title;  // the add-on
+    std::vector<std::string> lines;    // shown whole: they run as the player's own typed lines
+    std::vector<std::string> replaces; // lines an earlier version added, which adding these takes out
+    std::vector<AddonCfgPlaceView> places;
 };
 // The key a row answers to in LoginDo (addonEnabled and the other add-on actions): its name, or for a manual row
 // "manual:<kind>:<name>", since a manual script and a plugin may share a name.
@@ -199,12 +219,14 @@ struct AddonsView {
     std::string pending_notice; // non-modal login notice, empty when there is nothing to show
     StatusLine status;
     std::optional<AddonOfferView> offer;
+    std::optional<AddonCfgAskView> cfg_ask;
     std::vector<AddonRowView> rows; // installed, then by hand, then the server's
     std::string server;             // the picked server's name ("" none picked)
     std::vector<AddonSuggestionView> suggestions; // the picked server's suggested add-ons the player does not have
     std::string choice;             // the row an action is for (its name); a suggestion's or store item's source
     bool choice_on = false;         // AddonAuto: on or off; AddonBrowse: fetch the list again; AddonInstall: an
-                                    // older version than the installed one is meant
+                                    // older version than the installed one is meant; AddonRemove: the InGame.cfg
+                                    // lines Hailstone added for it go too
     // The store: every add-on the add-on index lists (AddonBrowse fetches their manifests).
     bool browsing = false;          // being fetched
     bool browsed = false;           // fetched this run (store_error: why it is empty)
@@ -258,6 +280,8 @@ struct BoxSetsView {
     std::vector<std::string> online;
     std::string copy_backup; // the last settings copy, described ("" none): Undo can go
     StatusLine status;       // what the last copy, password or import did
+    std::shared_ptr<MqImport> mq_import; // the import from MacroQuest's login.db while it is open
+    std::string mq_path;     // BoxMqPick: the file typed instead of picked ("" the picker)
     // BoxCopy: the selected set's entry copied from, the entries copied to, core/character_copy.h CopyPart bits.
     int copy_from = -1;
     std::vector<int> copy_to;
@@ -312,8 +336,8 @@ struct BoxLaunchView {
 enum class BoxLaunchAction { None, Focus, Relaunch, Skip, Close, Stop, CloseAll, Clear, Hide, Camp, Enter };
 
 // The in-game Box Set window's sets (Hailstone's own, hs.BoxSets): the server's sets, the one picked, and its
-// characters, each ticked for the next Start or not. The ticks start from the set's own (BoxEntry::on, as the login
-// screen loaded them) and last this run only: nothing in game writes boxsets.ini.
+// characters, each ticked for the next Start or not, as a box or a window. Both start from the set's own (BoxEntry::on
+// and headless, as the login screen loaded them) and last this run only: nothing in game writes boxsets.ini.
 struct BoxPickRow {
     std::string username;
     std::string character;
@@ -322,6 +346,7 @@ struct BoxPickRow {
     bool on = false;     // ticked: Start starts it
     bool online = false; // its window runs now (its lock held, core/box_status.h): never ticked
     bool self = false;   // this window plays it: never ticked
+    bool headless = false; // Start starts it as a headless box; of an online one, whether it runs as one
 };
 
 struct BoxPickView {
@@ -335,8 +360,8 @@ struct BoxPickView {
 };
 
 // What the window asks (hs.BoxSetsDo), with an index: PickSet the set, Toggle the row, All 1 ticks every row that can
-// be and 0 none, Start the ticked rows.
-enum class BoxPickAction { None, PickSet, Toggle, All, Start };
+// be and 0 none, Start the ticked rows, ToggleBox whether the row starts as a box.
+enum class BoxPickAction { None, PickSet, Toggle, All, Start, ToggleBox };
 
 // The fields are the picked saved server's (core/server_profile.h), as the player edits them; Save or Login
 // writes them back to its servers/<id>/server.ini.
@@ -435,6 +460,8 @@ struct LoginView {
 // addons.choice, AddonAskAgain forgets the answer so that the next visit asks (plugin/consent.h). The AddonSuggest*
 // actions are for the suggestion whose source is addons.choice: Look opens its install card, Later puts it away for
 // this run, Never for good on this server. AddonBrowse fetches the store's list (again with choice_on);
+// AddonCfgAsk asks where the installed add-on addons.choice's InGame.cfg lines go, AddonCfgAdd adds those of
+// addons.cfg_ask at the place addons.choice, AddonCfgNo leaves them out and does not ask again.
 // AddonStoreLook opens the install card of the store item whose source is addons.choice; AddonStart starts the
 // installed tool addons.choice. ResumeToken asks the app to consume its returned ticket for this endpoint.
 // The ServerIndex* actions are Find servers' (ServerIndexView), for the listing server_index.choice: Add saves it as
@@ -442,7 +469,8 @@ struct LoginView {
 // saved server the index's new address; Addon opens the install card of its add-on choice_arg; Open opens its
 // choice_arg link in the system browser. ServerIndexRefresh fetches the list again.
 // BoxSetsChanged: box.sets was edited (save them); BoxPlay plays box.sets' selected set; BoxCopy copies settings
-// (box.copy_*); BoxCopyUndo undoes the last copy; BoxPasswords saves box.password for box.password_for.
+// (box.copy_*); BoxCopyUndo undoes the last copy; BoxPasswords saves box.password for box.password_for. BoxMqPick
+// opens the file picker for box.mq_import, or reads box.mq_path when it is set; BoxMqImport imports it (apply_mq_import).
 enum class LoginAction {
     None, Submit, Quit, Save, Delete, OpenAssets, UseGameFolder, BrowseGameFolder, AccountsChanged,
     ForgetAccount, PlayCharacter, MusicChanged,
@@ -451,9 +479,10 @@ enum class LoginAction {
     AddonCheck,
     AddonRevoke, AddonAskAgain, AddonSuggestLook, AddonSuggestLater, AddonSuggestNever, AddonBrowse, AddonStoreLook,
     AddonStart, ResumeToken, AddonEnabled,
-    AddonReviewPending, AddonDismissPending, AddonKeep,
+    AddonReviewPending, AddonDismissPending, AddonKeep, AddonCfgAsk, AddonCfgAdd, AddonCfgNo,
     ServerIndexAdd, ServerIndexMove, ServerIndexAddon, ServerIndexAddonAll, ServerIndexOpen, ServerIndexRefresh,
-    BoxSetsChanged, BoxPlay, BoxCopy, BoxCopyUndo, BoxPasswords, BoxAccountNew
+    BoxSetsChanged, BoxPlay, BoxCopy, BoxCopyUndo, BoxPasswords, BoxAccountNew,
+    BoxMqPick, BoxMqImport
 };
 
 // A row of the login screen's Characters list: a character one of the server's accounts was seen to have.
@@ -765,6 +794,20 @@ struct ChatLine {
 
     std::string group_label() const;
 };
+
+// The effective display overrides for both chat renderers. The chat cache compares these when reusing old lines.
+struct ChatVision {
+    std::array<std::uint32_t, 4> colors{}; // raid, group, tell, guild. Zero keeps the player's colour.
+    bool symbols = false;
+    bool operator==(const ChatVision&) const = default;
+
+    struct Style {
+        std::uint32_t rgb = 0;
+        std::string_view tag;
+    };
+    Style style(const ChatLine& line, bool short_tag = false) const;
+};
+ChatVision chat_vision();
 
 // A chronological chat log, with stable positions so retiring the oldest line of one tab does not
 // move other tabs' lines. The UI assigns each pending line to a tab before applying its history limit.

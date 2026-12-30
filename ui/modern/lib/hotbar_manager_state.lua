@@ -2,6 +2,7 @@ if modernHotbarManagerState then return modernHotbarManagerState end
 
 local API = hs.UI
 local layout = dofile("lib/hotbar_layout.lua")
+local Fade = dofile("lib/idle_fade.lua")
 local State = { selected = 1 }
 
 State.anchors = { "Top left", "Top center", "Top right", "Middle left", "Center", "Middle right",
@@ -23,7 +24,7 @@ local fields = {
   { "rows", 1, 1, SLOT_COUNT }, { "grid", true }, { "keys", true }, { "actionText", false },
   { "counts", true }, { "frame", true }, { "borders", true }, { "zoom", false }, { "spinner", true },
   { "tooltip", true }, { "clickThrough", false }, { "opacity", 100, 10, 100 }, { "fade", false },
-  { "fadeOpacity", 35, 0, 100 }, { "fadeDelay", 350, 0, 2000 },
+  { "fadeOpacity", 35, 0, 100 }, { "fadeDelay", 350, 0, 30000 },
   { "showIn", State.visibility[1], State.visibility }, { "targetRule", State.targets[1], State.targets },
   { "defaultPage", 1, 1, 10 }, { "shiftPage", 0, 0, 10 }, { "ctrlPage", 0, 0, 10 }, { "altPage", 0, 0, 10 },
   { "combatPage", 0, 0, 10 }, { "petPage", 0, 0, 10 }, { "anchor", 0, 0, 9 },
@@ -32,9 +33,12 @@ local fields = {
 -- Existing named layouts store the base fields positionally, followed by text styles and placement metadata.
 -- Append new fields after that complete record so a profile saved before the new controls remains readable.
 local profileBaseFieldCount = #fields
+local fadeMode = { "fadeMode", "Use global", Fade.modes }
 local profileExtensionFields = {
   { "slotBackground", true },
+  table.unpack(Fade.fields, 4), -- the first three fields are already in the original record
 }
+profileExtensionFields[#profileExtensionFields + 1] = fadeMode
 for _, definition in ipairs(profileExtensionFields) do fields[#fields + 1] = definition end
 fields[#fields + 1] = { "positionLocked", false }
 fields[#fields + 1] = { "buttonsLocked", false }
@@ -43,8 +47,10 @@ local globalFields = {
   { "tooltipPolicy", State.tooltipPolicies[1], State.tooltipPolicies },
   { "rangeCue", State.rangeCues[3], State.rangeCues },
   { "buttonLockOverride", State.buttonLockOverrides[1], State.buttonLockOverrides },
+  { "fadeTogether", false }, fadeMode, table.unpack(Fade.fields, 2),
 }
-for _, definition in ipairs(globalFields) do definition.setting = "hud.hotbar.global." .. definition[1] end
+local globalKeys = {}
+for _, definition in ipairs(globalFields) do globalKeys[definition[1]] = "hud.hotbar.global." .. definition[1] end
 local textFields = {
   { "textSize", 10, 8, 16 }, { "textColor", "#fff3d6" }, { "textAnchor", State.textCorners[1], State.textCorners },
   { "outline", true },
@@ -150,6 +156,17 @@ local function readBar(index)
     result[key] = normalize(saved, definition, value)
     authored[key] = saved ~= ""
   end
+  -- Only an enabled manager fade predates the scope choice. Old zeroes
+  -- inherit, and frame-menu fades still use the Display defaults.
+  if not authored.fadeMode and result.fade then
+    result.fadeMode = "Custom"
+    if not authored.fadeChange then result.fadeChange = false end
+    -- Without an idle opacity of its own such a bar faded to the Display setting's share of its own opacity.
+    if not authored.fadeOpacity then
+      result.fadeOpacity = math.floor(result.fadeOpacity * result.opacity / 100 + 0.5)
+    end
+  end
+  result.fade = result.fadeMode == "Custom"
   if not authored.rows then result.rows = math.ceil(result.count / math.max(1, legacy.columns or SLOT_COUNT)) end
   result.rows = math.min(result.count, result.rows)
   result.legacyColumns = not authored.rows and (legacy.columns or SLOT_COUNT) or nil
@@ -214,7 +231,7 @@ function State.settings()
   if globalsRevision ~= revision then
     for _, definition in ipairs(globalFields) do
       local key, fallback = definition[1], definition[2]
-      pendingGlobals[key] = normalize(ui.GetSetting(definition.setting), definition, fallback)
+      pendingGlobals[key] = normalize(ui.GetSetting(globalKeys[key]), definition, fallback)
     end
     if not globals or not equal(globals, pendingGlobals) then globals = copy(pendingGlobals) end
     globalsRevision = revision
@@ -309,6 +326,7 @@ function State.update(index, key, value)
     bar.automaticPosition = false
   end
   bar[key] = value
+  if key == "fadeMode" then bar.fade = value == "Custom" end
   if key == "count" then bar.rows = math.min(bar.rows, value) end
   if key == "rows" or key == "count" then bar.legacyColumns = nil end
   if key == "defaultPage" then State.previewPages[index] = nil end
@@ -405,6 +423,10 @@ local function decodeBar(text)
   result.automaticPosition = parts[n + 2] == "1"
   for i, definition in ipairs(profileExtensionFields) do
     result[definition[1]] = normalize(parts[baseSize + i], definition, definition[2])
+  end
+  if result.fade and #parts < baseSize + #profileExtensionFields then
+    result.fadeMode = "Custom"
+    if #parts <= baseSize + 1 then result.fadeChange = false end
   end
   return result
 end

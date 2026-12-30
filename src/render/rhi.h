@@ -10,7 +10,7 @@
 
 namespace hailstone::render::rhi {
 
-inline constexpr std::uint32_t kVersion = 41; // raised when a table or struct here changes shape
+inline constexpr std::uint32_t kVersion = 47; // raised when a table or struct here changes shape
 inline constexpr const char* kSymbol = "hailstone_draws";
 
 enum class Status : std::uint32_t { Ok, Skip, DeviceLost, Failed };
@@ -173,7 +173,7 @@ inline constexpr std::uint32_t kWarmReflection = 1, kWarmSunAtlas = 2, kWarmLamp
 struct Ring {
     float feet[4];  // xyz the feet, w the radius
     float color[4]; // display colour and alpha, 0..1
-    float shape[4]; // x the half width, y the spin, z the facing, w the height range round the feet
+    float shape[4]; // x the half width, y spin + 8 * pattern, z the facing, w the height range round the feet
     float cues[4];  // x the pulse, y the sweep, z the x-ray, w the glow
 };
 struct Rings {
@@ -200,7 +200,11 @@ struct FloraDraw {
     std::uint32_t vertices = 0; // each instance's
     std::uint32_t first = 0, count = 0; // instances
     float lod[4]{};             // the push block's lod for a lawn level (render::FloraPush)
+    std::uint32_t indexed = 0;  // 1: `vertices` counts Flora::corners, drawn from the first
+    float wide = 0.0f;          // a lawn draw's widest blade over its square's side (Flora::hide_covered)
+    std::uint32_t number = 0;   // the host's own, given back in FloraCounts
 };
+struct FloraCounts;
 struct Flora {
     static constexpr std::uint32_t kMaxTextures = 64, kMaxDraws = 10, kPlantBytes = 40;
     const void* lighting = nullptr; // render::SceneLighting (shaders/lighting.glsl's std430 layout)
@@ -215,10 +219,25 @@ struct Flora {
     std::uint32_t texture_count = 0;
     FloraDraw draws[kMaxDraws]{};
     std::uint32_t draw_count = 0;
+    const std::uint16_t* corners = nullptr; // render::lawn_tuft_corners, for the indexed draws
+    std::uint32_t corner_count = 0;
     // An index into Frame::draws: drawn before it (and after the rings at the same place); Frame::count after the last.
     std::uint32_t draw_at = 0;
+    // 1: the lawn's squares that the scene's depth already hides are left out (render/lawn_cull.h). A module that cannot
+    // draws them all.
+    std::uint32_t hide_covered = 0;
+    FloraCounts* counts = nullptr; // optional (FloraCounts), written by the module
 };
 static_assert(std::is_trivially_copyable_v<Flora>);
+// What hide_covered left of each lawn draw, in the last frame read back (a few behind): the performance window. `count` 0
+// where that frame tested none.
+struct FloraCounts {
+    struct Draw {
+        std::uint32_t number = 0, vertices = 0, asked = 0, kept = 0; // FloraDraw's; the squares given, and drawn
+    };
+    std::uint32_t count = 0;
+    Draw draws[Flora::kMaxDraws]{};
+};
 
 // The characters (render/actor_parts.h, render/portable_actors.h), skinned on the GPU and drawn by the module with the
 // Vulkan renderer's actor shaders (actor.vert / actor.frag, actor_shadow.*, actor_mirror.*), as its ActorRenderer draws

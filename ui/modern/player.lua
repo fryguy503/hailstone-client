@@ -270,9 +270,9 @@ local function customVitals(cfg)
   frame.roleMask = header and cfg.showRoles ~= false and roles.Mask(WINDOW) or 0
   local badge = header and cfg.showLevel ~= false
   local left = badge and 52 or 0
-  updateVitals(vitalsHealth, API.character.Gauge(1), 17, 18)
+  updateVitals(vitalsHealth, frame.hpFrac, 17, 18)
   if frame.caster then updateVitals(vitalsMana, frame.manaFrac, 124, 125) end
-  updateVitals(vitalsEndurance, API.character.Gauge(3), 126, 127)
+  updateVitals(vitalsEndurance, frame.enduranceFrac, 126, 127)
   local bars = frame.caster and casterBars or meleeBars
   local readouts, count = vitalsReadouts, 0
   for _, bar in ipairs(bars) do
@@ -405,7 +405,7 @@ local function body(x, y, w, h, s)
   end
 
   local bx0, bx1 = cfg and not frame.badge and x + pad or cx + r + 10 * s, x + w - pad
-  local hpFrac, hpLabel = API.character.Gauge(1, true)
+  local hpFrac, hpLabel = frame.hpFrac, frame.hpLabel
   local name = (hpLabel or API.character.Name() or ""):match("^[^\n]*")
   local nameColor = C.text
   do
@@ -417,7 +417,7 @@ local function body(x, y, w, h, s)
   end
   local nameFont = cfg and (cfg.textSize == "Small" and T.font.small or T.font.normal) or T.font.normal
   local _, nameH = T.TextSize("Ag", nameFont)
-  local mask = cfg and frame.roleMask or roles.Mask(WINDOW)
+  local mask = frame.roleMask
   local iconSize, iconGap = 16 * s, 3 * s
   local iconW = roles.Width(mask, iconSize, iconGap)
   local list, full, short, tip = classes()
@@ -470,7 +470,7 @@ local function body(x, y, w, h, s)
     by = drawCustomVitals(cfg, x, y, s, pad, name, full)
   else
     by = cy0 + ch + 3 * s
-    local hp, maxHp = API.character.Label(17), API.character.Label(18)
+    local hp, maxHp = frame.hp, frame.maxHp
     local pct = math.floor((hpFrac or 0) * 100 + 0.5)
     local hpColor = (hpFrac or 1) < 0.25 and C.hpLow or C.hp
     HP_BAR.text, HP_BAR.right, HP_BAR.font = hpText(hp, maxHp), percent(pct), T.font.small
@@ -489,7 +489,7 @@ local function body(x, y, w, h, s)
       end
       by = bottom + 3 * s
     end
-    local ef = API.character.Gauge(3)
+    local ef = frame.enduranceFrac
     local bottom = by + frame.enduranceHeight * s
     resourceReadout(ENDURANCE_BAR, frame.enduranceReadout, ef, 126, 127)
     T.Bar("player.end", bx0, by, bx1, bottom, s, ef, C.endurance, ENDURANCE_BAR)
@@ -503,7 +503,7 @@ local function body(x, y, w, h, s)
   -- Experience and AA experience, across the frame (their percentages made again only when the gauges move).
   local showXP, showAA = not cfg or cfg.showXp ~= false, not cfg or cfg.showAA ~= false
   if showXP or showAA then
-    local xp, aa = API.character.Gauge(4) or 0, API.character.Gauge(5) or 0
+    local xp, aa = frame.xp, frame.aa
     local x0, x1 = x + pad, x + w - pad
     local split = x0 + (x1 - x0) * 0.64
     local xpRight, aaLeft = showAA and split - 6 * s or x1, showXP and split + 6 * s or x0
@@ -600,7 +600,17 @@ prepareBody = function()
   frame.manaReadout, frame.enduranceReadout = readoutMode(MANA_READOUT), readoutMode(ENDURANCE_READOUT)
   frame.manaHeight = READOUT_HEIGHT[frame.manaReadout] or MANA_H
   frame.enduranceHeight = READOUT_HEIGHT[frame.enduranceReadout] or ENDURANCE_H
-  if cfg then customVitals(cfg) end
+  frame.hpFrac, frame.hpLabel = API.character.Gauge(1, true)
+  frame.enduranceFrac = API.character.Gauge(3)
+  frame.xp = (not cfg or cfg.showXp ~= false) and (API.character.Gauge(4) or 0)
+  frame.aa = (not cfg or cfg.showAA ~= false) and (API.character.Gauge(5) or 0)
+  if cfg then
+    customVitals(cfg)
+    frame.hp, frame.maxHp = vitalsHealth.current, vitalsHealth.maximum
+  else
+    frame.hp, frame.maxHp = API.character.Label(17), API.character.Label(18)
+    frame.roleMask = roles.Mask(WINDOW)
+  end
   local castCfg, styledCast = UF.Get("Cast", true)
   local cast = Cast.State()
   frame.cast, frame.castCfg = cast, castCfg
@@ -620,11 +630,19 @@ prepareBody = function()
     frame.castHeight = cfg and 17 or 7
     frame.castRow = CAST_H + frame.castHeight - 7
   end
+  if OPTS.fadeValues then
+    UF.Watch(OPTS, frame.hp, frame.maxHp, frame.hpFrac, frame.caster and frame.manaFrac, frame.enduranceFrac,
+      frame.xp, frame.aa, frame.roleMask, frame.attack ~= nil, frame.parcelLabel,
+      frame.showCastBar and cast.casting, frame.showCastBar and cast.name,
+      frame.showCastBar and castCfg.showPulsingSongs and cast.pulsing)
+    local effects = cfg and frame.effectDock and frame.effectDock.effects
+    UF.WatchEffects(OPTS, effects, effects and #effects or 0)
+  end
 end
 
 ui.window("Player", function()
   if not API.session.InGame() then return end
-  local cfg = UF.Get("Player")
+  local cfg = UF.HudConfig(OPTS)
   frame.custom = cfg
   bodyReady = false
   OPTS.panel = not cfg

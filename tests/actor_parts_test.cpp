@@ -138,6 +138,11 @@ TEST_CASE("Actor parts: the push blocks the colour, shadow and mirror passes dra
     CHECK(push.material.y == 0.25f);
     CHECK(push.material.z == actor_surface_token(3, true, false));
     CHECK(push.material.w == actor_part_flags(false, true));
+    part.pass = ActorPass::Additive;
+    CHECK(actor_part_push(part, 12, 3, 0.5f, 150, 100).material.w == push.material.w);
+    const auto dim = actor_part_push(part, 12, 3, 0.5f, 150, 100, 0.5f);
+    CHECK(dim.material.y == 0.125f);
+    CHECK(dim.material.w == push.material.w + 128 * 4);
     part.armor = false;
     CHECK(actor_part_push(part, 12, 0, 1.0f, 0, 100).tint == 0xff101010u); // Dye Boost is for armour alone
 

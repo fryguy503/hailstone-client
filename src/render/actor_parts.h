@@ -21,6 +21,7 @@
 #include "assets/texture_overrides.h"
 #include "render/actor_constants.h"
 #include "render/actor_surface.h"
+#include "render/camera_fade.h"
 #include "render/culling.h"
 #include "render/point_shadows.h"
 #include "render/texture_use.h"
@@ -72,7 +73,13 @@ struct ActorPart {
     bool fog = true;
     bool lit = true;
     bool armor = false; // assets::Material::armor: Armor Minimum Brightness and Dye Boost apply
+    assets::AttachmentSlot slot = assets::AttachmentSlot::Body;
 };
+
+// Only the colour passes see a camera fade. Keep the original pose and material for shadows and reflections.
+inline bool actor_gear_fades(const CameraFade& fade) {
+    return fade.primary < 1.0f || fade.secondary < 1.0f || fade.head < 1.0f;
+}
 
 // A texture a part draws with, and how it is read (a colour texture, or a texture pack's map of `name`).
 struct ActorTextureRef {
@@ -150,7 +157,7 @@ bool actor_needs_pose(const Frustum* view, const glm::vec3& center, float radius
 
 // The parts drawn in `pass` (0 opaque, 1 blended, 2 additive): a faded actor draws its opaque parts in the blended
 // pass, ahead of its blended ones and in the same order, and none in the opaque pass. `fading_parts`, an actor some of
-// whose opaque parts may fade (a surface table of animated parts): the blended pass runs over its opaque parts too, for
+// whose opaque parts may fade (animated or blocking the view): the blended pass runs over its opaque parts too, for
 // actor_part_in_pass to pick them.
 inline std::pair<std::size_t, std::size_t> actor_pass_part_range(const std::array<std::size_t, 4>& offsets, int pass,
                                                                  bool faded, bool fading_parts = false) {
@@ -176,8 +183,8 @@ inline bool actor_part_in_pass(int pass, bool opaque_part, bool actor_faded, boo
 // this order from the per-character one.
 inline constexpr int kActorOpaqueStateGroups = 3;
 inline int actor_opaque_state_group(bool two_sided, bool eqg) { return two_sided ? 2 : eqg ? 1 : 0; }
-// Where the solid parts have a pipeline of their own (tile_part::kSolidShaders): they are swept first, then the parts
-// with an alpha test in groups of their own, after which a GPU with tile memory has to shade what they are tested over.
+// With the solid parts' pipeline (actor_solid.frag): they are swept first, then the parts with an alpha test in groups
+// of their own, after which a GPU with tile memory has to shade what they are tested over.
 inline int actor_opaque_state_group(bool two_sided, bool eqg, float alpha_ref) {
     return actor_opaque_state_group(two_sided, eqg) + (alpha_ref > 0.0f ? kActorOpaqueStateGroups : 0);
 }
@@ -213,7 +220,7 @@ std::vector<ActorShadowDraw> actor_shadow_draws(std::span<const ActorPart> parts
 // material: the alpha test, its opacity times the instance's `alpha`, its record in the frame's surface table
 // (`surface`, 0: the plain material) with its lit and fog flags, and its part flags.
 ActorPush actor_part_push(const ActorPart& part, std::uint32_t bone_offset, std::uint32_t surface, float alpha,
-                          std::uint64_t time_ms, int dye_boost);
+                          std::uint64_t time_ms, int dye_boost, float camera_opacity = 1.0f);
 // The shadow and reflection passes' push block for a part (actor_shadow.frag, actor_point_shadow.frag,
 // actor_mirror.frag): its texture at `time_ms`, its alpha test, its surface record (`surface`, 0: none) and opacity 1.
 ActorPush actor_shadow_push(const ActorPart& part, std::uint32_t bone_offset, std::uint32_t surface,

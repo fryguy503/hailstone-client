@@ -261,6 +261,24 @@ TEST_CASE("latest jobs: a key's older job still running beside the newer one giv
     CHECK(out[0].second == 11);
 }
 
+TEST_CASE("latest jobs: run_one leaves the job when it is not wanted") {
+    LatestJobs<int, int> jobs;
+    Gate gate;
+    jobs.submit(1, [&] {
+        gate.pass();
+        return 1;
+    });
+    gate.wait_entered();
+    jobs.submit(2, [] { return 2; });
+    CHECK_FALSE(jobs.run_one([] { return false; }));
+    CHECK(jobs.queued() == 1);
+    CHECK(jobs.run_one([] { return true; }));
+    CHECK(jobs.queued() == 0);
+    gate.release();
+    jobs.wait_idle();
+    CHECK(jobs.take().size() == 2);
+}
+
 TEST_CASE("latest jobs: stop() waits for a helper's job too") {
     LatestJobs<int, int> jobs;
     Gate own, helped;

@@ -45,7 +45,8 @@ function W.shown(screen, sizable)
   return shown
 end
 
-local current
+-- Reuse the window's geometry between draws. No reference to the caller's options survives the frame.
+local current, geometry = nil, {}
 
 -- Begins the window `name` (also its ImGui name, which hs.gamepad.request_focus is given). opts: w, h (design px),
 -- x, y (design px from the top left; default centred), title, subtitle, subtitleColor, hints ({ { button, text } }), close
@@ -110,8 +111,10 @@ function W.begin(name, opts)
   local alpha = T.menuAlpha(name, hasFocus or ui.IsWindowHovered(ui.HoveredFlags.ChildWindows))
   local alphaPushed = alpha < 1
   if alphaPushed then ui.PushStyleVar(ui.StyleVar.Alpha, alpha) end
-  current = { name = name, opts = opts, x = x, y = y, w = w, h = h, visible = visible, close = false, pd = pd,
-    alphaPushed = alphaPushed }
+  current = geometry
+  current.x, current.y, current.w, current.h, current.pd = x, y, w, h, pd
+  current.visible, current.close, current.alphaPushed = visible, false, alphaPushed
+  current.top, current.bottom = nil, nil
   -- (windows the game restores at zoning in stay as they were: the pad starts out playing)
   -- (opts.alwaysFocus: a window the server opens, never one restored)
   if appearing and not opts.noFocus and (opts.alwaysFocus or ui.GetTime() - (S.inGameAt or 0) > 3) then pad.focus(name) end
@@ -344,7 +347,7 @@ end
 -- { text, action } asks it; optional rows and summary show a paged list. While it is up the window draws
 -- W.confirm(state) in place of its body (it takes the
 -- pad's focus on No), and gives W.finish's answer to W.back. Returns true while it is up. q[3] names the yes button
--- (default Yes); q.wrap sets a long q[1] on lines.
+-- (default Yes), q[4] the no button (default No); q.wrap sets a long q[1] on lines.
 function W.confirm(state)
   local q = state.confirm
   if not q then return false end
@@ -403,7 +406,7 @@ function W.confirm(state)
     ui.SetKeyboardFocusHere()
     q.focus = false
   end
-  if T.button("##confirmno", "No", bw, T.px(72), {}, pad) then state.confirm = nil end
+  if T.button("##confirmno", q[4] or "No", bw, T.px(72), {}, pad) then state.confirm = nil end
   return true
 end
 

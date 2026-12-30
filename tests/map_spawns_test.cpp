@@ -60,7 +60,7 @@ constexpr ImU32 kMark = IM_COL32(0x12, 0x34, 0x56, 0xff);
 // at any alpha).
 int marked_vertices(lua_State* L, const std::string& code, std::optional<ImU32> rgb = std::nullopt,
                     ImVec2* center = nullptr, std::vector<ImVec2>* positions = nullptr,
-                    std::string* text_log = nullptr) {
+                    std::string* text_log = nullptr, int* max_alpha = nullptr) {
     ImGui::GetIO().DisplaySize = ImVec2(800, 600);
     ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
@@ -79,11 +79,13 @@ int marked_vertices(lua_State* L, const std::string& code, std::optional<ImU32> 
     int n = 0;
     ImVec2 sum{};
     if (positions) positions->clear();
+    if (max_alpha) *max_alpha = 0;
     for (const ImDrawVert& v : ImGui::GetWindowDrawList()->VtxBuffer)
         if (rgb ? (v.col & 0x00ffffffu) == *rgb : v.col == kMark) {
             ++n;
             sum.x += v.pos.x; sum.y += v.pos.y;
             if (positions) positions->push_back(v.pos);
+            if (max_alpha) *max_alpha = std::max(*max_alpha, static_cast<int>(v.col >> IM_COL32_A_SHIFT));
         }
     if (center && n) *center = ImVec2(sum.x / static_cast<float>(n), sum.y / static_cast<float>(n));
     ImGui::End();
@@ -220,6 +222,108 @@ struct MarkerRig {
 };
 
 } // namespace
+
+TEST_CASE("Minimap: window opacity scales native lines and spawn marks independently of the zone map") {
+    MarkerRig r(std::make_shared<ShowRat>(), false, true);
+    ImGui::GetStyle().Alpha = 0.5f;
+    const auto alpha = [&](const std::string& draw, ImU32 rgb) {
+        int peak = 0;
+        CHECK(marked_vertices(r.L, draw, rgb, nullptr, nullptr, nullptr, &peak) > 0);
+        return peak;
+    };
+    CHECK(alpha(kMapDraws[2], IM_COL32(0, 255, 0, 0)) == 115); // Map ink starts at 230.
+    CHECK(alpha(kMapDraws[2], kMark & ~IM_COL32_A_MASK) == 128);
+    CHECK(alpha(kMapDraws[1], kMark & ~IM_COL32_A_MASK) == 255);
+}
+
+TEST_CASE("Map breadcrumbs: one history while closed, fading in each view until the last dot expires") {
+    MarkerRig r;
+    r.clock.step = {};
+    r.host.conn = nullptr; // no spawn refresh deadline
+    constexpr ImU32 blue = IM_COL32(102, 214, 255, 0);
+    r.host.feet[1] = -80;
+    r.api->begin_frame();
+    r.host.feet[1] = 0;
+    r.clock.now += std::chrono::seconds(1);
+    r.api->begin_frame();
+    for (const auto& draw : kMapDraws) CHECK(marked_vertices(r.L, draw, blue) == 0);
+
+    REQUIRE(luaL_dostring(r.L, "hs.UI.map.BreadcrumbTrail(true)") == LUA_OK);
+    r.api->begin_frame();
+    r.host.feet[1] = 80;
+    r.clock.now += std::chrono::seconds(1);
+    r.api->begin_frame();
+    auto alpha = [&](const std::string& draw, bool fading) {
+        ui::lua::paint::Recording recording;
+        int a = 0;
+        marked_vertices(r.L, draw, blue, nullptr, nullptr, nullptr, &a);
+        CHECK((recording.redraw_at() != std::chrono::steady_clock::time_point::max()) == fading);
+        return a;
+    };
+    for (const auto& draw : kMapDraws) {
+        CAPTURE(draw);
+        CHECK(alpha(draw, true) > 180);
+    }
+    r.clock.now += std::chrono::seconds(14);
+    r.api->begin_frame();
+    for (const auto& draw : kMapDraws) {
+        const int a = alpha(draw, true);
+        CHECK(a > 0);
+        CHECK(a < 128);
+    }
+    r.clock.now += std::chrono::seconds(15);
+    r.api->begin_frame();
+    for (const auto& draw : kMapDraws) CHECK(alpha(draw, false) == 0);
+}
+
+TEST_CASE("Map breadcrumbs: rotation, clipping, floor filters and resets") {
+    MarkerRig r;
+    r.clock.step = {};
+    constexpr ImU32 blue = IM_COL32(102, 214, 255, 0);
+    const std::string mini = "hs.DrawMinimap(300, 250, 100, 100, true)";
+    REQUIRE(luaL_dostring(r.L, "hs.MapBreadcrumbTrail(true)") == LUA_OK);
+    r.api->begin_frame();
+    r.host.feet[1] = 50;
+    r.clock.now += std::chrono::seconds(1);
+    r.api->begin_frame();
+    ImVec2 dot;
+    REQUIRE(marked_vertices(r.L, mini, blue, &dot) > 0);
+    CHECK(dot.x == doctest::Approx(350).epsilon(0.005));
+    CHECK(dot.y == doctest::Approx(250).epsilon(0.005));
+    r.host.heading = 128;
+    REQUIRE(marked_vertices(r.L, mini, blue, &dot) > 0);
+    CHECK(dot.x == doctest::Approx(300).epsilon(0.005));
+    CHECK(dot.y == doctest::Approx(300).epsilon(0.005));
+    CHECK(marked_vertices(r.L, "hs.DrawMinimap(300, 250, 100, 50)", blue) == 0);
+
+    SUBCASE("Auto Z hides other floors without losing the path") {
+        r.host.feet[2] = 50;
+        REQUIRE(luaL_dostring(r.L, "hs.MapAutoZ(true, 10) hs.MapAutoZHide(true)") == LUA_OK);
+        CHECK(marked_vertices(r.L, mini, blue) == 0);
+        REQUIRE(luaL_dostring(r.L, "hs.MapAutoZHide(false)") == LUA_OK);
+        CHECK(marked_vertices(r.L, mini, blue) > 0);
+        return;
+    }
+    SUBCASE("another zone's map") {
+        REQUIRE(luaL_dostring(r.L, "hs.ShowZoneMap('qeynos')") == LUA_OK);
+    }
+    SUBCASE("entering the same zone again") { ++r.host.zone_entry; }
+    SUBCASE("turning off and on") {
+        REQUIRE(luaL_dostring(r.L, "hs.MapBreadcrumbTrail(false) hs.MapBreadcrumbTrail(true)") == LUA_OK);
+    }
+    SUBCASE("vanilla lock discards history") {
+        r.filters.set_vanilla_locked(true);
+        r.api->begin_frame();
+        r.filters.set_vanilla_locked(false);
+    }
+    SUBCASE("lost player position") {
+        r.host.feet_valid = false;
+        r.api->begin_frame();
+        r.host.feet_valid = true;
+    }
+    r.api->begin_frame();
+    CHECK(marked_vertices(r.L, mini, blue) == 0);
+}
 
 TEST_CASE("Map spawns: a plugin's marks on the minimap, the zone map and the map window") {
     app::ScopedMapClockForTest clock{std::chrono::seconds(1)}; // every draw is a new look

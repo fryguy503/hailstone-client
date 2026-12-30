@@ -3,8 +3,8 @@
 // The saved servers. Each is a folder servers/<id>/ under the data folder (platform::servers_dir()):
 //   server.ini              [Server] name, host, port, username, remember, ui, addon_ucs_per_minute, addon_ucs_locked
 //                           [Account:<username>] character,
-//                           world, box, save_password, char:<name>@<world>: the saved accounts and the characters
-//                           each was seen to have; look:<name>@<world>: a character's saved look (look_text).
+//                           world, box, save_password, password_imported,
+//                           char:<name>@<world>: the saved accounts and the characters each was seen to have; look:<name>@<world>: a character's saved look (look_text).
 //                           Other sections are kept (an older build's [NMS] the NMS plugin reads)
 //   assets/                 the server's own client files, layered over the asset folder (GameDir::set_overlay)
 //   maps/                   map edits made on this server (for all its worlds)
@@ -49,6 +49,9 @@ struct SavedAccount {
     std::vector<SavedCharacter> characters; // the login screen's Characters list: picked, it logs in and plays
     bool box = false;           // in the box set
     bool save_password = false; // its password is in the system keyring (credential_server(host, port), username)
+    // That password came from a MacroQuest login.db (ui/mq_import.h), so the next import may replace it. A password
+    // the player types and saves clears it.
+    bool password_imported = false;
 };
 
 struct ServerProfile {
@@ -133,8 +136,11 @@ bool remove_profile(std::string_view id, const std::filesystem::path& servers = 
 // leading dot).
 std::filesystem::path deleted_profiles_dir(const std::filesystem::path& servers = platform::servers_dir());
 
+// Reserved across all clients so a capture tool matching this title cannot pick a game window instead.
+inline constexpr char kStreamWindowTitle[] = "Hailstone Stream Output";
+
 // The OS window's title: the server's name, "Hailstone" before one is picked; in the world "<server> - <character>"
-// (`character` with its classes when it has several, "Name [War/Clr]").
+// (`character` with its classes when it has several, "Name [War/Clr]"). A match for the stream title gets " (game)".
 std::string client_window_title(std::string_view server, std::string_view character = {});
 
 // The saved account with this username (case-insensitively), or nullptr.
@@ -152,6 +158,11 @@ bool note_account_character(std::string_view id, std::string_view username, std:
 bool note_account_characters(std::string_view id, std::string_view username, std::string_view world,
                              const std::vector<SavedCharacter>& characters,
                              const std::filesystem::path& servers = platform::servers_dir());
+
+// The account's saved password is one the player typed, not an imported one any more (SavedAccount::password_imported);
+// false when it was so already. Saved as note_account_character saves.
+bool note_account_password_typed(std::string_view id, std::string_view username,
+                                 const std::filesystem::path& servers = platform::servers_dir());
 
 // A character's or world's name as server.ini keeps it inside a char:<name>@<world> key (IniFile::clean_key): a
 // line break or '=' in it is a '_'. A name read back from the file compares with a live one in this form.

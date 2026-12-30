@@ -159,6 +159,66 @@ TEST_CASE("target indicator: the player's colour replaces the ini's, the opacity
     CHECK(game::apply_ring_colors(ini, 3, colors).alpha == 48);
 }
 
+TEST_CASE("target indicator: color vision and the difficulty band leave saved colors and opacity intact") {
+    game::TargetRingColors colors;
+    colors.rgb.fill(0x123456u);
+    colors.opacity = 50;
+    game::Accessibility aids;
+    aids.vision_ring = aids.vision_patterns = true;
+    const auto style = [&](int section) { return game::apply_ring_colors({}, section, colors, aids); };
+    const auto rgb = [](const game::TargetRingStyle& s) {
+        return (static_cast<unsigned>(s.red) << 16) | (static_cast<unsigned>(s.green) << 8) | s.blue;
+    };
+    CHECK(rgb(style(6)) == 0x123456u);
+    CHECK(style(6).pattern == 0); // the master switch is off
+    for (int mode = 1; mode < game::kColourVisionModes; ++mode) {
+        aids.colour_vision = static_cast<game::ColourVision>(mode);
+        for (int section = 0; section < game::kTargetRingConSections; ++section) {
+            CAPTURE(mode);
+            CAPTURE(section);
+            const auto shown = style(section);
+            CHECK(rgb(shown) == game::con_rgb(static_cast<Con>(section + 1), aids.colour_vision));
+            CHECK(shown.alpha == 0x60);
+            CHECK(shown.pattern == section + 1);
+        }
+    }
+    for (int section : {7, 8}) { // the two free targets
+        CHECK(rgb(style(section)) == 0xffffffu);
+        CHECK(style(section).pattern == 0);
+    }
+    aids.colour_vision = game::ColourVision::Deuteranopia;
+    aids.vision_ring = false;
+    CHECK(rgb(style(6)) == 0x123456u);
+    CHECK(style(6).pattern == 7);
+    aids.vision_ring = true;
+    aids.vision_patterns = false;
+    CHECK(rgb(style(6)) == game::con_rgb(Con::Red, aids.colour_vision));
+    CHECK(style(6).pattern == 0);
+    aids.colour_vision = game::ColourVision::Off;
+    CHECK(rgb(style(6)) == 0x123456u);
+}
+
+TEST_CASE("target ring: the pattern shares the dashes' turn without changing attack or facing cues") {
+    render::TargetRing ring;
+    ring.facing = -0.5f;
+    ring.flash = 0.7f;
+    ring.pulse = 1.0f;
+    const auto plain = render::ring_instance(ring);
+    for (int pattern = 0; pattern <= game::kTargetRingConSections; ++pattern) {
+        ring.pattern = pattern;
+        for (float spin : {0.0f, 3.14f, 6.283185f}) {
+            ring.spin = spin;
+            const auto packed = render::ring_instance(ring);
+            const int code = static_cast<int>(packed.shape[1] / 8.0f);
+            CHECK(code == pattern);
+            CHECK(packed.shape[1] - static_cast<float>(code) * 8.0f == doctest::Approx(spin));
+            CHECK(packed.shape[2] == plain.shape[2]);
+            CHECK(packed.cues[0] == plain.cues[0]);
+            CHECK(packed.cues[1] == plain.cues[1]);
+        }
+    }
+}
+
 TEST_CASE("target indicator: the glow") {
     CHECK(game::target_ring_core_boost(0) == 0.0f);
     CHECK(game::target_ring_core_boost(game::kTargetRingGlowDefault) == doctest::Approx(0.7f));

@@ -84,6 +84,7 @@
 #include "core/path_utf8.h"
 #include "ui/lua/lua_host.h"
 #include "ui/ui_textures.h"
+#include "mq_test_world.h"
 
 using namespace hailstone;
 using namespace hailstone::test;
@@ -832,7 +833,7 @@ TEST_CASE("box: a line while a box is shown: the box runs it, but the display's 
     // the debug and client hooks.
     for (const char* line : {"/viewport 0 0 800 600", "/loadskin default 1", "/LOADSKIN default", "/showgrass off",
                              "/clearchat", "/map", "/mousespeed 3", "/debug_hudstats", "/perf", " /screenshot",
-                             "/camera", "/foreground"})
+                             "/camera", "/foreground", "/settingsprofiles"})
         CHECK_MESSAGE(home(line) == H::Display, line);
     // The box's: chat, the game's commands, a plugin's or script's, the window's two that change the box, and the
     // windows' commands (its windows are the box's).
@@ -840,10 +841,11 @@ TEST_CASE("box: a line while a box is shown: the box runs it, but the display's 
                              "/xtarget 1 autohater", "/hotbutton Hi 1 /say hi", "/e3 bark", "/lua run x",
                              "/echo hi", "/petitionqueue", ";chat", "/lootnodrop never", "/anon", "/filter",
                              "/chattabs", "/finditem sword", "/advi", "/chatmanager", "/layoutprofiles", "/note hi",
-                             "/copylayout", "/abilitybook"})
+                             "/copylayout", "/abilitybook", "/keydiagnostics", "/clickcast"})
         CHECK_MESSAGE(home(line) == H::Box, line);
     CHECK(app::display_client_handler("Cmd_viewport"));
     CHECK(app::display_client_handler("Hailstone_camera"));
+    CHECK(app::display_client_handler("Hailstone_settingsprofiles"));
     CHECK_FALSE(app::display_client_handler("Hailstone_finditem"));
     CHECK_FALSE(app::display_client_handler("Cmd_note"));
     // Every handler kept on the display is one of the table's, so a typed word reaches it.
@@ -1087,6 +1089,13 @@ TEST_CASE("box: it takes the command line a box set starts a headless entry with
     CHECK(o.box_child);
     CHECK(o.game_dir == "/eq");
     CHECK(o.classic_dir == "/classic");
+    CHECK_FALSE(o.console);
+
+    BoxSet with_console = set;
+    with_console.show_console = true;
+    const auto con_args = app::box_start_args(e, with_console, a);
+    const std::vector<std::string_view> con_rest(con_args.begin() + 1, con_args.end());
+    CHECK(app::parse_box_args(con_rest).console);
 }
 
 TEST_CASE("box: its loop passes box.fps times a second, 144 unset, never fewer than 30") {
@@ -2700,11 +2709,16 @@ TEST_CASE("box: the display draws the shown box's windows: its UI told, frames a
         ImGui::NewFrame();
         ImDrawList& list = *ImGui::GetBackgroundDrawList();
         const int vertices_before = list.VtxBuffer.Size;
-        draw.draw(list, remote, nullptr);
+        ui::TextureNames names;
+        ui::UiTextures pictures(rig.game, names);
+        draw.draw(list, remote, &pictures);
+        // Without game files the font's texture is all there is; the pack's own pictures named by their content
+        // (the inventory's plate and class banner) are now sent as "u:" so the display resolves them through
+        // interface_file() rather than leaving them out.
         std::size_t indices = 0;
         for (const auto& g : remote.last()->groups)
             for (const auto& d : g.draws) indices += d.index_count;
-        CHECK(draw.draws_left_out() == 0); // (no picture without game files: the font's alone)
+        CHECK(draw.draws_left_out() == 0);
         CHECK(list.VtxBuffer.Size > vertices_before);
         CHECK(static_cast<std::size_t>(list.IdxBuffer.Size) >= indices);
         ImGui::Render();
@@ -2973,6 +2987,28 @@ TEST_CASE("box: the copy's model wears what the box wears, as the box's gear mov
     box.click_slot(net::ItemSlot::possessions(net::kSlotPrimary));
     CHECK(primary(box) == sword);
     CHECK(until([&] { return primary(*display.copy) == sword; }));
+
+    // A dyed slot: the copy keeps the dye while something is worn there, and shows a bare slot undyed.
+    net::PlayerProfile dyed = *display.copy->profile();
+    dyed.equipment_tint.resize(9);
+    dyed.equipment_tint[1] = 0xff123456u; // the chest's material slot
+    display.copy->set_profile_for_test(dyed);
+    const auto chest = net::ItemSlot::possessions(net::kSlotChest);
+    const auto tint = [&] {
+        const auto& world = display.copy->world();
+        return world.spawns.at(world.player_id).appearance.tint[1] & 0xffffffu;
+    };
+    const auto* sword_item = box.inventory().at(net::ItemSlot::possessions(net::kSlotPrimary));
+    REQUIRE(sword_item);
+    auto& items = net::GameConnectionTestAccess::inventory(box);
+    REQUIRE(items.put(chest, net::Item(*sword_item)));
+    box.click_slot(net::ItemSlot::possessions(net::kSlotPrimary)); // (a move, so the possessions are sent)
+    REQUIRE(until([&] { return primary(*display.copy) == 0 && display.copy->inventory().at(chest); }));
+    CHECK(tint() == 0x123456u);
+    REQUIRE(items.take(chest));
+    box.click_slot(net::ItemSlot::possessions(net::kSlotPrimary));
+    REQUIRE(until([&] { return primary(*display.copy) == sword && !display.copy->inventory().at(chest); }));
+    CHECK(tint() == 0);
 }
 
 TEST_CASE("box: over the stream link a watch builds the copy, a lost message is mended, a new epoch is a new copy") {

@@ -141,6 +141,7 @@ TEST_CASE("upscaler provider names and display.upscaler") {
     CHECK_FALSE(upscaler_provider_name_ok("fsr3"));
     CHECK_FALSE(upscaler_provider_name_ok("fsr1"));
     CHECK_FALSE(upscaler_provider_name_ok("off"));
+    CHECK_FALSE(upscaler_provider_name_ok("fast"));
     CHECK_FALSE(upscaler_provider_name_ok("../xess"));
     CHECK_FALSE(upscaler_provider_name_ok("a/b"));
     CHECK_FALSE(upscaler_provider_name_ok(""));
@@ -149,6 +150,7 @@ TEST_CASE("upscaler provider names and display.upscaler") {
     CHECK(upscaler_from_setting("taa") == Upscaler::Taa);
     CHECK(upscaler_from_setting("fsr3") == Upscaler::Fsr3);
     CHECK(upscaler_from_setting("fsr1") == Upscaler::Fsr1);
+    CHECK(upscaler_from_setting("fast") == Upscaler::Fsr1);
     CHECK(upscaler_from_setting("off") == Upscaler::Fsr1); // drawn as FSR 1 at full size (render/temporal.h)
     CHECK(upscaler_from_setting("") == Upscaler::Fsr1);
     CHECK(upscaler_from_setting("no such/thing") == Upscaler::Fsr1);
@@ -160,6 +162,7 @@ TEST_CASE("upscaler choices: the installed providers after FSR 3.1") {
     const std::vector<std::string> providers{"dlss", "xess"};
     CHECK(upscaler_choice("off", providers) == 0);
     CHECK(upscaler_choice("fsr3", providers) == 3);
+    CHECK(upscaler_choice("fast", providers) == kFastUpscaleChoice);
     CHECK(upscaler_choice("dlss", providers) == kFirstProviderChoice);
     CHECK(upscaler_choice("xess", providers) == kFirstProviderChoice + 1);
     CHECK(upscaler_choice("fsr4", providers) == 1); // not installed: as any unknown value

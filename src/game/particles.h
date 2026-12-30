@@ -224,6 +224,11 @@ struct Particle {
     std::array<glm::vec2, 3> uvs{};      // a kTriangleBillboard particle's corners' texture coordinates
     // A fixed rank in [0, 1) given at birth (birth_rank): which particles a crowded spell effect keeps and fades.
     float rank = 0.0f;
+    // Hailstone (not in the original: its particle step, 0x10072160, has no floor test): the floor beneath it at
+    // birth, when it has one. It vanishes once its drawn lower edge falls through that floor; landed stays hidden.
+    // over_floor / clear_of_floor remember that its centre / lower edge has been at or above the floor.
+    std::optional<float> floor;
+    bool over_floor = false, clear_of_floor = false, landed = false;
 };
 
 // The particle's rank from its birth counter: golden-ratio steps, evenly spread and not drawn from random().
@@ -238,6 +243,8 @@ struct Emitter {
     bool server_effect = false; // SpellEmitterRequest::server_effect
     bool own_pet = false; // cast by a pet of the player's (SpellEmitterRequest::own_pet)
     glm::vec3 origin{0.0f};
+    // Hailstone (not in the original): the floor beneath its point, as the attachment last gave it.
+    std::optional<float> floor;
     // The emitter's basis, unturned (columns transverse 1, transverse 2, axial). Without a matrix the constructor's
     // (+X, +Y, +Z); a zone fixture's from its node (emitter_axes); a spell emitter on an actor takes the actor's
     // every frame.
@@ -276,6 +283,8 @@ struct EmitterAttachment {
     float particle_scale = 1.0f;
     float actor_scale = 1.0f;
     float alpha = 1.0f; // GetAlpha of the actor or the point's owning actor, sampled every frame
+    // Hailstone (not in the original): the floor below the point, for an emitter whose definition falls.
+    std::optional<float> floor;
 };
 using AttachmentFn = std::function<std::optional<EmitterAttachment>(std::uint32_t actor, std::int32_t point)>;
 

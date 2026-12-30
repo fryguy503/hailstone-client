@@ -31,6 +31,7 @@
 
 #include <glm/glm.hpp>
 
+#include "core/shared_file_cache.h"
 #include "game/swept_sphere.h"
 
 namespace hailstone::assets { struct Zone; }
@@ -121,9 +122,18 @@ public:
     // the terrain's vertices; nullopt without terrain.
     const std::optional<std::pair<glm::vec3, glm::vec3>>& bounds() const { return bounds_; }
 
-    std::size_t triangle_count() const { return triangles_.size(); }
-    // Every triangle, terrain then placed objects (the navigation mesh's input, nav/nav_mesh.h), ladder slabs among
-    // them (kTriangleLadderSlab: leave them out for anything but the movement).
+    std::size_t triangle_count() const { return has_flat_ ? mapped_tri_count_ : triangles_.size(); }
+    // Serializes this mesh into a flat binary buffer suitable for SharedFileCache::store().
+    std::vector<std::byte> serialize_flat() const;
+    // Builds a read-only mesh backed by ImmutableFileBytes (zero private heap for triangles, cells, and indices).
+    // Validates magic, version, sizes, and all cell/triangle index bounds.
+    static std::optional<CollisionMesh> from_flat(ImmutableFileBytes bytes);
+    bool mapped() const { return flat_bytes_.mapped(); }
+
+    CollisionTriangle triangle_at(std::uint32_t index) const;
+    std::uint8_t triangle_flags(std::int32_t triangle) const;
+    // Every triangle for unmapped meshes only (empty when backed by from_flat()). Callers that may see a mapped mesh
+    // must use triangle_count() / triangle_at().
     std::span<const CollisionTriangle> triangles() const { return triangles_; }
 
 private:
@@ -153,6 +163,11 @@ private:
         return static_cast<std::size_t>(local);
     }
     void index(bool visual_only = false);
+    // fn(index) for every triangle index in cell `key`, and for every huge triangle.
+    template <class Fn>
+    void for_each_in_cell(std::int64_t key, Fn&& fn) const;
+    template <class Fn>
+    void for_each_big(Fn&& fn) const;
     // fn(triangle) for every triangle listed in the grid cell under (p.x, p.y), then the huge ones.
     template <class Fn>
     void for_each_at(const glm::vec3& p, Fn&& fn) const;
@@ -191,6 +206,17 @@ private:
     // keeps dense EQG scenery from making each terrain sample inspect hundreds of irrelevant coarse candidates.
     std::unordered_map<std::int64_t, GroundSubgrid> visual_cells_;
     std::vector<std::uint32_t> big_; // triangles too large for the grid
+    ImmutableFileBytes flat_bytes_;
+    bool has_flat_ = false;
+    const std::byte* mapped_bytes_ = nullptr;
+    std::uint32_t mapped_tri_count_ = 0;
+    std::uint32_t mapped_cell_count_ = 0;
+    std::uint32_t mapped_index_count_ = 0;
+    std::uint32_t mapped_big_count_ = 0;
+    std::size_t mapped_tri_off_ = 0;
+    std::size_t mapped_cell_off_ = 0;
+    std::size_t mapped_index_off_ = 0;
+    std::size_t mapped_big_off_ = 0;
     std::optional<std::pair<glm::vec3, glm::vec3>> bounds_;
     bool solid_ladders_ = false;
 };

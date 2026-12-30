@@ -1,0 +1,10 @@
+# Hailstone's own flora rules (assets/zone_flora.h, docs/graphics.md "Zone flora"). The Ruined City of Dranik: the
+# shared rules, with its ground (dcolor1 to dcolor4) grown by the zone's own ground map as well: its moss is often too
+# dark or too brown a green to be told by colour.
+ground dcolor* 0 +green +dark +map lawn
+include default
+# A battlefield: none at night.
+# fireflies <groups> [<rrggbb>]: groups of fireflies over the grass at night, on average on 128 x 128 units of it
+# (0 none, 16 the most). The colour is optional: red, green and blue as two hex digits each, without a #; left out,
+# it is c7ff40 (yellow-green). More in docs/graphics.md "Fireflies and wisps".
+fireflies 0
