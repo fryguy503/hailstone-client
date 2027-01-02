@@ -21,6 +21,7 @@ struct ExtendedCommand {
 
 constexpr ExtendedCommand kExtended[] = {
     {"/abilitybook", "Open the Ability Book or toggle autoskill."},
+    {"/augments", "Find loose and socketed augments or plan improvements to worn gear."},
     {"/afollow", "Follow a target or spawn along its path.", kMovement},
     {"/beep", "Play the Beep sound, or a game sound by name.", kHelpers},
     {"/camera", "Change camera mode and settings."},

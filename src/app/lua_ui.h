@@ -64,6 +64,7 @@ namespace hailstone::plugin { class UiBridge; class WebAccess; }
 namespace hailstone::app {
 
 class ActionsUi;
+struct AugmentView;
 class Gamepad;
 
 // What the hs.* functions read and drive; the client fills it in every frame.
@@ -326,6 +327,7 @@ struct UiHost {
     std::int32_t air = -1, max_air = 0; // the air supply (PlayerMovement; -1 not yet counted) and its maximum
     // A search for the Advanced Inventory (/finditem <text>), until its window takes it (hs.TakeItemSearch).
     std::optional<std::string> item_search;
+    std::shared_ptr<AugmentView> augment_view;
     // BodyTintWnd's local draft. Edits are bound to the character and the item worn when a slot was painted.
     struct ArmorDyeDraft {
         struct Edit {

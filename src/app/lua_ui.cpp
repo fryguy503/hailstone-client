@@ -40,6 +40,7 @@
 #include "ui/lua/paint_tracking.h"
 #include "app/lua_ui_caps.h"
 #include "app/lua_ui_api.h"
+#include "app/lua_ui_augment_manager.h"
 #include "app/lua_ui_hooks.h"
 #include "app/lua_ui_plugins.h"
 #include "app/lua_ui_record.h"
@@ -572,6 +573,7 @@ struct UiApi::Impl {
         add_ability_windows(windows);
         add_ability_book_window(windows);
         add_inventory_manager_window(windows);
+        windows.push_back(std::make_unique<StockWindow>("AugmentManagerWnd", false));
         add_socialedit_windows(windows);
         host.open_social_editor = [this](std::int32_t social) {
             // A Lua social opens in the Lua social editor (app/lua_ui_luasocial.cpp) instead.
@@ -3959,7 +3961,10 @@ void UiApi::begin_frame(bool has_ui_frame) {
     }
     lap.mark("hs api: windows' frame", "hs api: tips and cursor");
     if (m.host.in_game) m.context_tips_on_show();
-    if (!m.host.in_game) m.host.cursor_button.reset();
+    if (!m.host.in_game) {
+        m.host.cursor_button.reset();
+        reset_augment_view(m.host);
+    }
     if (has_ui_frame && m.host.cursor_button) {
         // Gone with a right click or Escape, or a left click that put it nowhere (last frame's release).
         const bool missed = m.stray_release && *m.stray_release + 1 == m.ui_frame &&
@@ -4449,6 +4454,7 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
     // MapZoneShown change with zoning or hs.ShowZoneMap (an action); FindOpen notes an Effect when it opens or closes
     // Find. Map, Minimap and Server Management read these before checking that they are shown.
     static constexpr std::string_view kOtherReads[] = {
+        "AugmentRevision", "AugmentItems", "AugmentMatches", "AugmentPlan",
         "MapPolicy", "ServerManagementView", "ZoneName", "MapZoneShown", "FindOpen", "CascadeOpen",
         "ClickCasting", "ClickCastMember", "ClickCastFrame",
         // The vanilla maps' switch (/mapfilter, the server's [map]); the game clock in its minutes, 3 s apart, which asks
@@ -4543,6 +4549,7 @@ std::optional<ui::lua::paint::Classes> hs_read_classes(std::string_view binding)
     // These actions are registered outside fns, so they need the same invalidation as a local action explicitly.
     // Capabilities alone are insufficient: some actions have their own checks, and some gated calls only read.
     static constexpr std::string_view kActions[] = {
+        "InspectAugment", "OpenAugments",
         "KeyDiagnosticAction", "BindClickCast", "SetClickCasting",
         "AbilityBookAutoskill", "AbilityBookAutoskillEnable", "AbilityBookAutoskillMove",
         "AbilityBookAutoskillRule", "AbilityBookFavorite", "AbilityBookUse", "AchievementClearCompare",
@@ -4650,6 +4657,7 @@ void UiApi::register_functions(lua_State* L) {
     register_abilities_api(L, impl_->host);
     register_ability_book_api(L, impl_->host);
     register_inventory_manager_api(L, impl_->host);
+    register_augment_api(L, impl_->host);
     register_item_transfer_api(L, impl_->host);
     register_reward_selection_api(L, impl_->host);
     register_achievement_api(L, impl_->host);

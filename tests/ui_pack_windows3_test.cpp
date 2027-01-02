@@ -5446,7 +5446,7 @@ TEST_CASE("UI packs: socketed augment options open from the item display") {
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad | ImGuiBackendFlags_RendererHasTextures;
         Session s(dir, pack);
-        s.lua.set_entry_scripts({"itemdisplay.lua", "menus.lua"});
+        s.lua.set_entry_scripts({"itemdisplay.lua", "menus.lua", "augmentmanager.lua"});
         using Access = net::GameConnectionTestAccess;
         Access::state(s.conn) = net::ConnectionState::InZone;
         Access::profile(s.conn).emplace();
@@ -5481,7 +5481,7 @@ TEST_CASE("UI packs: socketed augment options open from the item display") {
               local clicked = invisible(id, ...)
               if id == "##sockIDW_Socket_Slot_1_Item" then capture("icon") end
               if id == "##augment-IDW_Socket_Slot_1_Item" then capture("row") end
-              if id == "##augment-IDW_Socket_Slot_2_Item" then emptySocketButton = true end
+              if id == "##augment-IDW_Socket_Slot_2_Item" or id == "##sockIDW_Socket_Slot_2_Item" then capture("empty") end
               return clicked
             end
             ui.TextColored = function(r, g, b, a, text)
@@ -5490,7 +5490,6 @@ TEST_CASE("UI packs: socketed augment options open from the item display") {
             end
         )lua") == LUA_OK);
         s.frames(30);
-        REQUIRE(luaL_dostring(L, "assert(not emptySocketButton)") == LUA_OK);
         const auto target = [&](const std::string& name) {
             INFO(name);
             REQUIRE(luaL_dostring(L, ("return table.unpack(assert(socketTargets." + name + "))").c_str()) == LUA_OK);
@@ -5549,6 +5548,32 @@ TEST_CASE("UI packs: socketed augment options open from the item display") {
             const auto [name, name_x, name_y] = target("name");
             right_click(name_x, name_y);
         }
+        // Empty sockets have a finder instead of a remove/destroy menu.
+        const auto [empty, ex, ey] = target("empty");
+        REQUIRE(empty != 0);
+        io.AddMousePosEvent(ex, ey);
+        s.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+        s.frames(1);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+        s.frames(4);
+        CHECK(s.host.menus.empty());
+        CHECK(s.api.shown("AugmentManagerWnd"));
+        CHECK(ImGui::FindWindowByName(gamepad ? "Augment Manager" : "###modern.AugmentManagerWnd") != nullptr);
+        REQUIRE(luaL_dostring(L, R"lua(
+          local inv = hs.UI.inventory
+          local data = inv.AugmentItems()
+          assert(data.target == 2 and data.wornCount == 2 and data.sockets[2].current == 0)
+          local rows, counts = inv.AugmentMatches(data.revision, 0, 3, 1, "testaug")
+          assert(#rows == 1 and counts[1] == 1 and counts[2] == 0 and counts[3] == 1)
+          local aug = data.augments[rows[1].augment]
+          assert(aug.host == "Test Breastplate" and aug.distiller == 1003 and aug.source == 1)
+          assert(inv.OpenAugments("TestAugment"))
+          assert(inv.AugmentItems().query == "TestAugment")
+          assert(not inv.InspectAugment(data.revision + 1, 1))
+          assert(not inv.AugmentMatches(data.revision + 1, 0))
+        )lua") == LUA_OK);
+        s.frames(3);
         CHECK(ImGui::FindWindowByName("UI errors") == nullptr);
     }
 }

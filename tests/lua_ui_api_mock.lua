@@ -187,6 +187,10 @@ local descriptors = {
   {"InterfaceLoadData", "interfaces", "LoadData", "function", 0, false},
   {"InterfaceStatus", "interfaces", "Status", "function", 0, false},
   {"AllItems", "inventory", "AllItems", "function", 0, false},
+  {"AugmentItems", "inventory", "AugmentItems", "function", 0, false},
+  {"AugmentMatches", "inventory", "AugmentMatches", "function", 0, false},
+  {"AugmentPlan", "inventory", "AugmentPlan", "function", 0, false},
+  {"AugmentRevision", "inventory", "AugmentRevision", "function", 0, false},
   {"BagInfo", "inventory", "BagInfo", "function", 0, false},
   {"BagSlotClick", "inventory", "BagSlotClick", "function", 8, false},
   {"BagSlotItem", "inventory", "BagSlotItem", "function", 0, false},
@@ -203,6 +207,7 @@ local descriptors = {
   {"FirstBagSlot", "inventory", "FirstBagSlot", "constant", 0, false},
   {"FirstWornSlot", "inventory", "FirstWornSlot", "constant", 0, false},
   {"HasSlot", "inventory", "HasSlot", "function", 0, false},
+  {"InspectAugment", "inventory", "InspectAugment", "function", 8, false},
   {"InventorySpace", "inventory", "InventorySpace", "function", 0, false},
   {"Item", "inventory", "Item", "function", 0, false},
   {"ItemJob", "inventory", "ItemJob", "function", 0, false},
@@ -213,6 +218,7 @@ local descriptors = {
   {"LastBagSlot", "inventory", "LastBagSlot", "constant", 0, false},
   {"LastWornSlot", "inventory", "LastWornSlot", "constant", 0, false},
   {"LookupTraderItem", "inventory", "LookupTraderItem", "function", 8, false},
+  {"OpenAugments", "inventory", "OpenAugments", "function", 2, false},
   {"Parcels", "inventory", "Parcels", "function", 0, false},
   {"PlaceClick", "inventory", "PlaceClick", "function", 8, false},
   {"RetrieveParcel", "inventory", "RetrieveParcel", "function", 8, false},
@@ -474,7 +480,7 @@ return function(root)
     end
     return value
   end
-  local API, modules = {version={major=1,minor=38}}, {}
+  local API, modules = {version={major=1,minor=39}}, {}
   for _, row in ipairs(descriptors) do
     local module = modules[row[2]]
     if not module then module={};modules[row[2]]=module end
@@ -515,7 +521,7 @@ return function(root)
       if member~=nil then local row=modules[module][member];return row and describeMember(row) or nil end
       return describeModule(module)
     end
-    local names,result={}, {version={major=1,minor=38},modules={}}
+    local names,result={}, {version={major=1,minor=39},modules={}}
     for name in pairs(modules) do names[#names+1]=name end
     table.sort(names)
     for _, name in ipairs(names) do result.modules[#result.modules+1]=describeModule(name) end

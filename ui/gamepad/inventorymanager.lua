@@ -652,12 +652,21 @@ ui.window("Advanced Inventory", function()
     if not modal and W.pressed("rb") then setSetting("place", nextOf(PLACES, cfg.place, 1)) list.offset = 0 end
     -- the filters
     local fh = T.px(76)
-    local n = 9
+    local n = 10
     local fw = (cw - (n - 1) * T.px(10)) / n
     ui.SetCursorPos(x0 - wx, y0 - wy)
     local counts = v.counts
     if filterButton("##search", "Search", G.search ~= "" and G.search or "Any name", fw, fh, G.search ~= "") then
       K.open(kb, "Find an item by name", G.search, 64)
+    end
+    if G.search ~= "" and (data.augQuery ~= G.search or data.augInv ~= data.inv) then
+      local revision = API.inventory.AugmentRevision()
+      local _, counts = API.inventory.AugmentMatches(revision, 0, 3, 1, G.search)
+      data.augLabel = (counts and counts[1] or 0) .. " found"
+      data.augQuery, data.augInv = G.search, data.inv
+    end
+    if filterButton("##augments", "Augments", G.search ~= "" and data.augLabel or "All locations", fw, fh) then
+      API.inventory.OpenAugments(G.search)
     end
     if filterButton("##place", "Place", L.place, fw, fh, cfg.place ~= "all") then
       setSetting("place", nextOf(PLACES, cfg.place)) list.offset = 0

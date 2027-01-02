@@ -585,6 +585,7 @@ add_library(hailstone_engine STATIC
   src/game/item_compare.cpp
   src/game/item_display.cpp
   src/game/augments.cpp
+  src/game/augment_planner.cpp
   src/game/camp_warning.cpp
   src/game/spell_display.cpp
   src/game/spell_slot_colors.cpp
@@ -948,6 +949,7 @@ add_library(hailstone_engine STATIC
   src/app/lua_ui_abilitybook.cpp
   src/app/lua_ui_key_diagnostics.cpp
   src/app/lua_ui_inventory_manager.cpp
+  src/app/lua_ui_augment_manager.cpp
   src/app/lua_ui_button_state.cpp
   src/app/lua_ui_socialedit.cpp
   src/app/lua_ui_luasocial.cpp
@@ -2293,6 +2295,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/item_transaction_test.cpp
     tests/mercenary_trophy_test.cpp
     tests/augments_test.cpp
+    tests/augment_planner_test.cpp
     tests/evolving_transfer_test.cpp
     tests/item_preview_test.cpp
     tests/debug_hide_test.cpp
@@ -2477,6 +2480,7 @@ if(HAILSTONE_BUILD_TESTS)
     tests/kept_items_test.cpp
     tests/sell_items_test.cpp
     tests/inventory_manager_ui_test.cpp
+    tests/augment_manager_ui_test.cpp
     tests/commerce_edges_test.cpp
     tests/tribute_donation_test.cpp
     tests/tribute_bonus_test.cpp

@@ -458,6 +458,11 @@ Find Items tile, the inventory's Advanced button): everything worn, carried, ban
   While a job runs, its progress and Stop.
 - `/finditem <text>` opens it searching for that, its filters cleared.
 
+**Augment Manager** (`/augments`) opens on an empty socket with A in Item Details. In Advanced Inventory,
+**Augments** carries the current item search into **All augments**. LB and RB switch between the finder,
+the full list and the optimizer. A selects a socket or inspects an augment. X pins a finder result to a
+worn socket. Use A to keep the current contents of a socket in the plan or check off a move.
+
 **Spell gems and the spell book**: A on a spell takes it (sitting or mounted), then A on a gem memorizes it there.
 X on a gem forgets its spell; X on a spell picks it up to move in the book (the stock right click,
 `hs.UI.spells.BookSwap`), X on another slot (an empty one too) swaps the two, and X on the same one puts it back.

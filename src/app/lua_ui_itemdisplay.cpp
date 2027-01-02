@@ -16,6 +16,7 @@
 #include <lua.hpp>
 
 #include "app/lua_ui.h"
+#include "app/lua_ui_augment_manager.h"
 #include "app/lua_ui_record.h"
 #include "app/lua_ui_windows.h"
 #include "app/spell_ui.h"
@@ -505,6 +506,10 @@ public:
             return true;
         }
         if (button == "rightup" && !outside) {
+            if (can_find_augments(host, *it, socket)) {
+                find_augments(host, *it, socket);
+                return true;
+            }
             // XWM_RCLICK without Alt: the socket's menu (sub_006a01b0), at the mouse (Alt is the preview, above).
             net::Item window_item = *it;
             std::vector<game::AugmentMenuRow> rows =
@@ -553,6 +558,10 @@ private:
             out.enabled = shown && row.filled && it && host.conn && host.context_menus() &&
                           game::augment_socket_menu_item(*it, socket, host.conn->augment_context());
             out.tooltip = row.tooltip;
+            if (shown && !row.filled && it && can_find_augments(host, *it, socket)) {
+                out.enabled = true;
+                out.tooltip = "Find compatible augments";
+            }
             out.decal.kind = ChildArt::None;
             if (row.filled && host.textures)
                 if (auto cell = host.textures->item_icon(row.icon)) {

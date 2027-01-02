@@ -1403,6 +1403,36 @@ An expanded objective also has a boolean `done` from the server's satisfaction f
 that flag. Repeated IDs share their expanded row within one result. Changing the view sends no request and
 leaves the selected achievement alone.
 
+## Augment finder and optimizer
+
+UI API 1.39 adds these `hs.UI.inventory` methods. Lists and item references are one-based. An index of
+zero denotes an empty socket or no source. Stat arrays are in AC, HP, mana order.
+
+- `AugmentRevision()` returns a snapshot revision and a separate request counter (both zero outside
+  play). Refresh on either change. Discard pins and plans on a revision change.
+- `AugmentItems()` returns `{session, revision, target, query?, bankLive, bankSeen, wornCount, sockets, augments}`
+  in play. The session changes on logout or character change. Never carry a checklist across sessions.
+  The bank flags indicate a live view and the existence of a saved copy respectively.
+  `target` is the requested socket or zero. `query` requests a name search. The first `wornCount` sockets
+  belong to stat-bearing equipment (through Power Source). Sockets have `host, location, icon, number, type, current, worn, stale`.
+  Augments have `id, name, icon, location, host, source, distiller, stats, bank, stale`. The distiller
+  is its required item ID for removal or zero. `source` identifies the socket of an installed augment.
+- `AugmentMatches(revision, socket [, filter, sort, query])` returns matching rows
+  `{augment, change, distillers}` and counts for all, loose and socketed matches. Filter 1, 2 or 3
+  selects one of those groups. Sort 1, 2 or 3 picks the stat, descending. Both default to 1. A zero
+  socket searches by name across all locations with no proposed stat change.
+- `AugmentPlan(revision, goal, bank, removals, pins)` starts or polls a background plan. Goal 1, 2 or 3
+  selects a stat. The boolean `bank` includes both banks. Removals 1, 2 or 3 permit any removal, only
+  distiller-free removals or none. Map worn socket indices to desired augment indices or zero for empty.
+  Poll the same arguments while pending, requesting a redraw. A changed request supersedes it. The
+  result has `valid, approximate, before, after, proposed, remove, withdrawals, distillers, steps`.
+  `proposed` follows worn socket order. `remove` lists augment indices. Steps have `label, location, icon`.
+  A conflicting plan has `valid=false`. No inventory actions are performed.
+- `OpenAugments([query])` (commands) opens the full list. `InspectAugment(revision, index)` (actions)
+  opens an item display. Both return success, false if unavailable and nil if denied. Stale revisions
+  cannot inspect a replacement. Snapshot, match and plan reads return no result when unavailable,
+  pending or out of date.
+
 ## Previewing a bulk action
 
 UI API 1.28 adds a fourth argument to `hs.UI.inventory.BulkItems` (also `hs.BulkItems`). With both flags true,

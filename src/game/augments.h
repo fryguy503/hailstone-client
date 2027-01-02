@@ -198,6 +198,10 @@ struct AugmentContext {
     std::uint32_t worn_classes = 0; // check_augment_combined_restrictions' (a server extension's; 0 stock)
 };
 
+// Supplementary prestige, appearance and NO TRADE checks shared by the planner, insert and swap.
+std::uint32_t augment_usability_error(const net::Item& host, const net::Item& cursor, int socket,
+                                      const AugmentContext& ctx);
+
 struct AugmentRequest {
     enum Kind : std::uint8_t {
         Nothing, // returned silently

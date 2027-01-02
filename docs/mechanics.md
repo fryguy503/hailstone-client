@@ -808,6 +808,33 @@ activity id, not packet order) has a type other than 0/-1 and a nonempty zone li
 
 ## Socketed augments
 
+Hailstone's **Augment Manager** opens with `/augments`. Right-click an empty socket on an owned item in
+the item display to open **Socket finder** there. A socket in the manager can also be selected to compare
+replacements. The finder checks the socket type, item restrictions, existing augments and character use
+rules with the client's insert checks. It simulates freeing both sockets. Moving a stone between worn
+items can leave the worn total unchanged even when it adds a large bonus to its new host.
+
+**All augments** finds loose and installed copies by name, including items in bags, the bank and shared
+bank. Use `/augments <name>` or the **Augments** button beside the Advanced Inventory search to carry the
+search over. The count on that button covers all locations, independent of inventory filters. An installed
+copy identifies its host and socket. It stays out of the inventory bulk selection. A bank marked **last
+seen** is the saved copy. Confirm those items at the banker first.
+
+**Optimizer** maximizes one of AC, HP or mana from augments in worn sockets through Power Source.
+Ammo remains searchable as a source. The numbers are item bonuses before character caps and level scaling.
+Choose whether to include banked items, allow removals that need distillers, or avoid removals altogether.
+Pin a desired match from the finder or keep a socket's current contents. The planner uses each physical
+copy at most once, keeps appearance sockets unless explicitly pinned, and prefers cheaper changes on
+ties. If a pin conflicts with these choices, release it or change the restrictions. The totals compare
+the actual item contributions of the proposed set. Interactions between scaled sockets or a bounded
+search for conflicting combinations can make the choice approximate.
+
+The checklist shows withdrawals, removals and insertions in that order. Check that you have the required
+distillers and enough bag space. The plan never moves items, spends a distiller or destroys an augment.
+Changes to the inventory or bank invalidate the preview and pins. An open checklist keeps the original
+steps so you can mark them off while moving items. Return to the plan to recalculate it. Use the item
+display for the actual changes, which the server checks.
+
 Inspect a worn or carried item, then right-click the socketed augment’s icon or name. In Gamepad, focus its row
 and press A. With an empty cursor, **Remove** returns the augment to the cursor. If the augment requires a
 distiller, have the matching Augmentation Distiller or a Perfected Augmentation Distiller in your possessions

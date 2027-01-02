@@ -322,7 +322,7 @@ TEST_CASE("Keybinding diagnostics: clearing one of two matching keys doesn't hid
 
 TEST_CASE("UI contract: discovery reports client structure independently of game and permission state") {
     ContractUi ui;
-    CHECK(ui.run("return hs.UI.version.major .. '.' .. hs.UI.version.minor") == "1.38");
+    CHECK(ui.run("return hs.UI.version.major .. '.' .. hs.UI.version.minor") == "1.39");
     CHECK(ui.run("return hs.UI.Supports('character', 'AssistMismatch') and hs.UI.character.AssistMismatch == "
                  "hs.AssistMismatch and hs.AssistMismatch() == nil") == "true");
     CHECK(ui.run("return hs.UI.session.InGame()") == "false");

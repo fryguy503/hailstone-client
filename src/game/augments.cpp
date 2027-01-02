@@ -150,9 +150,12 @@ Start start(const net::Item& window_item, int socket, const AugmentContext& ctx)
     return s;
 }
 
+} // namespace
+
 // The checks insert and swap share after the fit test: prestige (0xc → 7686), the appearance
 // feature for a type-21 socket (0xd → 5485), and the NO TRADE rule (3364). 0 passes.
-std::uint32_t usability(const net::Item& host, const net::Item& cursor, int socket, const AugmentContext& ctx) {
+std::uint32_t augment_usability_error(const net::Item& host, const net::Item& cursor, int socket,
+                                      const AugmentContext& ctx) {
     if (ctx.can_use_prestige && !ctx.can_use_prestige(cursor)) return augment_fit_string_id(0xc);
     if (is_special_ornament_socket_type(aug_socket_type(host, socket)) && !ctx.appearance_feature)
         return augment_fit_string_id(0xd);
@@ -164,6 +167,8 @@ std::uint32_t usability(const net::Item& host, const net::Item& cursor, int sock
     }
     return 0;
 }
+
+namespace {
 
 // A distiller for the augment's SolventItemID: the item with that id, else (and on
 // remove also instead of a type-55 match) the first Perfected Augmentation Distiller.
@@ -465,7 +470,7 @@ AugmentRequest insert_augment_request(const net::Item& window_item, int socket, 
     if (cursor->stack_count > 1) return refuse(5484);             // @006a833e
     if (int r = can_gem_fit_in_slot(host, cursor, static_cast<std::uint32_t>(socket), true, true, ctx.worn_classes))
         return refuse(augment_fit_string_id(r));
-    if (std::uint32_t id = usability(host, *cursor, socket, ctx)) return refuse(id);
+    if (std::uint32_t id = augment_usability_error(host, *cursor, socket, ctx)) return refuse(id);
     net::AugmentItem block = block_for(host, socket, net::AugmentAction::Insert);
     if (sends_at_once(*cursor)) return send(block);              // @006a847c
     return confirm(kConfirmAugInsert, 5880, {cursor->name, host.name}, block); // @006a8560
@@ -497,7 +502,7 @@ AugmentRequest swap_augment_request(const net::Item& window_item, int socket, co
     if (cursor->stack_count > 1) return refuse(5484);
     if (int r = can_gem_fit_in_slot(host, cursor, static_cast<std::uint32_t>(socket), false, true, ctx.worn_classes))
         return refuse(augment_fit_string_id(r));
-    if (std::uint32_t id = usability(host, *cursor, socket, ctx)) return refuse(id);
+    if (std::uint32_t id = augment_usability_error(host, *cursor, socket, ctx)) return refuse(id);
     net::AugmentItem block = block_for(host, socket, net::AugmentAction::Swap);
     if (has_solvent(*old)) { // @006a8e44: a type-55 match is kept here
         std::optional<FoundItem> d = find_distiller(old->aug_distiller, false, ctx);

@@ -1656,6 +1656,12 @@ send a request. `OpenTask` changes the journal selection and visibility, not tas
 | ItemStats | () → {{key, label}} (array pairs) | Stats the window filters and sorts by | — |
 | BulkItems | (mode, {place…} [, dry [, details]]) → count, err\|nil [, asked\|plan] | Bulk "sell", "destroy", "tribute" or "withdraw" (bank to your packs, never equipped). Keep excludes items except for withdrawal. With dry and details both true, the third result lists eligible places in job order. A destroy asks the client's confirmation first (count, nil, true) unless Fast Item Destroy is on, in a window of the client's own that no script can answer | actions |
 | TakeItemSearch | () → text\|nil | /finditem's search, once | — |
+| AugmentRevision | () → revision, request | Owned augment snapshot and window request counters | — |
+| AugmentItems | () → snapshot | Owned [sockets and augments](ui-api.md#augment-finder-and-optimizer) and the selected socket or search | — |
+| AugmentMatches | (revision, socket [, filter, sort, query]) → matches, counts | Ranked fits, or all locations for socket zero | — |
+| AugmentPlan | (revision, goal, bank, removals, pins) → plan | Poll a read-only plan for worn gear, no result while pending | — |
+| InspectAugment | (revision, index) → ok | Show the augment's item display | actions |
+| OpenAugments | ([query]) → ok | Open All augments | commands |
 
 #### Abilities (lua_ui_abilities.cpp)
 

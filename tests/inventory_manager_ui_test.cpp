@@ -1008,7 +1008,7 @@ TEST_CASE("Advanced Inventory bulk tribute: donated one at a time to the open tr
     CHECK(conn.tribute().last_donation == 0);
 }
 
-TEST_CASE("/finditem and /advi go to the Advanced Inventory's handler") {
+TEST_CASE("/finditem, /advi and /augments reach their inventory windows") {
     Rig rig;
     REQUIRE(rig.to_zone());
     std::vector<std::pair<std::string, std::string>> calls;
@@ -1018,9 +1018,11 @@ TEST_CASE("/finditem and /advi go to the Advanced Inventory's handler") {
     });
     rig.conn.send_command("/finditem rusty dagger");
     rig.conn.send_command("/ADVI");
-    REQUIRE(calls.size() == 2);
+    rig.conn.send_command("/AUGMENTS ice prism");
+    REQUIRE(calls.size() == 3);
     CHECK(calls[0] == std::pair<std::string, std::string>{"Hailstone_finditem", "rusty dagger"});
     CHECK(calls[1] == std::pair<std::string, std::string>{"Hailstone_finditem", ""});
+    CHECK(calls[2] == std::pair<std::string, std::string>{"Hailstone_augments", "ice prism"});
 }
 
 TEST_CASE("/camera goes to the client's camera handler (docs/isometric.md)") {

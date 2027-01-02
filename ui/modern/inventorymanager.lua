@@ -557,9 +557,21 @@ local function sortLabel(m)
   if m == "Stat" then return STAT_LABEL[cfg.stat] or "Stat" end
   return m
 end
+-- Socketed results stay outside the selectable rows: a bulk action on the host
+-- would act on the whole piece of gear. Carry the same name search into the finder.
+local function augmentLabel()
+  if search == "" then return "Augments" end
+  if data.augQuery ~= search or data.augInv ~= data.inv then
+    local revision = API.inventory.AugmentRevision()
+    local _, counts = API.inventory.AugmentMatches(revision, 0, 3, 1, search)
+    data.augLabel = "Augments (" .. (counts and counts[1] or 0) .. ")"
+    data.augQuery, data.augInv = search, data.inv
+  end
+  return data.augLabel
+end
 local function toolbar(x, y, w, s, v, compact)
   local wx, wy = ui.GetWindowPos()
-  local searchW = compact and math.min(260 * s, w - 238 * s) or 260 * s
+  local searchW = compact and math.min(260 * s, w - 238 * s) or math.min(260 * s, w - 612 * s)
   ui.SetCursorPos(x - wx, y - wy + 3 * s)
   ui.SetNextItemWidth(searchW)
   ui.PushStyleVar(ui.StyleVar.FramePadding, 10 * s, 6 * s)
@@ -614,6 +626,11 @@ local function toolbar(x, y, w, s, v, compact)
   if c1 then setSetting("view", "list") end
   local c2 = chip("##advgrid", vx + w1 + 4 * s, y + 4 * s, "Grid", cfg.view == "grid", s, "Icons only, as in a bag")
   if c2 then setSetting("view", "grid") end
+  local ax = x + w - (compact and 122 or 160) * s
+  if T.Button("##advaugments", ax, y + 3 * s, ax + 120 * s, y + 31 * s, s, augmentLabel(),
+      { tooltip = "Find matching loose and socketed augments across all locations" }) then
+    API.inventory.OpenAugments(search)
+  end
   -- the marks of everything shown
   y = firstY
   local mx1 = x + w

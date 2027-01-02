@@ -9,6 +9,7 @@
 #include "app/actions_ui.h"
 #include "app/chat_tabs_command.h"
 #include "app/lua_ui.h"
+#include "app/lua_ui_augment_manager.h"
 #include "core/msvc_atoi.h"
 #include "game/hotbuttons.h"
 #include "game/option_commands.h"
@@ -230,6 +231,12 @@ bool run_window_command(WindowCommandContext& ctx, std::string_view h, const std
         } else {
             c.show_chat("Usage: /abilitybook [auto [on|off]]", 15);
         }
+        return true;
+    }
+    if (h == "Hailstone_augments") {
+        if (!ui) return true;
+        if (args.empty()) ui->toggle("AugmentManagerWnd");
+        else open_augments(host, args);
         return true;
     }
     if (h == "Hailstone_finditem") {
