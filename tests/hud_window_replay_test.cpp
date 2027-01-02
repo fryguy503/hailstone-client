@@ -20,6 +20,7 @@
 #include <imgui_internal.h>
 #include <lua.hpp>
 
+#include "app/chat_tabs.h"
 #include "app/lua_ui.h"
 #include "app/lua_ui_values.h"
 #include "core/ui_revision.h"
@@ -919,6 +920,27 @@ TEST_CASE("Kept windows: the Chat Window Manager keeps its stable view and alloc
     const auto open_bytes = lua.allocated_bytes() - before;
     MESSAGE("Chat Window Manager, Lua bytes/draw (closed " << closed_bytes / 32 << ", open " << open_bytes / 32 << ")");
     CHECK(open_bytes < 32 * 512);
+    frame(true);
+    CHECK(lua.volatile_windows().empty());
+    CHECK(lua.paint_stats().kept == 1);
+    CHECK(manager->SkipRefresh);
+
+    api.show("ChatWindowManagerWindow", false);
+    frame(false);
+    REQUIRE(lua.set_setting("test.page.ChatWindowManagerWindow", "Windows"));
+    REQUIRE(app::chat_tabs::new_tab(1, "Social") != 0);
+    api.show("ChatWindowManagerWindow", true);
+    for (int i = 0; i < 5; ++i) frame(false);
+    REQUIRE(manager->Active);
+    REQUIRE(lua.load_status().errors.empty());
+    before = lua.allocated_bytes();
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 128; ++i) frame(false);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    const auto window_bytes = lua.allocated_bytes() - before;
+    MESSAGE("Chat window settings with two tabs: " << window_bytes / 128 << " Lua bytes/draw, "
+            << std::chrono::duration<double, std::micro>(elapsed).count() / 128 << " us/frame");
+    CHECK(window_bytes < 128 * 512);
     frame(true);
     CHECK(lua.volatile_windows().empty());
     CHECK(lua.paint_stats().kept == 1);

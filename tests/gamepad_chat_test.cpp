@@ -176,6 +176,107 @@ return "elsewhere"
     CHECK(f.no_errors());
 }
 
+TEST_CASE("UI packs (gamepad): Chat Settings changes all tabs in one window and keeps individual overrides") {
+    namespace tabs = app::chat_tabs;
+    PackFixture f({{"test.chatsettings.page", "Windows"}});
+    auto& s = *f.s;
+    s.host.option_choices = [](std::string_view option) {
+        return option == "font_face" ? std::vector<std::string>{"Default", "Roboto"} : std::vector<std::string>{};
+    };
+    const int extra = tabs::new_tab(1, "Social");
+    REQUIRE(extra != 0);
+    REQUIRE(tabs::new_window("Other") != 0);
+    REQUIRE(tabs::select(1, 1));
+    s.api.show("ChatWindowManagerWindow", true);
+    s.frames(3);
+    f.click_row("wsize:1");
+    CHECK(s.lua.setting("chat.tabFont.1") == "14");
+    f.click_row("wfont:1");
+    f.click_row("wfont:1");
+    f.click_row("wface:1");
+    f.click_row("wtime:1");
+    f.click_row("whighlight:1");
+    f.run(R"lua(
+local _, state = hs.UI.chat.ManagerState(-1)
+assert(drewRecently("20 px bold (style 5)"))
+for _, tab in pairs(state.tabs) do
+  if tab.window == 1 then
+    assert(tab.font == 5 and tab.face == "Roboto" and tab.time == "12h-seconds" and tab.highlight == false)
+  else
+    assert(tab.font == 3 and tab.face == "" and tab.time == "off" and tab.highlight)
+  end
+end
+)lua");
+    s.api.show("ChatWindowManagerWindow", false);
+    s.frames(2);
+    REQUIRE(s.lua.set_setting("test.chatsettings.page", "Tab"));
+    f.run("GPSTATE.chatSettingsTab = " + std::to_string(extra));
+    s.api.show("ChatWindowManagerWindow", true);
+    s.frames(3);
+    f.click_row("font");
+    f.click_row("face");
+    CHECK(tabs::group(1).selected == 1);
+    s.api.show("ChatWindowManagerWindow", false);
+    s.frames(2);
+    REQUIRE(s.lua.set_setting("test.chatsettings.page", "Windows"));
+    s.api.show("ChatWindowManagerWindow", true);
+    s.frames(3);
+    REQUIRE(f.run("return tostring(drewRecently('Mixed'))") == "true");
+    f.click_row("wface:1"); // Mixed to UI default leaves the two sizes alone.
+    f.run(R"lua(
+local _, state = hs.UI.chat.ManagerState(-1)
+assert(state.tabs[1].font == 5 and state.tabs[GPSTATE.chatSettingsTab].font == 6)
+assert(state.tabs[1].face == "" and state.tabs[GPSTATE.chatSettingsTab].face == "")
+)lua");
+    CHECK(f.no_errors());
+}
+
+TEST_CASE("UI packs (gamepad): Chat Log and ticker use the selected tab's font and highlight preferences") {
+    namespace tabs = app::chat_tabs;
+    PackFixture f;
+    auto& s = *f.s;
+    const int extra = tabs::new_tab(1, "Social");
+    REQUIRE(extra != 0);
+    f.run(R"lua(
+local _, state = hs.UI.chat.ManagerState(-1)
+local tab = state.tabs[state.windows[1].selected]
+assert(hs.UI.chat.ManagerAction("font", tab.slot, tab.serial, 5))
+assert(hs.UI.chat.ManagerAction("face", tab.slot, tab.serial, "Roboto"))
+local push, circle = ui.PushChatFont, ui.DrawCircleFilled
+ui.PushChatFont = function(style, face)
+  logFont = style .. "/" .. face
+  return push(style, face)
+end
+ui.DrawCircleFilled = function(x, y, radius, r, g, b, ...)
+  if r == 17/255 and g == 34/255 and b == 51/255 then marker = true end
+  return circle(x, y, radius, r, g, b, ...)
+end
+)lua");
+    s.view.add(ui::ChatChannel::Say, "Social ticker");
+    s.view.lines.back().window = tabs::tab(extra).serial;
+    s.frames(3);
+    CHECK(f.run("return logFont") == "5/Roboto");
+    REQUIRE(tabs::set_color(1, 0x112233));
+    s.view.add(ui::ChatChannel::Say, "Main message");
+    f.run("logFont = nil GPSTATE.chatOpen = true");
+    s.frames(3);
+    CHECK(f.run("return logFont") == "5/Roboto");
+    CHECK(f.run("return tostring(marker == true)") == "true");
+    REQUIRE(tabs::set_highlight(1, false));
+    f.run("marker = false");
+    s.frames(3);
+    CHECK(tabs::tab(1).unread);
+    CHECK(f.run("return tostring(marker)") == "false");
+    f.press("lb");
+    CHECK(f.run("return logFont") == "3/");
+    REQUIRE(s.lua.set_setting("chat.tabFont.1", "30"));
+    for (int i = 0; i < 5; ++i) REQUIRE(tabs::new_tab(1, "Very Long Label") != 0);
+    REQUIRE(tabs::new_tab(1, "End") != 0);
+    s.frames(3);
+    CHECK(f.run("return tostring(drewRecently('End'))") == "true");
+    CHECK(f.no_errors());
+}
+
 TEST_CASE("UI packs (gamepad): Chat Settings' Bubbles page changes the overhead bubbles") {
     PackFixture f;
     auto& s = *f.s;
@@ -615,6 +716,7 @@ TEST_CASE("UI packs (gamepad): Chat Settings combines chat windows, and a tab de
                                      "for _, w in ipairs(st.windows) do if w.slot ~= " + std::to_string(second) +
                                      " then return tostring(w.slot) end end"));
     const auto into_before = tabs::group(into).tabs.size();
+    f.wheel(-3); // past the main window's appearance rows
     f.click_row("wcombine:" + std::to_string(second));
     CHECK_FALSE(tabs::group(second).slot);
     CHECK(tabs::group(into).tabs.size() == into_before + 2);
@@ -622,7 +724,7 @@ TEST_CASE("UI packs (gamepad): Chat Settings combines chat windows, and a tab de
     for (int tab : moved) CHECK(std::find(now.begin(), now.end(), tab) != now.end());
 
     // Combine every window into the main one (asked first): every tab ends up there.
-    s.frames(2);
+    f.wheel(20);
     f.click_row("wcombineall:1");
     f.click("##confirmyes");
     s.frames(2);

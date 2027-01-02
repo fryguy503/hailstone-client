@@ -5,8 +5,8 @@
 --               to another window, detach), clear and close
 --   Filters     which messages the tab receives: a category row, then each kind of message (A sends it here or back
 --               to the main tab)
---   Windows     each chat window: rename, tab label size, a new tab, combining it into another window (Modern's
---               Combine into window...) or every other window into it (the chat menu's Combine Chat Windows), close;
+--   Windows     each chat window: rename, tab label size, appearance across its tabs, a new tab, combining it into
+--               another window or every other window into it (the chat menu's Combine Chat Windows), close;
 --               and a new window. A tab goes back out to a window of its own with the Tab page's Detach.
 --   Chat-wide   tell windows, search button, hit reports and the text filters (/filter name)
 --   Bubbles     the overhead chat bubbles (hs.UI.chat.BubbleSettings), when the client has them
@@ -32,7 +32,8 @@ local TIME_LABELS = { "Off", "12-hour", "24-hour", "24-hour with seconds" }
 local CLASS_LABELS = { "Off", "Abbreviation", "Full name" }
 local TAGS = { "Standard", "Full tags", "Short tags" }
 local HIT_MODES = { [-1] = "Mixed", [0] = "Normal", [1] = "Abbreviated", [2] = "Number only" }
-local TAB_SIZES = { 10, 12, 13, 14, 16, 18, 20, 22, 24, 26, 28, 30 }
+local TAB_SIZES = {}
+for px = 10, 30 do TAB_SIZES[#TAB_SIZES + 1] = px end
 
 local state, revision = {}, -1 -- (-1: no revision read yet; the first may be 0)
 local page, tabSlot, category = 1, nil, 0
@@ -116,6 +117,38 @@ local function keys(prompt, text, purpose)
   K.open(kb, prompt, text or "", 64)
 end
 
+-- A window edit changes one setting on every current tab. A nil field means their choices differ.
+local function appearanceRows(out, item, window)
+  local time = indexOf(TIMES, item.time)
+  out[#out + 1] = { window and "   Timestamps (all tabs)" or "Timestamps", TIME_LABELS[time] or "Mixed", function(dir)
+    run(window and "window-time" or "time", item, step(TIMES, item.time, dir))
+  end, key = window and "wtime:" .. item.slot or "time" }
+  local sizes = state.fontSizes
+  local at = byId(sizes, item.font)
+  local size = at and sizes[at]
+  local label = size and string.format("%d px%s (style %d)", size.size, size.bold and " bold" or "", size.id) or "Mixed"
+  if size and size.id >= 8 and (not item.main or (window and #item.tabs > 1)) then
+    label = label .. " · resets outside Main at login"
+  end
+  out[#out + 1] = { window and "   Font size (all tabs)" or "Font size", label, function(dir)
+    local from = at or (dir > 0 and 0 or 1)
+    if #sizes > 0 then run(window and "window-font" or "font", item, sizes[(from - 1 + dir) % #sizes + 1].id) end
+  end, key = window and "wfont:" .. item.slot or "font" }
+  if state.faces and #state.faces > 0 then
+    local face = item.face == "" and "Default" or item.face
+    out[#out + 1] = { window and "   Font face (all tabs)" or "Font face",
+      face == "Default" and "UI default" or face or "Mixed", function(dir)
+        local f = step(state.faces, face, dir)
+        run(window and "window-face" or "face", item, f == "Default" and "" or f)
+      end, key = window and "wface:" .. item.slot or "face" }
+  end
+  local highlight = item.highlight
+  out[#out + 1] = { window and "   Highlight new messages (all tabs)" or "Highlight new messages",
+    highlight == nil and "Mixed" or highlight and "On" or "Off", function()
+      run(window and "window-highlight" or "highlight", item, not highlight)
+    end, key = window and "whighlight:" .. item.slot or "highlight" }
+end
+
 -- ---------------------------------------------------------------- pages
 local function tabPage(out, tab)
   out[#out + 1] = tabRow(tab)
@@ -133,21 +166,7 @@ local function tabPage(out, tab)
     run("language", tab, l.id)
   end, "language")
   out[#out + 1] = bool("Always Chat Here", tab.always, function(on) run("always", tab, on) end, "always")
-  out[#out + 1] = choice("Timestamps", TIMES, TIME_LABELS, tab.time, function(v) run("time", tab, v) end, "time")
-  local font = byId(state.fontSizes, tab.font)
-  out[#out + 1] = { "Font size", font and tostring(state.fontSizes[font].size) or tostring(tab.font), function(dir)
-    local list = state.fontSizes
-    if #list > 0 then run("font", tab, list[((font or 1) - 1 + dir) % #list + 1].id) end
-  end, key = "font" }
-  local faces = state.faces or {}
-  if #faces > 0 then
-    local face = tab.face ~= "" and tab.face or "Default"
-    out[#out + 1] = { "Font", face, function(dir)
-      local f = step(faces, face, dir)
-      run("face", tab, f == "Default" and "" or f)
-    end, key = "face" }
-  end
-  out[#out + 1] = bool("Highlight new messages", tab.highlight, function(on) run("highlight", tab, on) end, "highlight")
+  appearanceRows(out, tab, false)
   out[#out + 1] = bool("Show level", tab.showLevel, function(on) run("showLevel", tab, on) end, "showLevel")
   out[#out + 1] = choice("Class", CLASS_LABELS, nil, tab.classLabel, function(v) run("classLabel", tab, v) end, "class")
   out[#out + 1] = bool("Class colours", tab.classColor, function(on) run("classColor", tab, on) end, "classColor")
@@ -234,6 +253,7 @@ local function windowsPage(out)
     out[#out + 1] = { "   Tab label size", size .. " px", function(dir)
       run("size", window, step(TAB_SIZES, size, dir))
     end, key = "wsize:" .. window.slot }
+    appearanceRows(out, window, true)
     out[#out + 1] = { "   New tab", "", press = function() run("new-tab", window, nil, nil, "Tab added.") end,
       key = "wtab:" .. window.slot }
     combineRows(out, window, name)

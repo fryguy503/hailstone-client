@@ -537,8 +537,10 @@ up, X puts it away.
 
 **The chat log** (chat.lua): the chat windows' lines, with a quick-chat list and an on-screen keyboard.
 
-- LB / RB step through every tab of every chat window (the tabs show above the log, new lines marked); the tab picked
-  becomes the active chat window, as a click on it does.
+- LB / RB step through every tab of every chat window. The chosen tab becomes active. Tabs above the log use each
+  window's tab label size. Unread messages flash a dot in the tab's highlight colour when highlighting is on.
+- The log and HUD ticker use the displayed tab's font face and size. The pack scales chat fonts for viewing at a
+  distance. Style 3 keeps the usual 21 px log and 19 px ticker at 1080p, with tab labels at 18 px for setting 13.
 - On the log, the D-pad scrolls three lines and LT / RT a page; the Page Up / Down keys page it too.
 - A on the log lists the links on screen, newest first: an item or achievement opens its display, a group opens or
   closes, and a player's name offers Send a tell (their tell window with Use Tell Windows on), Target and Invite to
@@ -571,7 +573,12 @@ chat window's menu, which the pad cannot open. LB / RB change the page; left / r
   tags), its position, moving it to another window, detaching it, a new tab beside it, clearing and closing it.
 - Filters: a category row, then each kind of message with where it goes now; A sends it to the tab, or back to the
   main tab.
-- Windows: each window's name, tab label size, a new tab and closing it; a new window. Combine into (left / right
+- **Windows** lets you set the message font size and face, timestamps and new-message highlighting across all
+  current tabs in one window. **Mixed** means the tabs differ. Changing a row leaves the other settings alone.
+  Use **Tab** to override a single tab. The font size shows the base pixel size, bold weight when used, and
+  the style number for `/chatfontsize`. Styles 8 through 10 reset to style 3 at login outside Main Chat.
+  **Tab label size** changes the strip above the log separately.
+- The same page lets you rename or close windows and add a tab or window. Combine into (left / right
   picks the window, A moves every tab there: Modern's Combine into window...) and Combine every window into this one
   (asked first: the chat menu's Combine Chat Windows). The Tab page's Detach splits a tab back out. The layout is the
   client's chat manager's, shared with Modern.

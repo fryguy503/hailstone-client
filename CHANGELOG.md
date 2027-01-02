@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- In **Chat Window Manager → Windows**, change the message font, timestamps and highlighting for every tab in one window. Modern also has scrollbar, scale, opacity, collapse and reset controls. Gamepad chat now uses the chosen fonts and unread highlights.
 - Characters whose S3D models appear only in the zone’s assets list can now load those models.
 - In Modern and Gamepad, the minimap now stays on your zone while you browse another zone's map. Your trail, markers and click-to-walk still work on the minimap.
 - Direct3D 12 and OpenGL now show 3D item and Marketplace previews. Alt + right-click equipment to try it on. In Inventory, choose **Dye** to see colours on your character before saving.

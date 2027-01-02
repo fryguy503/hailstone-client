@@ -227,6 +227,7 @@ Server-dependent systems stock EQEmu never sends keep their live checks open pas
   - Tests in `tests/hit_by_spell_vectors_test.cpp` and `tests/feign_death_spell_test.cpp`. Check moving actors and zone boundaries live (docs/unknowns.md).
 - [x] **Chat links** in both packs use separate item and achievement colors in drafts and history. Backspace and Delete remove whole links ([Chat link colors](dev-ui.md#chat-link-colors)).
 - [x] **Modern Chat Window Manager** with drag and drop, click-to-choose, routing grid, batch assignment, visibility, Undo and optional full right-click menus ([Modern chat tabs](dev-ui.md#modern-chat-tabs)).
+- [x] **Chat window appearance** in Modern and Gamepad. Change all current tabs in one window or override a single tab ([Modern chat tabs](dev-ui.md#modern-chat-tabs), [Gamepad chat](gamepad.md#gamepad-windows)).
 - [x] Optional idle fading in Modern's UI Managers, with independent hotbar settings and hover, content, combat, target and pet triggers ([Transparency and fading](dev-ui.md#transparency-and-fading)).
 - [x] **Spell Hit Modes: Normal, Abbreviated and Number Only** for direct damage, DoTs, heals and HoTs; full log lines and incoming-chat hooks kept (docs/mechanics.md "Spell hit modes"). Seen live 2026-11-18 with direct damage and heals; DoTs and HoTs not tried.
 - [x] **Personal and guild tribute.**

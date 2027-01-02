@@ -215,6 +215,13 @@ function T.font(size)
   ui.PushFont(6)
   ui.SetWindowFontScale(scale)
 end
+-- Chat styles are relative to style 3, keeping the original gamepad sizes for the default log and ticker.
+function T.chatFont(size, style, face)
+  local scale = size * T.S / (ui.ChatFontSize(3) * T.U)
+  table.insert(fontStack, scale)
+  ui.PushChatFont(style, face)
+  ui.SetWindowFontScale(scale)
+end
 function T.unfont()
   ui.PopFont()
   table.remove(fontStack)

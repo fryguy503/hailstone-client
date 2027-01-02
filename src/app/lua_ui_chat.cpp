@@ -16,6 +16,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -2018,19 +2019,49 @@ void manager_tab(lua_State* L, int slot) {
     manager_color(L, "stampColor", formatting.stamp_color);
 }
 
+// A missing value means the tabs disagree. Recompute these only with the manager snapshot.
+void manager_window_appearance(lua_State* L, std::span<const int> tabs) {
+    const auto& first = wnd(tabs.front() - 1);
+    const auto time = chat_tabs::timestamps(tabs.front());
+    const auto color = first.flash_color.value_or(chat_tabs::kDefaultHighlightColor);
+    bool font_same = true, face_same = true, scrollbar_same = true, highlight_same = true, color_same = true, time_same = true;
+    for (int slot : tabs.subspan(1)) {
+        const auto& tab = wnd(slot - 1);
+        font_same &= first.font == tab.font;
+        face_same &= first.face == tab.face;
+        scrollbar_same &= first.scrollbar == tab.scrollbar;
+        highlight_same &= first.flash == tab.flash;
+        color_same &= color == tab.flash_color.value_or(chat_tabs::kDefaultHighlightColor);
+        time_same &= time == chat_tabs::timestamps(slot);
+    }
+    if (font_same) manager_integer(L, "font", first.font);
+    else record::clear(L, "font");
+    if (face_same) record::text(L, "face", first.face);
+    else record::clear(L, "face");
+    if (scrollbar_same) manager_boolean(L, "scrollbar", first.scrollbar);
+    else record::clear(L, "scrollbar");
+    if (highlight_same) manager_boolean(L, "highlight", first.flash);
+    else record::clear(L, "highlight");
+    if (color_same) manager_integer(L, "color", color);
+    else record::clear(L, "color");
+    if (time_same) record::text(L, "time", time);
+    else record::clear(L, "time");
+}
+
 void manager_windows(lua_State* L, UiHost& host, bool live) {
     record::subrecord(L, "windows", 0);
     int row = 0;
     if (live) for (int slot = 1; slot <= chat_tabs::kMaxSlots; ++slot) {
         const auto group = chat_tabs::group(slot);
         if (!group.slot) continue;
-        record::element(L, ++row, 8);
+        record::element(L, ++row, 14);
         manager_integer(L, "slot", slot);
         manager_integer(L, "serial", group_at(slot).serial);
         record::text(L, "name", group.title);
         manager_integer(L, "selected", group.selected);
         manager_boolean(L, "main", group.main);
         manager_integer(L, "size", chat_tab_font(host, slot));
+        manager_window_appearance(L, group.tabs);
         push_text(L, [slot] { return std::format("hud.lock.Chat{}", slot); });
         lua_setfield(L, -2, "lockKey");
         record::subrecord(L, "tabs", 0);
@@ -2113,8 +2144,9 @@ void manager_options(lua_State* L, const ChatManagerView& view) {
 
     record::subrecord(L, "fontSizes", 0);
     for (int i = 0; i < static_cast<int>(ui::kChatFonts); ++i) {
-        record::element(L, i + 1, 2);
+        record::element(L, i + 1, 3);
         manager_integer(L, "id", i);
+        manager_boolean(L, "bold", ui::chat_font_bold(i));
         lua_pushnumber(L, ui::chat_font_size(i));
         lua_setfield(L, -2, "size");
         lua_rawseti(L, -2, i + 1);
@@ -2289,12 +2321,6 @@ bool manager_set_format(lua_State* L, int slot, std::string_view action) {
         format.stamp_color = 0xa7b9d1;
         return chat_tabs::set_formatting(slot, format) && chat_tabs::set_timestamps(slot, "24h-seconds");
     }
-    if (action == "time") {
-        const auto time = manager_string(L, 4);
-        return std::any_of(std::begin(kTimestampOptions), std::end(kTimestampOptions),
-                           [time](const auto& candidate) { return candidate.value == time; }) &&
-            chat_tabs::set_timestamps(slot, time);
-    }
     const bool on = lua_toboolean(L, 4) != 0;
     if (action == "showLevel") format.show_level = on;
     else if (action == "classColor") format.class_color = on;
@@ -2394,6 +2420,58 @@ bool manager_move_filters(lua_State* L, const ChatManagerView& view) {
     return true;
 }
 
+// A frame edit changes just one setting on its current tabs. Validate before changing any of them and
+// save the manager (including the set of font faces to load) only once for a font or timestamp change.
+bool manager_appearance(lua_State* L, std::string_view action, std::span<const int> tabs) {
+    const auto assign = [tabs](auto field, const auto& value) {
+        bool dirty = false;
+        for (int tab : tabs) {
+            auto& current = wnd(tab - 1).*field;
+            if (current == value) continue;
+            current = value;
+            dirty = true;
+        }
+        if (dirty) changed();
+        return dirty;
+    };
+    if (action == "font") {
+        const auto font = manager_int(L, 4, 0, static_cast<int>(ui::kChatFonts) - 1);
+        if (!font) return false;
+        assign(&ChatWnd::font, *font);
+        return true;
+    }
+    if (action == "face") {
+        const auto face = manager_string(L, 4);
+        const auto name = font_face_name(face);
+        if (name.empty() && !face.empty()) return false;
+        assign(&ChatWnd::face, name);
+        return true;
+    }
+    if (action == "time") {
+        const auto time = manager_string(L, 4);
+        if (time != timestamp_value(timestamp_format(time))) return false;
+        if (assign(&ChatWnd::timestamps, time)) core::ui_revision::bump(core::ui_revision::Source::Chat);
+        return true;
+    }
+    if (action == "scrollbar" || action == "highlight") {
+        const bool on = lua_toboolean(L, 4) != 0;
+        const auto set = action == "scrollbar" ? chat_tabs::set_scrollbar : chat_tabs::set_highlight;
+        for (int tab : tabs) if (!set(tab, on)) return false;
+        return true;
+    }
+    if (action == "color") {
+        std::optional<std::uint32_t> color;
+        if (!lua_isnoneornil(L, 4)) {
+            const auto rgb = manager_int(L, 4, 0, 0xffffff);
+            if (!rgb) return false;
+            color = static_cast<std::uint32_t>(*rgb);
+        }
+        for (int tab : tabs) if (!chat_tabs::set_color(tab, color)) return false;
+        return true;
+    }
+    return false;
+}
+
 bool manager_tab_action(lua_State* L, std::string_view action, int slot, const ChatManagerView& view, int& result) {
     const int w = slot - 1;
     const bool on = lua_toboolean(L, 4) != 0;
@@ -2429,37 +2507,19 @@ bool manager_tab_action(lua_State* L, std::string_view action, int slot, const C
         return true;
     }
     if (action == "channel") return manager_set_channel(L, w, view);
-    if (action == "font") {
-        const auto font = manager_int(L, 4, 0, static_cast<int>(ui::kChatFonts) - 1);
-        if (!font) return false;
-        if (wnd(w).font != *font) {
-            wnd(w).font = *font;
-            changed();
-        }
-        return true;
-    }
-    if (action == "face") {
-        const auto face = manager_string(L, 4);
-        auto name = font_face_name(face);
-        if (name.empty() && !face.empty()) return false;
-        if (wnd(w).face != name) {
-            wnd(w).face = std::move(name);
-            changed();
-        }
-        return true;
-    }
-    if (action == "scrollbar") return chat_tabs::set_scrollbar(slot, on);
-    if (action == "highlight") return chat_tabs::set_highlight(slot, on);
-    if (action == "color") {
-        if (lua_isnoneornil(L, 4)) return chat_tabs::set_color(slot, std::nullopt);
-        const auto rgb = manager_int(L, 4, 0, 0xffffff);
-        return rgb && chat_tabs::set_color(slot, static_cast<std::uint32_t>(*rgb));
-    }
     if (action == "filter") return manager_route_filter(L, w, view);
-    return manager_set_format(L, slot, action);
+    return manager_appearance(L, action, {&slot, 1}) || manager_set_format(L, slot, action);
 }
 
 bool manager_window_action(lua_State* L, UiHost& host, std::string_view action, int slot, int& result) {
+    if (action.starts_with("window-")) {
+        // set_highlight syncs pending lines, which can append a new tell tab. Sync before borrowing the list.
+        action.remove_prefix(std::string_view("window-").size());
+        if (action == "face" && lua_type(L, 4) != LUA_TSTRING) return false;
+        if ((action == "highlight" || action == "scrollbar") && !lua_isboolean(L, 4)) return false;
+        if (action == "highlight") sync_current_chat();
+        return manager_appearance(L, action, group_at(slot).tabs);
+    }
     if (action == "new-tab") {
         result = chat_tabs::new_tab(slot, manager_string(L, 4));
         return result != 0;
@@ -2539,7 +2599,7 @@ int ChatManagerAction(lua_State* L) {
         if (slot == 0 && serial == 0) {
             ok = action == "move-filters" ? manager_move_filters(L, *view) : manager_global_action(L, h, action, result);
         } else if (action == "new-tab" || action == "rename-window" || action == "close-window" ||
-                 action == "combine-window" || action == "size") {
+                 action == "combine-window" || action == "size" || action.starts_with("window-")) {
             if (manager_group_matches(slot, serial))
                 ok = manager_window_action(L, h, action, static_cast<int>(slot), result);
         } else if (manager_tab_matches(slot, serial)) {

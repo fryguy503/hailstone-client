@@ -314,6 +314,93 @@ TEST_CASE("UI packs (modern): Chat Window Manager moves Tell by drag or click an
     CHECK(s.lua.load_status().errors.empty());
 }
 
+TEST_CASE("UI packs (modern): Chat Window Manager edits one window and links to each tab's appearance") {
+    test::ScratchDir scratch("ui_pack_chat_appearance");
+    const auto dir = scratch.path();
+    fs::create_directories(dir / "game");
+    fs::copy(fs::path(__FILE__).parent_path().parent_path() / "ui" / "modern", dir / "modern", fs::copy_options::recursive);
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Session s(dir, "modern");
+    s.lua.set_entry_scripts({"chat_window_manager.lua"});
+    s.host.layout_setting = [&](std::string_view key) { return s.lua.setting(key); };
+    s.host.set_layout_setting = [&](std::string_view key, std::string_view value) { s.lua.set_setting(key, value); };
+    s.host.option_choices = [](std::string_view) { return std::vector<std::string>{"Default", "Roboto"}; };
+    REQUIRE(app::chat_tabs::new_tab(1, "Social") == 2);
+    REQUIRE(app::chat_tabs::new_window("Combat") == 3);
+    REQUIRE(app::chat_tabs::select(1, 1));
+    s.lua.set_setting("chat.tabFont.1", "15");
+    s.lua.set_setting("hud.pos.Chat1", "50,90");
+    s.lua.set_setting("hud.size.Chat1", "360,230");
+    s.lua.set_setting("hud.pos.Chat3", "250,90");
+    s.frames(2);
+    const auto run = [&](const char* code) {
+        auto* L = s.lua.state();
+        const int rc = luaL_dostring(L, code);
+        REQUIRE_MESSAGE(rc == LUA_OK, (rc == LUA_OK ? "" : lua_tostring(L, -1)));
+    };
+    run(R"lua(
+        targets, labels = {}, {}
+        local function capture(id)
+          local x0, y0, x1, y1 = ui.GetItemRect()
+          targets[id] = {(x0 + x1) / 2, (y0 + y1) / 2}
+        end
+        for _, method in ipairs({"Button", "Checkbox", "SliderInt", "Selectable", "BeginCombo"}) do
+          local original = ui[method]
+          ui[method] = function(id, ...)
+            local result, changed = original(id, ...)
+            if method == "BeginCombo" then labels[id] = ... end
+            if method ~= "BeginCombo" or not result then capture(id) end
+            return result, changed
+          end
+        end
+        function snapshot() return select(2, hs.UI.chat.ManagerState()) end
+    )lua");
+    s.api.show("ChatWindowManagerWindow", true);
+    s.frames(4);
+    const auto click = [&](const char* label) { click_captured_control(s, label); };
+    click("Windows");
+    run("assert(labels['##tab label size'] == '15' and labels['##font size'] == '15 px (style 3)')");
+    click("##font size");
+    click("20 px bold (style 5)");
+    click("##font face");
+    click("Roboto");
+    click("Show scrollbar");
+    click("##timestamps");
+    click("24-hour");
+    run(R"lua(
+        local state = snapshot()
+        local a, b = state.windows[1], state.windows[2]
+        assert(a.font == 5 and a.face == 'Roboto' and a.time == '24h-minutes' and not a.scrollbar)
+        assert(b.font == 3 and b.face == '' and b.time == 'off' and b.scrollbar)
+    )lua");
+    click("##window scale");
+    click("##window opacity");
+    click("Collapse to tab strip");
+    CHECK_FALSE(s.lua.setting("hud.scale.Chat1").empty());
+    CHECK_FALSE(s.lua.setting("hud.alpha.Chat1").empty());
+    CHECK(s.lua.setting("hud.rolled.Chat1") == "1");
+    click("Reset position");
+    click("Reset size");
+    CHECK(s.lua.setting("hud.pos.Chat1").empty());
+    CHECK(s.lua.setting("hud.size.Chat1").empty());
+    CHECK(s.lua.setting("hud.scale.Chat1").empty());
+    CHECK(s.lua.setting("hud.pos.Chat3") == "250,90");
+    CHECK(s.lua.setting("hud.rolled.Chat3").empty());
+    click("Appearance"); // last row, Social
+    click("##font size");
+    click("16 px (style 4)");
+    click("Windows");
+    run("assert(labels['##font size'] == 'Mixed' and snapshot().tabs[1].font == 5 and snapshot().tabs[2].font == 4)");
+    click("##chat window");
+    click("Combat [3]");
+    click("Highlight new messages");
+    run("assert(snapshot().windows[1].highlight and not snapshot().windows[2].highlight)");
+    CHECK(app::chat_tabs::group(1).selected == 1);
+    CHECK(s.lua.load_status().errors.empty());
+}
+
 TEST_CASE("UI packs (modern): Chat Window Manager owns text filters and respects Options contributions for tells") {
     test::ScratchDir scratch("ui_pack_chat_settings");
     const auto dir = scratch.path();

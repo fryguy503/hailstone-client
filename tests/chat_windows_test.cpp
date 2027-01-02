@@ -2327,6 +2327,81 @@ return true
     ImGui::DestroyContext(ctx);
 }
 
+TEST_CASE("Chat Window Manager: window appearance follows the current tabs and survives a layout reload") {
+    namespace tabs = app::chat_tabs;
+    test::ScratchDir scratch("chat_window_appearance");
+    const auto layout = scratch.path() / "UI.ini";
+    ui::ChatView view;
+    app::UiHost host;
+    host.in_game = host.ui_ready = true;
+    host.chat = &view;
+    app::UiApi api(host);
+    api.load_layout({}, layout, {});
+    Lua lua(api);
+
+    // Window 3 now holds tabs 4 and 2. Tab 3 is in a different window despite sharing the same name.
+    REQUIRE(tabs::new_tab(1, "Guild") == 2);
+    REQUIRE(tabs::new_window("Guild") == 3);
+    REQUIRE(tabs::new_tab(3, "Guild") == 4);
+    REQUIRE(tabs::move(3, 1));
+    REQUIRE(tabs::move(2, 3));
+    REQUIRE(tabs::select(1, 1));
+    REQUIRE(lua.run(R"lua(
+local c = hs.UI.chat
+local rev, state = c.ManagerState()
+local w = state.windows[2]
+assert(w.slot == 3 and w.selected == 2 and w.color == 0xff0000)
+local fonts = state.fontSizes
+assert(fonts[6].id == 5 and fonts[6].size == fonts[8].size and fonts[6].bold and not fonts[8].bold)
+local before = select(2, c.ManagerState()).tabs
+local expected = {font=5, face="Roboto", time="24h-minutes", scrollbar=false, highlight=false, color=0x2468ac}
+for key, value in pairs(expected) do
+    assert(c.ManagerAction(key, 2, state.tabs[2].serial, value))
+end
+rev, state = c.ManagerState(rev, state)
+assert(state.windows[2] == w)
+for key in pairs(expected) do assert(w[key] == nil, key) end
+function edit(key, value) return c.ManagerAction("window-" .. key, w.slot, w.serial, value) end
+assert(not edit("font", -1) and not edit("font", 11) and not edit("time", "invalid"))
+assert(not edit("face", "bad\nface") and not edit("face", false) and not edit("color", 0x1000000))
+assert(not edit("scrollbar", "false") and not edit("highlight", 0))
+assert(c.ManagerState() == rev)
+assert(edit("font", 6))
+rev, state = c.ManagerState(rev, state)
+assert(w.font == 6 and state.tabs[2].font == 6 and state.tabs[4].font == 6)
+for key, value in pairs(expected) do
+    if key ~= "font" then
+        assert(w[key] == nil and state.tabs[2][key] == value, key)
+        assert(edit(key, value))
+    end
+end
+expected.font = 6
+function checkAppearance()
+    local _, saved = c.ManagerState()
+    local window = saved.windows[2]
+    assert(window.slot == 3 and window.selected == 2 and saved.windows[1].selected == 1)
+    for key, value in pairs(expected) do
+        assert(window[key] == value and saved.tabs[2][key] == value and saved.tabs[4][key] == value, key)
+        assert(saved.tabs[1][key] == before[1][key] and saved.tabs[3][key] == before[3][key], key)
+    end
+    return true
+end
+return checkAppearance()
+)lua") == "true");
+    CHECK(tabs::active_tab() == 1);
+    REQUIRE(api.save_layout());
+    api.load_layout({}, layout, {});
+    CHECK(lua.run(R"lua(
+assert(not edit("font", 4)) -- same slot, stale window serial
+assert(checkAppearance())
+local c = hs.UI.chat
+local w = select(2, c.ManagerState()).windows[2]
+assert(c.ManagerAction("window-color", w.slot, w.serial, nil))
+local _, state = c.ManagerState()
+return state.windows[2].color == 0xff0000 and state.tabs[2].color == nil and state.tabs[4].color == nil
+)lua") == "true");
+}
+
 TEST_CASE("Chat Window Manager: the full filter catalog supports atomic moves and undo across tabs") {
     std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), ImGui::DestroyContext);
     test::ScratchDir scratch("chat_manager_moves");

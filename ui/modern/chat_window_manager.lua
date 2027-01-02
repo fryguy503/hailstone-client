@@ -23,7 +23,8 @@ local hitModeCategories = { "Your Hits", "Your Misses", "You Being Hit", "You Be
   "Others' Misses", "All hit reports", "Direct Spell Damage", "Damage Over Time", "Healing", "Healing Over Time" }
 local allHitModes = 7 -- the public ChatHitModes/ChatSetHitMode index for both melee and spells
 local tellChannel = { name = "Tell" }
-local tabSizes = { "10", "12", "13", "14", "16", "18", "20", "22", "24", "26", "28", "30" }
+local tabSizes = {}
+for px = 10, 30 do tabSizes[#tabSizes + 1] = tostring(px) end
 local sizeLabels = {}
 for i = 0, 64 do sizeLabels[i] = tostring(i) end
 
@@ -109,11 +110,21 @@ local function check(value, checked, x, y, disabled)
   if changed then return result end
 end
 
+local function appearanceCheck(labelText, checked, x, y)
+  local result = check(labelText, checked, x, y)
+  if checked == nil and result == nil then
+    local left, top, _, bottom = ui.GetItemRect()
+    local size = bottom - top
+    rect(left + size * 0.25, top + size * 0.44, size * 0.5, size * 0.12, accent, 1)
+  end
+  return result
+end
+
 local function combo(id, current, values, labels, x, y, w)
   local value
   at(x, y)
   ui.SetNextItemWidth(w)
-  if ui.BeginCombo(id, labels and labels[current] or values[current] or "Choose…") then
+  if ui.BeginCombo(id, labels and labels[current] or values[current] or "Mixed") then
     for i, entry in ipairs(values) do
       ui.PushID(i)
       if ui.Selectable(labels and labels[i] or entry, i == current) then value = i end
@@ -125,16 +136,16 @@ local function combo(id, current, values, labels, x, y, w)
 end
 
 local function itemText(entry, field)
-  if field == "size" then return sizeLabels[entry.size] or "Custom" end
+  if field == "size" then return entry.label end
   if field == "name" then return entry.name == "" and "UI default" or entry.name end
   return (entry == "" or entry == "Default") and "UI default" or entry
 end
 
-local function entriesCombo(id, current, values, field, x, y, w)
+local function entriesCombo(id, current, values, field, x, y, w, placeholder)
   local value
   at(x, y)
   ui.SetNextItemWidth(w)
-  if ui.BeginCombo(id, current and itemText(current, field) or "Choose…") then
+  if ui.BeginCombo(id, current and itemText(current, field) or placeholder or "Choose…") then
     for i, entry in ipairs(values) do
       ui.PushID(i)
       if ui.Selectable(itemText(entry, field), entry == current) then value = entry end
@@ -243,7 +254,15 @@ local function refresh()
   if fresh then
     revision, state = rev, fresh
     for window in pairs(byWindow) do byWindow[window] = nil end
-    for _, window in ipairs(state.windows) do byWindow[window.slot] = window end
+    for _, window in ipairs(state.windows) do
+      byWindow[window.slot] = window
+      window.label = window.name .. " [" .. window.slot .. "]"
+    end
+    for _, font in ipairs(state.fontSizes) do
+      if not font.label then
+        font.label = string.format("%d px%s (style %d)", font.size, font.bold and " bold" or "", font.id)
+      end
+    end
     for name in pairs(titleCounts) do titleCounts[name] = nil end
     for _, tab in pairs(state.tabs) do titleCounts[tab.name] = (titleCounts[tab.name] or 0) + 1 end
     local main = state.tabs[1]
@@ -253,6 +272,7 @@ local function refresh()
     local item = selectedItem()
     if not item and (selectedKind == "tab" or selectedKind == "window") then
       if selectedKind == "tab" and slot == 0 then choose("tab", main)
+      elseif selectedKind == "window" and slot == 0 then choose("window", byWindow[main.window])
       else choose("board") end
     end
     if item and (not serial or nameDraft == "") then serial, nameDraft = item.serial, item.name end
@@ -460,30 +480,65 @@ local function formattingPage(tab, x, y, w)
   label(right, y + 177 * s, "Timestamp color", muted)
   local stamp = colorEdit("##timestamp color", tab.stampColor or 0x8a8a8a, right + 110 * s, y + 170 * s, tab.time == "off")
   if stamp then run("stampColor", tab, stamp) end
+  if button("Default color", right + 146 * s, y + 170 * s, 96 * s, 27 * s, false, not tab.stampColor) then
+    run("stampColor", tab)
+  end
   return y + height + s
 end
 
-local function appearancePage(tab, x, y, w)
+-- A window has a value only when all its tabs agree. Keep a mixed choice distinct from off or UI default.
+local function appearanceControls(item, x, y, w)
   local s = scale
-  rect(x, y, w, 146 * s, panel, 4)
-  outline(x, y, w, 146 * s, border, 4)
+  local window = item.tabs ~= nil
+  local highStyle = item.font and item.font >= 8 and (not item.main or (window and #item.tabs > 1))
+  local height = (window and 197 or 146) * s + (highStyle and 24 * s or 0)
+  rect(x, y, w, height, panel, 4)
+  outline(x, y, w, height, border, 4)
+  local bottom = y + height
+  if window then
+    label(x + 12 * s, y + 12 * s, "Messages in all tabs of this window", accent)
+    y = y + 26 * s
+  end
   local width = (w - 36 * s) / 2
-  label(x + 12 * s, y + 12 * s, "Font face")
-  label(x + width + 24 * s, y + 12 * s, "Text size (px)")
-  local face = entriesCombo("##font face", tab.face ~= "" and tab.face or "Default", state.faces, nil,
-    x + 12 * s, y + 32 * s, width)
-  if face then run("face", tab, face == "Default" and "" or face) end
-  local font = entriesCombo("##font size", entryById(state.fontSizes, tab.font), state.fontSizes, "size",
-    x + width + 24 * s, y + 32 * s, width)
-  if font then run("font", tab, font.id) end
-  local scroll = check("Show scrollbar", tab.scrollbar, x + 12 * s, y + 70 * s)
-  if scroll ~= nil then run("scrollbar", tab, scroll) end
-  local highlight = check("Highlight new messages", tab.highlight, x + 12 * s, y + 105 * s)
-  if highlight ~= nil then run("highlight", tab, highlight) end
-  local rgbValue = colorEdit("##unread highlight color", tab.color or 0xff0000, x + 193 * s, y + 103 * s, not tab.highlight)
-  if rgbValue then run("color", tab, rgbValue) end
-  if button("Default color", x + 228 * s, y + 103 * s, 92 * s, 27 * s, false, not tab.highlight) then run("color", tab) end
-  return previewBox(tab, x, y + 158 * s, w, false)
+  local left, right = x + 12 * s, x + width + 24 * s
+  label(left, y + 12 * s, "Font face")
+  label(right, y + 12 * s, "Font size")
+  local face = entriesCombo("##font face", item.face == "" and "Default" or item.face, state.faces, nil,
+    left, y + 32 * s, width, "Mixed")
+  if face then run(window and "window-face" or "face", item, face == "Default" and "" or face) end
+  local font = entriesCombo("##font size", entryById(state.fontSizes, item.font), state.fontSizes, "size",
+    right, y + 32 * s, width, "Mixed")
+  if font then run(window and "window-font" or "font", item, font.id) end
+  if highStyle then
+    label(left, y + 67 * s, "Styles 8–10 reset to 3 on non-main tabs at login.", muted)
+    y = y + 24 * s
+  end
+  if window then
+    label(right, y + 71 * s, "Timestamps")
+    local time = combo("##timestamps", item.time and indexOf(times, item.time), times, timeLabels, right, y + 90 * s, width)
+    if time then run("window-time", item, times[time]) end
+    y = y + 25 * s
+  end
+  local scroll = appearanceCheck(item.scrollbar == nil and "Show scrollbar (mixed)" or "Show scrollbar",
+    item.scrollbar, left, y + 68 * s)
+  if scroll ~= nil then run(window and "window-scrollbar" or "scrollbar", item, scroll) end
+  local highlight = appearanceCheck(item.highlight == nil and "Highlight new messages (mixed)" or "Highlight new messages",
+    item.highlight, left, y + 105 * s)
+  if highlight ~= nil then run(window and "window-highlight" or "highlight", item, highlight) end
+  local disabled = item.highlight == false
+  local cx = x + w - 147 * s
+  local rgbValue = colorEdit("##unread highlight color", item.color or 0xff0000, cx, y + 104 * s, disabled)
+  if rgbValue then run(window and "window-color" or "color", item, rgbValue) end
+  if window and not item.color then label(cx - 46 * s, y + 110 * s, "Mixed", muted) end
+  if button("Default color", cx + 34 * s, y + 104 * s, 101 * s, 27 * s, false, disabled) then
+    run(window and "window-color" or "color", item)
+  end
+  return bottom
+end
+
+local function appearancePage(tab, x, y, w)
+  local bottom = appearanceControls(tab, x, y, w)
+  return previewBox(tab, x, bottom + 12 * scale, w, false)
 end
 
 local function rename(item, action, titleText, x, y, w)
@@ -635,36 +690,111 @@ local function fadeControls(window, x, y, w)
   return y + height + 12 * s
 end
 
-local function windowPage(window, x, y, w)
+-- The same character layout keys and ranges as the HUD's Window menu.
+local layoutKeys = {}
+local function percentSlider(id, key, low, high, x, y, w)
+  at(x, y)
+  ui.SetNextItemWidth(w)
+  local percent = math.floor((tonumber(ui.GetSetting(key)) or 1) * 100 + 0.5)
+  local value, changed = ui.SliderInt(id, percent, low, high)
+  if changed then ui.SetSetting(key, string.format("%.2f", value / 100)) end
+end
+
+local function windowLayout(window, x, y, w)
   local s = scale
-  rect(x, y, w, 137 * s, panel, 4)
-  outline(x, y, w, 137 * s, border, 4)
-  rename(window, "rename-window", "Window name", x + 12 * s, y + 12 * s, w - 24 * s)
-  label(x + 12 * s, y + 72 * s, "Tab label size (px)")
+  local keys = layoutKeys[window.slot]
+  if not keys then
+    local suffix = ".Chat" .. window.slot
+    keys = { alpha = "hud.alpha" .. suffix, scale = "hud.scale" .. suffix, rolled = "hud.rolled" .. suffix,
+      pos = "hud.pos" .. suffix, size = "hud.size" .. suffix }
+    layoutKeys[window.slot] = keys
+  end
+  rect(x, y, w, 234 * s, panel, 4)
+  outline(x, y, w, 234 * s, border, 4)
+  local left, right, width = x + 12 * s, x + w / 2 + 6 * s, (w - 36 * s) / 2
+  rename(window, "rename-window", "Window name", left, y + 12 * s, w - 24 * s)
+  label(left, y + 72 * s, "Tab label size (px)")
   local size = combo("##tab label size", indexOf(tabSizes, sizeLabels[window.size]), tabSizes, nil,
-    x + 12 * s, y + 91 * s, w * 0.45)
+    left, y + 91 * s, width)
   if size then run("size", window, tonumber(tabSizes[size])) end
   local key = window.lockKey
   if key then
     local globalLock = ui.GetSetting("hud.locked") == "1"
     local locked = globalLock or ui.GetSetting(key) == "1"
-    local newLock = check("Lock window position", locked, x + w / 2 + 12 * s, y + 91 * s, globalLock)
+    local newLock = check("Lock window position", locked, right, y + 70 * s, globalLock)
     if newLock ~= nil then ui.SetSetting(key, newLock and "1" or "0") end
   end
-  y = fadeControls(window, x, y + 149 * s, w)
-  local height = (40 + #window.tabs * 23) * s
-  rect(x, y, w, height, panel, 4)
-  outline(x, y, w, height, border, 4)
-  label(x + 12 * s, y + 11 * s, "Tabs in display order")
-  for i, id in ipairs(window.tabs) do
-    label(x + 13 * s, y + (32 + (i - 1) * 23) * s, sizeLabels[i], muted)
-    label(x + 34 * s, y + (32 + (i - 1) * 23) * s, state.tabs[id].name)
+  local rolled = check("Collapse to tab strip", ui.GetSetting(keys.rolled) == "1", right, y + 98 * s)
+  if rolled ~= nil then ui.SetSetting(keys.rolled, rolled and "1" or "") end
+  label(left, y + 133 * s, "Window scale (%)")
+  label(right, y + 133 * s, "Opacity (%)")
+  percentSlider("##window scale", keys.scale, 50, 250, left, y + 152 * s, width)
+  percentSlider("##window opacity", keys.alpha, 15, 100, right, y + 152 * s, width)
+  if button("Reset position", left, y + 193 * s, width, 28 * s) then ui.SetSetting(keys.pos, "") end
+  if button("Reset size", right, y + 193 * s, width, 28 * s) then
+    ui.SetSetting(keys.size, "")
+    ui.SetSetting(keys.scale, "")
   end
-  y = y + height + 12 * s
-  moveControls(window.slot, "combine-window", window, "Combine into window…", "Combine windows", x, y, w)
-  y = y + 39 * s
+  return fadeControls(window, x, y + 246 * s, w)
+end
+
+local function windowTabs(window, x, y, w)
+  local s = scale
+  label(x, y, "Individual tabs", accent)
+  y = y + 24 * s
+  local step = 78 * s
+  local bottom = y + #window.tabs * step
+  local first = math.max(1, math.floor((bodyTop - y) / step) + 1)
+  local last = math.min(#window.tabs, math.ceil((viewBottom - y) / step))
+  y = y + (first - 1) * step
+  for i = first, last do
+    local id = window.tabs[i]
+    local tab = state.tabs[id]
+    ui.PushID(id)
+    rect(x, y, w, 70 * s, panel, 4)
+    outline(x, y, w, 70 * s, border, 4)
+    label(x + 12 * s, y + 10 * s, sizeLabels[i], muted)
+    clippedLabel(x + 34 * s, y + 10 * s, w / 2 - 38 * s, 20 * s, tab.name)
+    local font = entryById(state.fontSizes, tab.font)
+    if font then clippedLabel(x + w / 2, y + 10 * s, w / 2 - 8 * s, 20 * s, font.label, muted) end
+    local width = (w - 12 * s) / #pages
+    for index, name in ipairs(pages) do
+      local left = x + 6 * s + (index - 1) * width
+      if quietButton(name, left, y + 33 * s, width, 29 * s, false, accent) then choose("tab", tab, name) end
+    end
+    ui.PopID()
+    y = y + step
+  end
+  return bottom
+end
+
+local function windowPage(window, x, y, w)
+  local s = scale
+  label(x, y + 6 * s, "Window")
+  at(x + 63 * s, y)
+  ui.SetNextItemWidth(w - 164 * s)
+  if ui.BeginCombo("##chat window", window.label) then
+    for _, other in ipairs(state.windows) do
+      if ui.Selectable(other.label, other == window) then choose("window", other) end
+    end
+    ui.EndCombo()
+  end
+  if button("+ Add tab", x + w - 89 * s, y, 89 * s, 27 * s) then run("new-tab", window) end
+  y = y + 40 * s
+  local wide = w >= 904 * s
+  local width = wide and (w - 14 * s) / 2 or w
+  local right = wide and x + width + 14 * s or x
+  local bottom = appearanceControls(window, right, y, width) + 14 * s
+  local layoutBottom = windowLayout(window, x, wide and y or bottom, width)
+  local tabsBottom = windowTabs(window, right, wide and bottom or layoutBottom, width)
+  y = wide and layoutBottom or tabsBottom
+  if #state.windows > 1 then
+    moveControls(window.slot, "combine-window", window, "Combine into window…", "Combine windows", x, y, width)
+    y = y + 39 * s
+  end
   if button("Close window", x, y, 102 * s, 27 * s, false, window.main) then confirmation = "close-window" end
-  return confirm("close-window", window, "Close this window and its tabs? Filters will go to the default chat tab.", x, y + 36 * s, w)
+  local last = confirm("close-window", window, "Close this window and return its filters to Main Chat?", x, y + 36 * s, width)
+  return math.max(last, tabsBottom)
 end
 
 -- Bulk choices can replace a mix of individual modes. Keep just the entries that changed.
@@ -821,13 +951,10 @@ local function drawDetail(x, y, w)
     return globalPage(x, y + 35 * s, w)
   end
   if not item then return y end
-  ui.PushFont(3, selectedKind == "window" and 20 or 22)
-  clippedLabel(x, y, w - (selectedKind == "window" and 108 * s or 0), 30 * s, item.name)
+  if selectedKind == "window" then return windowPage(item, x, y, w) end
+  ui.PushFont(3, 22)
+  clippedLabel(x, y, w, 30 * s, item.name)
   ui.PopFont()
-  if selectedKind == "window" then
-    if button("+ Add tab", x + w - 89 * s, y, 89 * s, 27 * s) then run("new-tab", item) end
-    return windowPage(item, x, y + 38 * s, w)
-  end
   local px = x
   for _, name in ipairs(pages) do
     local bw = ui.CalcTextSize(name) + 21 * s
@@ -983,6 +1110,11 @@ local function drawManager(x, y, w, h, displayW, displayH)
   board.Picker(x+15*s+fw,top+5*s,s)
   nav("##visibility","Visibility","visibility",x+51*s+fw,top,94*s,selectedKind=="visibility")
   nav("##text filters","Text filters","text",x+157*s+fw,top,104*s,selectedKind=="text")
+  if quietButton("Windows", x+w-198*s, top+6*s, 86*s, 31*s, selectedKind=="window", accent) then
+    local item = selectedItem()
+    local window = selectedKind == "window" and item or byWindow[(item or state.tabs[1]).window]
+    choose("window", window)
+  end
   if quietButton("+  Window",x+w-104*s,top+6*s,94*s,31*s,false,accent) then board.New() end
   content(x+s,top+44*s,w-2*s,math.max(s,footer-top-44*s))
 
@@ -1052,6 +1184,7 @@ ui.window(TITLE, function()
     local testPage = ui.GetSetting("test.page.ChatWindowManagerWindow")
     if testPage == "Chat bubbles" and bubbles then choose("bubbles")
     elseif testPage == "Chat-wide settings" then choose("global")
+    elseif testPage == "Windows" then choose("window")
     else
       selectedKind, slot, serial = "board", 0, nil
       local i = indexOf(pages, testPage)

@@ -104,6 +104,19 @@ local function lines(slot, tab)
   return c
 end
 
+local function pushLineFont(slot, c, size)
+  local style, _, channel = API.chat.Info(slot)
+  local face = API.chat.FontFace(slot)
+  T.chatFont(size, style, face)
+  -- Two faces can measure "Wg" alike and still wrap messages at different words.
+  local metrics, revision = S.fontKey(), ui.GetIO().fontRevision
+  if c.metrics ~= metrics or c.style ~= style or c.face ~= face or c.fontRevision ~= revision then
+    c.metrics, c.style, c.face, c.fontRevision = metrics, style, face, revision
+    c.fontKey = {}
+  end
+  return c.fontKey, channel
+end
+
 -- The keyboard's button ids, made once (not each frame).
 local KEY_IDS = {}
 for r, row in ipairs(K.KEYS) do
@@ -131,10 +144,10 @@ local function append(s)
 end
 
 -- The chat windows, read once a frame (the ticker, the log and a send each want them).
-local windowsFrame, windowsList = nil, nil
+local windowsFrame, windowsList = nil, {}
 local function chatWindows()
   local f = ui.GetFrameCount()
-  if f ~= windowsFrame or not windowsList then windowsFrame, windowsList = f, API.chat.Windows() end
+  if f ~= windowsFrame then windowsFrame, windowsList = f, API.chat.Windows(windowsList) end
   return windowsList
 end
 -- The input with its links' tags put back, worked out again only when the input or its links change (the ticker
@@ -212,11 +225,10 @@ ui.window("Chat Ticker", function()
     end
     local quiet = ui.GetTime() - (c.changed or 0)
     local alpha = quiet < 15 and 1 or math.max(0.35, 1 - (quiet - 15) / 10)
-    T.font(19)
+    local font = pushLineFont(main, c, 19)
     local _, lh = ui.CalcTextSize("Ag")
     -- the newest rows, wrapped, from the bottom up; the panel only as tall as they are
     local all, na = tickerRows, 0
-    local font = S.fontKey()
     for i = n, math.max(1, n - 12), -1 do
       local rows = S.rows(c.display[i], w - T.px(28), font)
       for r = #rows, 1, -1 do na = na + 1; all[na] = rows[r] end
@@ -297,19 +309,6 @@ local function stepTab(dir)
   if t ~= win.tab then API.chat.SelectTab(win.slot, t) end
   API.chat.Activate(win.slot) -- (where Enter and the chat keys go, as a click on a chat window)
   scroll, windowsFrame = 0, nil
-end
-
--- The outgoing channel's name, read once a frame.
-local infoFrame, infoName = nil, ""
-local function channelName(slot)
-  if prefix then return prefixName end
-  local f = ui.GetFrameCount()
-  if f ~= infoFrame then
-    infoFrame = f
-    local _, _, name = API.chat.Info(slot)
-    infoName = name or ""
-  end
-  return infoName
 end
 
 local function send(text, composed)
@@ -435,7 +434,7 @@ local function chooseChannel(row)
   if row.prefix then prefix, prefixName = row.prefix, row[1]
   else
     if not API.chat.ManagerAction("channel", row.tab.slot, row.tab.serial, row.id, row.index) then return end
-    prefix, prefixName, infoFrame = nil, nil, nil
+    prefix, prefixName = nil, nil
   end
   draftSerial, inputError = nil, nil
   mode, focusFirst = backMode, true
@@ -467,20 +466,39 @@ local function playerAction(slot, i)
 end
 
 -- The current window's tabs along the top of the log: the one up highlighted, others with new lines marked.
+local tabFontKeys = {}
+local function tabWidth(tab)
+  return math.min(ui.CalcTextSize(tab.title or "") + T.px(28), T.px(260))
+end
+
 local function tabStrip(win, x0, y0, x1)
-  T.font(18)
+  local key = tabFontKeys[win.slot]
+  if not key then key = "chat.tabFont." .. win.slot; tabFontKeys[win.slot] = key end
+  local px = math.tointeger(tonumber(ui.GetSetting(key)))
+  if not px or px < 10 or px > 30 then px = 13 end
+  T.font(18 * px / 13)
   local _, th = ui.CalcTextSize("Ag")
   local h = th + T.px(12)
+  -- Larger labels can fill the strip. Keep the tab picked with the bumpers in view.
+  local first, room = win.tab, x1 - x0 - tabWidth(win.tabs[win.tab])
+  while first > 1 do
+    room = room - tabWidth(win.tabs[first - 1]) - T.px(6)
+    if room < 0 then break end
+    first = first - 1
+  end
   local x = x0
-  for i, tab in ipairs(win.tabs) do
+  for i = first, #win.tabs do
+    local tab = win.tabs[i]
     local label = tab.title or ""
-    local w = math.min(ui.CalcTextSize(label) + T.px(28), T.px(260))
+    local w = tabWidth(tab)
     if x + w > x1 then break end
     local up = i == win.tab
     T.rect(x, y0, x + w, y0 + h, up and C.accent or C.raised, up and 0.9 or 1, T.px(8))
     T.textIn(x + T.px(10), y0, x + w - T.px(10), y0 + h, T.fit(label, w - T.px(20)), up and C.onAccent or C.text, 0.5)
-    if not up and (tab.unread or tab.highlighted) then
-      ui.DrawCircleFilled(x + w - T.px(8), y0 + T.px(8), T.px(4), C.accent[1], C.accent[2], C.accent[3], 1)
+    if not up and tab.flash and tab.highlighted then
+      local rgb = tab.flashColor or 0xff0000
+      ui.DrawCircleFilled(x + w - T.px(8), y0 + T.px(8), T.px(4),
+        (rgb >> 16 & 255) / 255, (rgb >> 8 & 255) / 255, (rgb & 255) / 255, 1)
     end
     x = x + w + T.px(6)
   end
@@ -762,7 +780,7 @@ ui.window("Chat Log", function()
     T.rect(x0, y0, logX1, y1, C.chatBg, 1, T.px(14)) -- (the chat's page: its user colours are made for a dark one)
     if logFocused then T.focusRing(x0, y0, logX1, y1, T.px(14)) end
     local c = lines(slot, up and up.slot)
-    T.font(21)
+    local font, channel = pushLineFont(slot, c, 21)
     local _, lh = ui.CalcTextSize("Ag")
     -- a page: the PAGEUP / PAGEDOWN keys for this window (hs.UI.chat.Page), or LT / RT on the log
     local pageDir = API.chat.Page(slot)
@@ -773,7 +791,6 @@ ui.window("Chat Log", function()
     ui.PushClipRect(x0 + T.px(8), y0 + T.px(8), logX1 - T.px(8), y1 - T.px(8), true)
     local y = y1 - T.px(14)
     local n = #c.display
-    local font = S.fontKey()
     local target
     if search then
       if scroll ~= previousScroll then search.follow = false end
@@ -845,10 +862,10 @@ ui.window("Chat Log", function()
     elseif listing then
       T.draw(rx0, ry0, mode == "player" and (player or "") or SIDE_TITLES[mode], C.accent)
     elseif not canSearch or not win or win.showSearchButton == false then
-      T.textIn(rx0, ry0, x1, ry0 + T.px(34), "To: " .. channelName(slot), C.accent, 0)
+      T.textIn(rx0, ry0, x1, ry0 + T.px(34), "To: " .. (prefixName or channel or ""), C.accent, 0)
     else
       local sw = T.px(158)
-      T.textIn(rx0, ry0, x1 - sw - T.px(8), ry0 + T.px(34), "To: " .. channelName(slot), C.accent, 0)
+      T.textIn(rx0, ry0, x1 - sw - T.px(8), ry0 + T.px(34), "To: " .. (prefixName or channel or ""), C.accent, 0)
       ui.SetCursorPos(x1 - sw - wx, ry0 - wy)
       if T.button("##chatsearch", "Search chat", sw, T.px(34), NO_OPTS, pad) then openSearch(up) end
     end
