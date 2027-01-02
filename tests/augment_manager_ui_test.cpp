@@ -2,6 +2,7 @@
 
 #include <thread>
 
+#include "app/lua_ui_augment_manager.h"
 #include "core/frame_sections.h"
 #include "mq_test_world.h"
 #include "ui_pack_session.h"
@@ -153,6 +154,37 @@ TEST_CASE("UI packs: pin an augment, check the move list and discard the plan on
         Access::character(s.conn) = "AnotherPlayer";
         s.frames(2);
         run("assert(not text['Previous move checklist'] and not text['Insert Test Prism'])");
+        // The item display can also show a trade slot. It is not an owned target.
+        const net::ItemSlot trade{net::kInvTrade, 0, -1, -1, 0, 0};
+        REQUIRE(inventory.put(trade, plate));
+        CHECK_FALSE(app::can_find_augments(s.host, *inventory.at(trade), 0));
+        CHECK(app::can_find_augments(s.host, *inventory.at(chest), 0));
+
+        // Two units from one bank stack need one withdrawal and two single-unit inserts.
+        const net::ItemSlot bank{net::kInvBank, 0, -1, -1, 0, 0};
+        auto stack = stone;
+        stack.stack_count = 3;
+        stack.max_stack = 20;
+        auto helmet = plate;
+        helmet.name = "Test Helmet";
+        const auto head = net::ItemSlot::possessions(net::kSlotHead);
+        REQUIRE(inventory.put(head, helmet));
+        REQUIRE(inventory.put(bank, stack));
+        Access::set_bank_live(s.conn, true);
+        await_plan();
+        run(R"lua(
+            local snapshot = hs.AugmentItems()
+            local matches, counts = hs.AugmentMatches(snapshot.revision, 1)
+            assert(#matches == 1 and counts[1] == 3 and counts[2] == 3)
+            assert(snapshot.augments[1].quantity == 3)
+            assert(answer.valid and answer.withdrawals == 1 and #answer.steps == 3)
+            assert(answer.steps[1].label == 'Withdraw 2 × Test Prism')
+            assert(answer.steps[2].label == 'Insert one Test Prism')
+            assert(answer.steps[3].label == 'Insert one Test Prism')
+        )lua");
+        CHECK(inventory.at(bank)->stack_count == 3);
+        REQUIRE(inventory.take(bank).has_value());
+        REQUIRE(inventory.take(head).has_value());
         if (pack == "gamepad") {
             // The second match must stay under the first, to the right of the socket list.
             REQUIRE(inventory.put(pack1, stone));

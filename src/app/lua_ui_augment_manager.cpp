@@ -40,20 +40,23 @@ Proposal propose(const game::AugmentPlanner& data, const game::AugmentOptions& o
     plan = data.optimize(options);
     if (!plan.valid) return result;
 
-    // Withdraw a banked host once even if the plan uses several of its augments. Clear
+    // Withdraw a banked host or stack once even if the plan uses several of its augments. Clear
     // the sources and destinations before insertion so that cycles never imply a swap.
     std::vector<net::ItemSlot> withdrawn;
     for (int id : plan.proposed) {
         if (id < 0) continue;
         const auto& a = data.augments[id];
         if (!a.bank) continue;
+        const auto& location = a.source < 0 ? a.at : data.sockets[a.source].at;
+        if (std::any_of(withdrawn.begin(), withdrawn.end(), [&](const auto& at) { return at.same(location); }))
+            continue;
+        withdrawn.push_back(location);
         if (a.source < 0) {
-            result.steps.push_back({"Withdraw " + a.name, a.location, a.icon});
+            const auto units = std::count(plan.proposed.begin(), plan.proposed.end(), id);
+            const auto label = a.quantity > 1 ? std::format("Withdraw {} × {}", units, a.name) : "Withdraw " + a.name;
+            result.steps.push_back({label, a.location, a.icon});
         } else {
             const auto& host = data.sockets[a.source];
-            if (std::any_of(withdrawn.begin(), withdrawn.end(), [&](const auto& at) { return at.same(host.at); }))
-                continue;
-            withdrawn.push_back(host.at);
             result.steps.push_back({"Withdraw " + host.host, host.location, host.icon});
         }
     }
@@ -73,7 +76,7 @@ Proposal propose(const game::AugmentPlanner& data, const game::AugmentOptions& o
         const auto& a = data.augments[id];
         std::string to = std::format("{} · {} · Socket {}", s.location, s.host, s.index + 1);
         if (a.source < 0 && !a.bank) to += " · From " + a.location;
-        result.steps.push_back({"Insert " + a.name, std::move(to), a.icon});
+        result.steps.push_back({(a.quantity > 1 ? "Insert one " : "Insert ") + a.name, std::move(to), a.icon});
     }
     return result;
 }
@@ -213,8 +216,9 @@ int AugmentItems(lua_State* L) {
     n = 0;
     lua_createtable(L, static_cast<int>(data.augments.size()), 0);
     for (const auto& a : data.augments) {
-        lua_createtable(L, 0, 10);
+        lua_createtable(L, 0, 11);
         integer(L, "id", a.id);
+        integer(L, "quantity", a.quantity);
         integer(L, "icon", a.icon);
         text(L, "name", a.name);
         text(L, "location", a.location);
@@ -247,7 +251,7 @@ int AugmentMatches(lua_State* L) {
         filter < 1 || filter > 3 || sort < 1 || sort > 3) return 0;
     const auto& data = *v->data;
     auto& matches = plugin::lua_keep<std::vector<game::AugmentMatch>>(L);
-    std::array<int, 3> counts{};
+    std::array<lua_Integer, 3> counts{};
     plugin::cxx_guard(L, [&] {
         if (socket) matches = data.matches(static_cast<int>(socket) - 1);
         else {
@@ -258,8 +262,8 @@ int AugmentMatches(lua_State* L) {
             const auto& aug = data.augments[match.augment];
             if (!contains(aug.name, query)) return true;
             const int group = aug.source < 0 ? 2 : 3;
-            ++counts[0];
-            ++counts[group - 1];
+            counts[0] += aug.quantity;
+            counts[group - 1] += aug.quantity;
             return filter != 1 && filter != group;
         });
         std::stable_sort(matches.begin(), matches.end(), [&](const auto& left, const auto& right) {
@@ -377,8 +381,17 @@ bool open_augments(UiHost& h, std::string_view search) {
 
 bool can_find_augments(const UiHost& h, const net::Item& item, int socket) {
     if (!h.in_game || !h.conn || !h.show_window || !item.slot.valid() || item.slot.aug >= 0 ||
+        item.item_class != 0 || item.aug_type != 0 ||
         !game::aug_socket_valid(item, socket) || !game::aug_socket_visible(item, socket) ||
         game::augment_in(item, socket)) return false;
+    // The item display also opens from trades, merchants and links. Only offer
+    // this action where the planner can actually locate the same owned host.
+    if (item.slot.type == net::kInvPossessions) {
+        if (item.slot.slot < 0 || item.slot.slot > net::kSlotCursor ||
+            (!item.slot.top_level() && item.slot.slot <= net::kSlotAmmo)) return false;
+    } else if (!h.conn->bank_live() || (item.slot.type != net::kInvBank && item.slot.type != net::kInvSharedBank)) {
+        return false;
+    }
     const auto* live = h.conn->inventory().at(item.slot);
     return live && live->id == item.id && live->instance_id == item.instance_id &&
            live->parcel_item_id == item.parcel_item_id && game::aug_socket_visible(*live, socket) &&

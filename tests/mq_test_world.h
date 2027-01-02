@@ -80,6 +80,7 @@ struct GameConnectionTestAccess {
     }
     static std::optional<MerchantSession>& merchant(GameConnection& c) { return c.merchant_; }
     static std::optional<BankSession>& bank(GameConnection& c) { return c.bank_; }
+    static void set_bank_live(GameConnection& c, bool live) { c.set_bank_live(live); }
     static std::optional<TradeSession>& trade(GameConnection& c) { return c.trade_; }
     static bool& spell_book_open(GameConnection& c) { return c.spell_book_open_; }
     static std::optional<RespawnWindow>& respawn(GameConnection& c) { return c.respawn_; }

@@ -3765,7 +3765,8 @@ local rows = {
   "Alternate Advancement", "Buffs", "Short Duration Buffs", "Buffs (Short Duration)", "Leadership", "Skills",
   "Blocked Buffs", "Blocked Pet Buffs", "Auras",
   "Miscellaneous", "Bazaar Search", "Barter Search", "Tribute", "PvP Stats", "Mail", "Mercenaries",
-  "Inventory", "Network Bar", "Options", "Help", "Everquest Help", "Box Set", "Lua Scripts", "Web Browser", "Report a Bug",
+  "Inventory", "Advanced Inventory", "Augment Planner", "Network Bar", "Options", "Help", "Everquest Help",
+  "Box Set", "Lua Scripts", "Web Browser", "Report a Bug",
   "Game Help", "Keybinding Diagnostics", "Camp & Quit",
   "Marketplace", "Real Estate", "Manage", "Plot Search", "Real Estate Items", "Plugins",
 }

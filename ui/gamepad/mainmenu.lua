@@ -148,6 +148,17 @@ function P.findbag(x, y, s, c, t) -- a bag with a magnifier: everything you have
   line(x + s * 0.66, y + s * 0.52, x + s * 0.9, y + s * 0.78, c, t * 1.3)
 end
 
+function P.gem(x, y, s, c, t)
+  local top, mid, bottom = y - s * 0.7, y - s * 0.2, y + s * 0.85
+  line(x - s * 0.5, top, x + s * 0.5, top, c, t)
+  line(x - s * 0.9, mid, x + s * 0.9, mid, c, t)
+  for d = -1, 1, 2 do
+    line(x + d * s * 0.5, top, x + d * s * 0.9, mid, c, t)
+    line(x + d * s * 0.9, mid, x, bottom, c, t)
+    line(x + d * s * 0.34, mid, x, bottom, c, t * 0.7)
+  end
+end
+
 function P.crosshair(x, y, s, c, t) -- extended targets: a reticle
   ui.DrawCircle(x, y, s * 0.55, c[1], c[2], c[3], 1, t)
   line(x - s * 0.85, y, x - s * 0.3, y, c, t)
@@ -193,6 +204,8 @@ end
 local TILES = {
   { "Inventory", "bag", "Equipment and bags", function() return A.open("Inventory", "InventoryWindow") end },
   { "Find Items", "findbag", "Search all you have, marks", function() A.toggle("InventoryManagerWnd") return true end },
+  { "Augment Planner", "gem", "Find augments, plan sockets", function() A.toggle("AugmentManagerWnd") return true end,
+    font = 21, screen = "AugmentManagerWnd" },
   { "Spells", "book", "Spell book and gems", function() return A.open("Spell Book", "SpellBookWnd") end },
   { "Buffs", "spark", "Buffs, songs, pet, auras", function() return GPSTATE.openBuffs and GPSTATE.openBuffs("buffs") end },
   { "Abilities", "sword", "Disciplines, skills, actions", function() -- (abilities.lua) the disciplines where the class has them, else the ABILITIES key's page
@@ -285,6 +298,9 @@ ui.window("Main Menu", function()
       local clicked, focused, x0, y0, x1, y1 = T.button("##tile" .. i, "", cellW, T.px(tileH), {}, pad)
       if focusFrames > 0 and i == lastTile and ui.IsItemFocused and ui.IsItemFocused() then focusFrames = 0 end -- (landed)
       local col = focused and C.accent or C.text
+      if t.screen and API.windows.Shown(t.screen) then
+        ui.DrawCircleFilled(x1 - T.px(24), y0 + T.px(24), T.px(6), C.accent[1], C.accent[2], C.accent[3], 1)
+      end
       P[t[2]](x0 + T.px(48), y0 + T.px(52), T.px(26), col, math.max(1.5, T.px(3)))
       T.font(t.font or 26)
       local _, th = ui.CalcTextSize("Ag")

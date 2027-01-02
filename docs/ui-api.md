@@ -1415,15 +1415,17 @@ zero denotes an empty socket or no source. Stat arrays are in AC, HP, mana order
   The bank flags indicate a live view and the existence of a saved copy respectively.
   `target` is the requested socket or zero. `query` requests a name search. The first `wornCount` sockets
   belong to stat-bearing equipment (through Power Source). Sockets have `host, location, icon, number, type, current, worn, stale`.
-  Augments have `id, name, icon, location, host, source, distiller, stats, bank, stale`. The distiller
+  Augments have `id, name, icon, quantity, location, host, source, distiller, stats, bank, stale`. The distiller
   is its required item ID for removal or zero. `source` identifies the socket of an installed augment.
 - `AugmentMatches(revision, socket [, filter, sort, query])` returns matching rows
   `{augment, change, distillers}` and counts for all, loose and socketed matches. Filter 1, 2 or 3
   selects one of those groups. Sort 1, 2 or 3 picks the stat, descending. Both default to 1. A zero
-  socket searches by name across all locations with no proposed stat change.
+  socket searches by name across all locations with no proposed stat change. Each location has one
+  row. The counts include all units in a stack.
 - `AugmentPlan(revision, goal, bank, removals, pins)` starts or polls a background plan. Goal 1, 2 or 3
   selects a stat. The boolean `bank` includes both banks. Removals 1, 2 or 3 permit any removal, only
   distiller-free removals or none. Map worn socket indices to desired augment indices or zero for empty.
+  Pins and proposals may use a loose stack's index up to its `quantity` times.
   Poll the same arguments while pending, requesting a redraw. A changed request supersedes it. The
   result has `valid, approximate, before, after, proposed, remove, withdrawals, distillers, steps`.
   `proposed` follows worn socket order. `remove` lists augment indices. Steps have `label, location, icon`.

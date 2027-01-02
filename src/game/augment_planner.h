@@ -34,6 +34,7 @@ struct PlannerAugment {
     int source = -1;         // index in sockets, -1 loose
     bool bank = false, stale = false;
     AugmentStats stats{};
+    std::uint32_t quantity = 1; // units in this loose stack, always one for a socketed augment
 };
 
 struct AugmentMatch {
@@ -52,7 +53,7 @@ struct AugmentOptions {
 struct AugmentPlan {
     bool valid = false;
     bool approximate = false; // interacting scaling sockets or a bounded search for conflicting combinations
-    std::vector<int> proposed; // by worn socket index, -1 empty
+    std::vector<int> proposed; // by worn socket index, -1 empty. A loose stack can supply several sockets.
     AugmentStats before{}, after{};
     std::vector<int> remove; // indices in augments, includes a displaced augment even if not reused
     int distillers = 0;

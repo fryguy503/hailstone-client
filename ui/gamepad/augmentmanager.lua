@@ -29,8 +29,12 @@ local function resetPlan(keepSteps)
 end
 
 local function pin(i, aug)
-  if aug and aug > 0 then
-    for k, v in pairs(V.pins) do if v == aug then V.pins[k] = nil end end
+  if aug and aug > 0 and V.pins[i] ~= aug then
+    local used, first = 0, nil
+    for k, v in pairs(V.pins) do
+      if v == aug then used, first = used + 1, math.min(first or k, k) end
+    end
+    if used >= V.data.augments[aug].quantity then V.pins[first] = nil end
   end
   V.pins[i] = aug
   resetPlan()
@@ -101,6 +105,7 @@ local function refreshMatches()
     local cost = all and (a.distiller > 0 and 1 or 0) or row.distillers
     local note = cost == 0 and "No distiller" or (cost == 1 and "1 distiller" or (cost .. " distillers"))
     if a.bank then note = "Withdraw first   /   " .. note end
+    if a.quantity > 1 then note = "Split off one   /   " .. note end
     if not all then
       local d = row.change
       note = note .. "   /   Worn change   " .. signed(d[1]) .. " AC    " .. signed(d[2]) .. " HP    " .. signed(d[3]) .. " Mana"

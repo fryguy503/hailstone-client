@@ -49,15 +49,22 @@ AugmentPlanner::AugmentPlanner(const Inventory& inv, const BankSnapshot* last_se
         // finder as a source or destination, but give it no worn contribution.
         const bool worn = !bank && at.top_level() && at.slot < net::kSlotAmmo;
         auto add_gem = [&](const Item& aug, int source) {
+            const auto quantity = source < 0 && aug.stackable() ? std::min(aug.stack_count, aug.max_stack) : 1u;
+            if (!quantity) return;
             ItemSlot from = at;
             std::string location = place;
             if (source >= 0) {
                 from.aug = static_cast<std::int16_t>(sockets[source].index);
                 location += std::format(" · {} · Socket {}", item.name, from.aug + 1);
+            } else if (quantity > 1) {
+                location += std::format(" · Stack of {}", quantity);
             }
             gems_.push_back(capture(aug, from));
+            // Insert and swap require a single unit on the cursor. Keep one source
+            // location and simulate each insertion after splitting off that unit.
+            gems_.back().item.stack_count = 1;
             augments.push_back({from, aug.id, item_icon(aug), source < 0 ? 0u : aug.aug_distiller, aug.name,
-                                std::move(location), source < 0 ? "" : item.name, source, bank, stale, stats(aug)});
+                                std::move(location), source < 0 ? "" : item.name, source, bank, stale, stats(aug), quantity});
         };
         if (item.aug_type != 0) {
             add_gem(item, -1);
@@ -176,12 +183,19 @@ using Matrix = std::vector<std::vector<Cost>>;
 // Rectangular Hungarian assignment. A row is a free socket, a column is one physical
 // augment or that row's private "leave empty" choice. Even an item with no matches
 // has an augmenting path. Row/column zero stand for the start of that path.
-std::vector<int> assign(const Matrix& cost) {
+std::vector<int> assign(const Matrix& cost, std::vector<std::uint32_t> available) {
     if (cost.empty()) return {};
-    const int rows = static_cast<int>(cost.size()), columns = static_cast<int>(cost.front().size());
-    std::vector<Cost> u(rows + 1), v(columns + 1), best(columns + 1);
-    std::vector<int> owner(columns + 1), from(columns + 1);
-    std::vector<bool> used(columns + 1);
+    const int rows = static_cast<int>(cost.size());
+    int columns = static_cast<int>(cost.front().size());
+    // Unused units in a stack have identical costs and zero column potential. Show
+    // just one free unit at a time. Each augmenting path consumes one free column,
+    // so even the largest stacks need at most one extra column per worn socket.
+    const int size = columns + rows + 1;
+    std::vector<int> source(size);
+    for (int j = 1; j <= columns; ++j) source[j] = j - 1;
+    std::vector<Cost> u(rows + 1), v(size), best(size);
+    std::vector<int> owner(size), from(size);
+    std::vector<bool> used(size);
     for (int row = 1; row <= rows; ++row) {
         std::fill(best.begin(), best.end(), kImpossible);
         std::fill(used.begin(), used.end(), false);
@@ -194,7 +208,7 @@ std::vector<int> assign(const Matrix& cost) {
             int next = 0;
             for (int j = 1; j <= columns; ++j) {
                 if (used[j]) continue;
-                const Cost price = cost[r - 1][j - 1];
+                const Cost price = cost[r - 1][source[j]];
                 if (price != kImpossible && price - u[r] - v[j] < best[j]) {
                     best[j] = price - u[r] - v[j];
                     from[j] = col;
@@ -214,6 +228,8 @@ std::vector<int> assign(const Matrix& cost) {
             }
             col = next;
         } while (owner[col]);
+        const int taken = source[col];
+        if (std::cmp_less(taken, available.size()) && --available[taken] > 0) source[++columns] = taken;
         while (col) {
             owner[col] = owner[from[col]];
             col = from[col];
@@ -221,7 +237,7 @@ std::vector<int> assign(const Matrix& cost) {
     }
     std::vector<int> match(rows);
     for (int j = 1; j <= columns; ++j)
-        if (owner[j]) match[owner[j] - 1] = j - 1;
+        if (owner[j]) match[owner[j] - 1] = source[j];
     return match;
 }
 
@@ -241,7 +257,9 @@ AugmentPlan AugmentPlanner::optimize(const AugmentOptions& options) const {
                (aug.source < 0 || options.removals == 0 || (options.removals == 1 && !aug.distiller));
     };
     std::vector<int> initial(worn_count), fixed(worn_count, -1), rows;
-    std::vector<bool> reserved(count);
+    std::vector<std::uint32_t> available;
+    available.reserve(augments.size());
+    for (const auto& a : augments) available.push_back(a.quantity);
     std::vector<Item> base;
     bool unchanged_allowed = true;
     for (int s = 0; s < worn_count; ++s) {
@@ -258,8 +276,8 @@ AugmentPlan AugmentPlanner::optimize(const AugmentOptions& options) const {
                 unchanged_allowed = false;
             }
             if (a >= 0) {
-                if (reserved[a]) return result;
-                reserved[a] = true;
+                if (!available[a]) return result;
+                --available[a];
             }
         }
         if (host_of_[s] == static_cast<int>(base.size())) {
@@ -301,7 +319,7 @@ AugmentPlan AugmentPlanner::optimize(const AugmentOptions& options) const {
         const auto bare = stats(item)[options.goal];
         cost[r][count + r] = expense(s, -1);
         for (int a = 0; a < count; ++a) {
-            if (reserved[a] || !movable(a) || !fits(item, s, a)) continue;
+            if (!available[a] || !movable(a) || !fits(item, s, a)) continue;
             install(item, s, a);
             const auto gain = stats(item)[options.goal] - bare;
             item.contents.pop_back();
@@ -364,7 +382,7 @@ AugmentPlan AugmentPlanner::optimize(const AugmentOptions& options) const {
             restore.push_back(cost[r][a]);
             cost[r][a] = kImpossible;
         }
-        const auto match = assign(cost);
+        const auto match = assign(cost, available);
         for (std::size_t k = 0; k < banned.size(); ++k) cost[banned[k].first][banned[k].second] = restore[k];
         auto proposal = fixed;
         for (int r = 0; r < n; ++r)
@@ -388,12 +406,12 @@ AugmentPlan AugmentPlanner::optimize(const AugmentOptions& options) const {
             auto& item = base[host_of_[s]];
             Cost price = cost[r][count + r];
             for (int a = 0; a < count; ++a) {
-                if (reserved[a] || cost[r][a] >= price || !fits(item, s, a)) continue;
+                if (!available[a] || cost[r][a] >= price || !fits(item, s, a)) continue;
                 fallback[s] = a;
                 price = cost[r][a];
             }
             if (fallback[s] < 0) continue;
-            reserved[fallback[s]] = true;
+            --available[fallback[s]];
             install(item, s, fallback[s]);
         }
         evaluate(fallback);

@@ -88,9 +88,19 @@ TEST_CASE("UI packs (gamepad): recent teammates opens from the menu, changes vie
         return total / frames;
     };
     const auto closed = sample("closed");
-    press("menu");
-    s.frames(20);
-    click("##tile16"); // Recent Teammates, after Friends
+    const auto open_menu = [&] {
+        press("menu");
+        s.frames(20); // Gamepad ignores activation while the newly focused menu settles.
+    };
+    open_menu();
+    REQUIRE(drawn("Augment Planner"));
+    click("##tile3"); // Augment Planner, after Find Items
+    CHECK(s.api.shown("AugmentManagerWnd"));
+    open_menu();
+    click("##tile3");
+    CHECK_FALSE(s.api.shown("AugmentManagerWnd"));
+    open_menu();
+    click("##tile17"); // Recent Teammates, after Friends
     REQUIRE(s.api.shown("FriendsWindow"));
     REQUIRE(run("return hs.UI.windows.TabPage('FriendsWindow', 'Subwindows')") == "2");
     REQUIRE(drawn("The Cairn"));

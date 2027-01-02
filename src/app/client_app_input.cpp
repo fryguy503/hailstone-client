@@ -66,7 +66,7 @@ void ClientApp::key_command(const game::KeyMap::Event& e) {
         if (ui_hidden_ && gamepad_) gamepad_->set_mode(PadMode::Game);
         return;
     }
-    if (cmd == kAbilityBookCommand || cmd == kInventoryManagerCommand) { // the EQ menu's windows of Hailstone's own
+    if (cmd == kAbilityBookCommand || cmd == kInventoryManagerCommand || cmd == kAugmentManagerCommand) {
         if (ui_api_) ui_api_->toggle(toggle_command_window(cmd));
         return;
     }

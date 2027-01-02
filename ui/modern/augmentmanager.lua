@@ -35,8 +35,12 @@ local function clearPlan(keepSteps)
 end
 
 local function setPin(i, id)
-  if id and id > 0 then
-    for slot, pin in pairs(V.pins) do if pin == id then V.pins[slot] = nil end end
+  if id and id > 0 and V.pins[i] ~= id then
+    local used, first = 0, nil
+    for slot, pin in pairs(V.pins) do
+      if pin == id then used, first = used + 1, math.min(first or slot, slot) end
+    end
+    if used >= V.data.augments[id].quantity then V.pins[first] = nil end
   end
   V.pins[i] = id
   clearPlan()
@@ -55,8 +59,9 @@ local function refresh()
     -- keeps the previous plan's labels, icons and local check marks.
     clearPlan(V.steps and V.data and V.data.session == data.session and V.request == request)
   end
-  local empty, first = 0, nil
+  local empty, first, quantity = 0, nil, 0
   for _, a in ipairs(data.augments) do
+    quantity = quantity + a.quantity
     a.kind = a.source == 0 and "Loose" or "Socketed"
     a.tip = a.name .. "\n" .. a.location
     a.numbers = { tostring(a.stats[1]), tostring(a.stats[2]), tostring(a.stats[3]) }
@@ -75,7 +80,7 @@ local function refresh()
     slot.tip = slot.host .. "\n" .. slot.place .. "\n" .. slot.fill
   end
   V.socketCount = "Worn   " .. empty .. " / " .. data.wornCount .. " open"
-  V.inventoryCount = amount(#data.augments, "augment") .. "   /   " .. amount(data.wornCount, "worn socket")
+  V.inventoryCount = amount(quantity, "augment") .. "   /   " .. amount(data.wornCount, "worn socket")
   if request ~= V.request then
     if request > 0 then ui.SetWindowFocus("###modern.AugmentManagerWnd") end
     V.filter, V.steps = 1, false
@@ -106,6 +111,7 @@ local function matches()
     local notes = {}
     if a.bank then notes[#notes + 1] = a.source == 0 and "Withdraw augment" or "Withdraw gear" end
     if a.source > 0 then notes[#notes + 1] = "Remove from " .. a.host end
+    if a.quantity > 1 then notes[#notes + 1] = "Split off one to insert" end
     local n = all and (a.distiller > 0 and 1 or 0) or r.distillers
     notes[#notes + 1] = n > 0 and amount(n, "distiller") or "No distiller"
     r.note = table.concat(notes, "   /   ")

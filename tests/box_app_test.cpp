@@ -291,6 +291,7 @@ TEST_CASE("box: a window showing a box takes the keys that touch only itself, an
         CHECK(ok(c));
     CHECK(app::box_view_command(game::kChatKeyFirst));
     CHECK(app::box_view_command(app::kInventoryManagerCommand));
+    CHECK(app::box_view_command(app::kAugmentManagerCommand));
     // The box's (step 4 sends them): moving, targeting, attacking, a hot button, sitting, the spell book (it sits).
     for (const C c : {C::TARGETME, C::CLEAR_TARGET, C::AUTOPRIM, C::HOT1_1, C::SIT_STAND, C::CAMP, C::SPELLBOOK,
                       C::CONSIDER, C::USE})

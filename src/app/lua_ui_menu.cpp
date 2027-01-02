@@ -87,6 +87,7 @@ const char* toggle_command_window(int command) {
         if (command == static_cast<int>(c)) return screen;
     if (command == kAbilityBookCommand) return "AbilityBookWnd";
     if (command == kInventoryManagerCommand) return "InventoryManagerWnd";
+    if (command == kAugmentManagerCommand) return "AugmentManagerWnd";
     return nullptr;
 }
 
@@ -255,15 +256,18 @@ void CascadeMenu::load_text(std::string_view file, std::uint32_t expansions, std
             left_out.push_back(text);
             continue;
         }
-        // Hailstone: the Ability Book after Combat Abilities and the Advanced Inventory after Inventory, with their
-        // icons, when the UI pack draws them.
+        // Hailstone adds the ability and inventory tools beside their stock commands when the pack draws them.
         auto add_row = [&](std::vector<Item>& items) {
             items.push_back({1, icon, text, command, -1});
             if (command == static_cast<int>(game::KeyCommand::CMD_TOGGLE_COMBAT_ABILITY_WIN) &&
                 (!offered || offered(kAbilityBookCommand)))
                 items.push_back({1, icon, "Ability Book", kAbilityBookCommand, -1});
-            if (command == static_cast<int>(game::KeyCommand::INVENTORY) && (!offered || offered(kInventoryManagerCommand)))
-                items.push_back({1, icon, "Advanced Inventory", kInventoryManagerCommand, -1});
+            if (command == static_cast<int>(game::KeyCommand::INVENTORY)) {
+                if (!offered || offered(kInventoryManagerCommand))
+                    items.push_back({1, icon, "Advanced Inventory", kInventoryManagerCommand, -1});
+                if (!offered || offered(kAugmentManagerCommand))
+                    items.push_back({1, icon, "Augment Planner", kAugmentManagerCommand, -1});
+            }
             if (command == static_cast<int>(game::KeyCommand::TOGGLE_FRIENDSWIN) && windows.recent_teammates)
                 items.push_back({1, icon, "Recent Teammates", kMenuRecentTeammates, -1});
         };

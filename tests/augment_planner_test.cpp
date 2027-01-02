@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <format>
 #include <utility>
 
@@ -95,6 +96,71 @@ TEST_CASE("Augment planner: inventory, bank and shared bank retain the real sour
     CHECK(saved.optimize(opt).proposed == std::vector<int>{0});
     opt.pins[0] = 1;
     CHECK_FALSE(saved.optimize(opt).valid);
+}
+
+TEST_CASE("Augment planner: one loose stack supplies several hosts and pins share its quantity") {
+    using net::ItemSlot;
+    game::Inventory inv;
+    REQUIRE(inv.put(ItemSlot::possessions(net::kSlotHead), gear("Helm")));
+    REQUIRE(inv.put(ItemSlot::possessions(net::kSlotHands), gear("Gloves")));
+    REQUIRE(inv.put(ItemSlot::possessions(net::kSlotChest), gear("Coat")));
+    auto stack = stone(1, 30);
+    stack.max_stack = 20;
+    stack.stack_count = 2;
+    const auto pack = ItemSlot::possessions(net::kSlotGeneral1);
+    REQUIRE(inv.put(pack, stack));
+    REQUIRE(inv.put(ItemSlot::possessions(net::kSlotGeneral1 + 1), stone(2, 10)));
+    const game::AugmentPlanner view(inv, nullptr, {});
+    REQUIRE(view.augments.size() == 2);
+    CHECK(view.matches(0).size() == 2);
+    CHECK(view.augments[0].location == "General 1 · Stack of 2");
+    CHECK(view.augments[0].quantity == 2);
+    CHECK(view.gem(0).stack_count == 1);
+    CHECK(inv.at(pack)->stack_count == 2);
+    game::AugmentOptions options;
+    for (int i = 0; i < 3; ++i) {
+        const auto plan = view.optimize(options);
+        REQUIRE(plan.valid);
+        CHECK_FALSE(plan.approximate);
+        CHECK(plan.after[0] == 70);
+        CHECK(std::count(plan.proposed.begin(), plan.proposed.end(), 0) == 2);
+        for (int p = 0; p < i; ++p) CHECK(plan.proposed[p] == 0);
+        options.pins[i] = 0;
+    }
+    CHECK_FALSE(view.optimize(options).valid);
+}
+
+TEST_CASE("Augment planner: a bank stack remains one source and cannot bypass duplicate checks") {
+    using net::ItemSlot;
+    game::Inventory inv;
+    auto helm = gear("Helm");
+    helm.aug_sockets[1] = {7, 1, 0};
+    REQUIRE(inv.put(ItemSlot::possessions(net::kSlotHead), helm));
+    REQUIRE(inv.put(ItemSlot::possessions(net::kSlotChest), gear("Coat")));
+    auto stack = stone(1, 20);
+    stack.stack_count = stack.max_stack = 0xffff'ffffu;
+    const ItemSlot at{net::kInvBank, 0, -1, -1, 0, 0};
+    REQUIRE(inv.put(at, bag_with(stack, 3)));
+    auto saved = game::bank_snapshot_of(inv, 500);
+    const game::AugmentPlanner view(inv, &saved, {});
+    REQUIRE(view.augments.size() == 1);
+    CHECK(view.augments[0].quantity == stack.stack_count);
+    CHECK(view.augments[0].stale);
+    const auto plan = view.optimize({});
+    REQUIRE(plan.valid);
+    CHECK_FALSE(plan.approximate);
+    CHECK(plan.after[0] == 40);
+    CHECK(plan.proposed[2] == 0);
+    game::AugmentOptions options;
+    options.pins = {{0, 0}, {1, 0}};
+    CHECK_FALSE(view.optimize(options).valid);
+    options.pins.clear();
+    options.bank = false;
+    CHECK(view.optimize(options).after[0] == 0);
+    stack.stack_count = 0;
+    REQUIRE(inv.put(at, stack));
+    const game::AugmentPlanner empty(inv, nullptr, {});
+    CHECK(empty.augments.empty());
 }
 
 TEST_CASE("Augment planner: finder reuses socket, worn-slot, appearance, prestige and class rules") {

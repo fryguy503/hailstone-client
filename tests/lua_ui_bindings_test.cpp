@@ -157,6 +157,9 @@ TEST_CASE("EQ menu: only the rows this client runs") {
                 C::CMD_TOGGLE_TCG, C::CMD_SOCIAL_SHARE})
         CHECK_FALSE(app::menu_command_offered(static_cast<int>(c), [](std::string_view) { return true; }));
     const int help = static_cast<int>(C::CMD_REAL_ESTATE_HELP_WINDOW);
+    CHECK(std::string(app::toggle_command_window(app::kAugmentManagerCommand)) == "AugmentManagerWnd");
+    CHECK(app::menu_command_offered(app::kAugmentManagerCommand, [](std::string_view s) { return s == "AugmentManagerWnd"; }));
+    CHECK_FALSE(app::menu_command_offered(app::kAugmentManagerCommand, [](std::string_view s) { return s == "InventoryManagerWnd"; }));
     const int trophies = static_cast<int>(C::CMD_REAL_ESTATE_TROPHIES_WINDOW);
     CHECK(app::menu_command_offered(help, [](std::string_view screen) { return screen == "TipWindow"; }));
     CHECK_FALSE(app::menu_command_offered(help, [](std::string_view) { return false; }));
@@ -223,9 +226,8 @@ TEST_CASE("EQ menu: Hailstone's layout") {
                                                         "Box Set", "Claims", "Lua Scripts", "Mail", "Marketplace",
                                                         "Network Bar", "Options",
                                                         "Web Browser", "-", "Help", "Report a Bug", "Camp & Quit"});
-    // (the Advanced Inventory, added after Inventory, first)
-    CHECK(menu.row_texts(2) == std::vector<std::string>{"Advanced Inventory", "Bandolier", "Barter Search",
-                                                        "Bazaar Search", "Inventory"});
+    CHECK(menu.row_texts(2) == std::vector<std::string>{"Advanced Inventory", "Augment Planner", "Bandolier",
+                                                        "Barter Search", "Bazaar Search", "Inventory"});
     // each submenu's rows too (the Ability Book, added after Combat Abilities, first); Mercenaries is a player's
     CHECK(menu.row_texts(3) == std::vector<std::string>{"Ability Book", "Actions", "Alarm", "Combat Abilities",
                                                         "Extended Target", "Target"});
@@ -246,7 +248,7 @@ TEST_CASE("EQ menu: Hailstone's layout") {
     early.load_text(app::CascadeMenu::hailstone_layout(), 0, 0);
     auto earlyTop = early.row_texts(0);
     CHECK(std::find(earlyTop.begin(), earlyTop.end(), "Real Estate >") == earlyTop.end());
-    CHECK(early.row_texts(2) == std::vector<std::string>{"Advanced Inventory", "Bandolier", "Inventory"});
+    CHECK(early.row_texts(2) == std::vector<std::string>{"Advanced Inventory", "Augment Planner", "Bandolier", "Inventory"});
     auto character = early.row_texts(1);
     CHECK(std::find(character.begin(), character.end(), "PvP Stats") == character.end());
     CHECK(std::find(character.begin(), character.end(), "Auras") == character.end());

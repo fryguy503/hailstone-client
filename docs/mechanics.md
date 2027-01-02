@@ -808,7 +808,8 @@ activity id, not packet order) has a type other than 0/-1 and a nonempty zone li
 
 ## Socketed augments
 
-Hailstone's **Augment Manager** opens with `/augments`. Right-click an empty socket on an owned item in
+Open **Inventory → Augment Planner** in the main menu or type `/augments`. On Gamepad, choose the
+**Augment Planner** tile beside **Find Items**. Right-click an empty socket on an owned item in
 the item display to open **Socket finder** there. A socket in the manager can also be selected to compare
 replacements. The finder checks the socket type, item restrictions, existing augments and character use
 rules with the client's insert checks. It simulates freeing both sockets. Moving a stone between worn
@@ -817,8 +818,9 @@ items can leave the worn total unchanged even when it adds a large bonus to its 
 **All augments** finds loose and installed copies by name, including items in bags, the bank and shared
 bank. Use `/augments <name>` or the **Augments** button beside the Advanced Inventory search to carry the
 search over. The count on that button covers all locations, independent of inventory filters. An installed
-copy identifies its host and socket. It stays out of the inventory bulk selection. A bank marked **last
-seen** is the saved copy. Confirm those items at the banker first.
+copy identifies its host and socket. It stays out of the inventory bulk selection. A loose stack has one
+row with its quantity. You can assign separate units to different sockets. Split off one at a time to
+insert them. A bank marked **last seen** is the saved copy. Confirm those items at the banker first.
 
 **Optimizer** maximizes one of AC, HP or mana from augments in worn sockets through Power Source.
 Ammo remains searchable as a source. The numbers are item bonuses before character caps and level scaling.

@@ -28,7 +28,8 @@ inline bool box_view_command(int command) {
     using C = game::KeyCommand;
     const auto is = [&](C c) { return command == static_cast<int>(c); };
     if (command >= game::kChatKeyFirst && command <= game::kChatKeyLast) return true; // (what is sent is refused)
-    if (command == kAbilityBookCommand || command == kInventoryManagerCommand) return true;
+    if (command == kAbilityBookCommand || command == kInventoryManagerCommand || command == kAugmentManagerCommand)
+        return true;
     if (command >= static_cast<int>(C::HOTPAGE1_1) && command <= static_cast<int>(C::HOTPAGE10_10)) return true;
     // The spell book is left out: opening it sits the player down (a stand state the box's would not put back).
     if (is(C::SPELLBOOK)) return false;
